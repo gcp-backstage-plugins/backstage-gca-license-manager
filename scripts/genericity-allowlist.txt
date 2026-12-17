@@ -29,3 +29,4 @@ url-host  templates/ci/gitlab/*  iam.googleapis.com  # audience prefix of a work
 # Google API endpoints the plugin calls (official service hosts, ADR 0002).
 url-host  plugins/gca-license-manager-backend/src/procurement/*  cloudcommerceconsumerprocurement.googleapis.com  # Consumer Procurement API v1 service endpoint (REST reference)
 url-host  *  www.postgresql.org  # PostgreSQL official documentation (advisory locks, lock_timeout, error codes)
+url-host  .github/workflows/ci.yml  github.com/rhysd  # pinned actionlint release binary (GitHub Releases, sha256 verified), replaces the Docker Hub image
