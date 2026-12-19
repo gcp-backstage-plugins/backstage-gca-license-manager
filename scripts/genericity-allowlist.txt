@@ -16,7 +16,6 @@ url-host  scripts/genericity-check.py  github.com/google-github-actions  # sourc
 # Fixed public identifiers that are product facts, not adopter values (Google API service endpoints).
 url-host  docs/spec/fork-lessons-brief.md  iam.googleapis.com  # IAM principal identifier syntax quoted by the fork-lessons brief (out of scope here)
 url-host  README.md  img.shields.io  # README technology badges (harness README standard)
-url-host  README.md  buymeacoffee.com  # Buy Me a Coffee badge link required by SUITE.md §9
 url-host  .coderabbit.yaml  docs.coderabbit.ai  # CodeRabbit configuration reference cited by its configuration file
 url-host  LICENSE  www.apache.org  # Apache License 2.0, verbatim text
 url-host  CODE_OF_CONDUCT.md  www.contributor-covenant.org  # Contributor Covenant, the code of conduct's source

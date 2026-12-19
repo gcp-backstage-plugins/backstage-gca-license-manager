@@ -1,21 +1,29 @@
-# backstage-gca-license-manager
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%" alt="GCA license manager, open-source plug-in for Backstage: self-service Gemini Code Assist licenses with a waiting list, admin reservations and reconciliation with Google, shadow mode first">
+</p>
 
-![GCA license manager, open-source plug-in for Backstage: self-service Gemini Code Assist licenses with a waiting list, admin reservations and reconciliation with Google, shadow mode first](docs/assets/banner.png)
+<h1 align="center">backstage-gca-license-manager</h1>
 
-[![CI](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/actions/workflows/ci.yml)
-![Backstage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgcp-backstage-plugins%2Fbackstage-gca-license-manager%2Fmaster%2Fbackstage.json&query=%24.version&label=Backstage&color=9BF0E1&logo=backstage&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-plugin_code-3178C6?logo=typescript&logoColor=white)
-![Gemini Code Assist](https://img.shields.io/badge/Google_Cloud-Gemini_Code_Assist-A142F4?logo=googlecloud&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![Status](https://img.shields.io/badge/status-pre--alpha-orange)
-![AGENTS.md](https://img.shields.io/badge/AGENTS.md-any_agent-111111)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](CONTRIBUTING.md)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
+<p align="center">
+  <strong>A Backstage plugin to manage Gemini Code Assist named-user licenses at scale</strong><br>
+  <sub>self-service seats · waiting list · admin reservations · reconciliation with Google · idle-seat reclaim · audit and FinOps</sub>
+</p>
 
-> **A Backstage plugin to manage Gemini Code Assist named-user licenses at scale**: self-service requests checked
-> against your directory, a fair waiting list, admin reservations, order rollovers and reconciliation with Google,
-> idle-seat reclaim, audit and FinOps views. Shadow mode first, nothing company-specific inside.
+<p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
+
+<p align="center">
+  <a href="https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="backstage.json"><img alt="Backstage" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgcp-backstage-plugins%2Fbackstage-gca-license-manager%2Fmaster%2Fbackstage.json&amp;query=%24.version&amp;label=Backstage&amp;color=9BF0E1&amp;logo=backstage&amp;logoColor=black"></a>
+  <a href="tsconfig.json"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-plugin_code-3178C6?logo=typescript&amp;logoColor=white"></a>
+  <a href="docs/iam-permissions.md"><img alt="Gemini Code Assist" src="https://img.shields.io/badge/Google_Cloud-Gemini_Code_Assist-A142F4?logo=googlecloud&amp;logoColor=white"></a>
+  <a href=".github/workflows/ci.yml"><img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&amp;logoColor=white"></a>
+  <a href="docs/LOTS.md"><img alt="Status" src="https://img.shields.io/badge/status-pre--alpha-orange"></a>
+  <a href="AGENTS.md"><img alt="AGENTS.md" src="https://img.shields.io/badge/AGENTS.md-any_agent-111111"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+> [!IMPORTANT]
+> Pre-alpha, not released: the domain core and the self-service page with its jobs are in review, the admin pages are not built yet. See [Progress](#progress).
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
@@ -36,36 +44,13 @@ core and the self-service page with its jobs are in review, the admin pages are 
 | Switching tools is a big bang | **Shadow mode**: every page and job runs, writes to Google are logged and skipped until you switch |
 | Nobody can answer "who holds a seat, since when, why" | An append-only **audit log**, an inventory with safe bulk actions, CSV everywhere, business and technical KPIs |
 
-## Architecture
+## How it works
 
 ![Architecture (pre-alpha, not released): the frontend plugin calls the backend plugin over HTTPS; the backend stores intent, dates and history in PostgreSQL 16, runs the pure engines of the common package, exposes extension points through the node package, calls the Consumer Procurement API through a shadow boundary, and uses the gcp-core service for auth, directory lookups and Cloud Identity group changes](docs/diagrams/architecture.svg)
 
 <!-- Source: docs/diagrams/architecture.json → `python3 .harness/scripts/diagrams-render.py` → .excalidraw (scene,
      editable on excalidraw.com) and .svg. Commit the three files together. Banner and social preview:
      docs/assets/*.html rendered to PNG with Playwright (1280×320 and 1280×640, SUITE.md §8). -->
-
-## Repository structure
-
-The target structure. `[x]` exists today, `[ ]` is planned: the code is built in lots ([docs/LOTS.md](docs/LOTS.md)).
-
-```text
-backstage-gca-license-manager/
-├── README.md  HOW_TO_INTEGRATE.md          [x] this file, the adopter playbook (skeleton)
-├── AGENTS.md  CLAUDE.md                    [x] rules for coding agents
-├── LICENSE  NOTICE  SECURITY.md            [x] Apache-2.0, security policy
-├── templates/                              [x] app-config example, backend / frontend wiring, Terraform IAM, CI jobs
-├── plugins/
-│   ├── gca-license-manager/                [x] frontend plugin: My License page (new frontend system + legacy)
-│   ├── gca-license-manager-backend/        [x] backend plugin: REST `/v1`, migrations, fulfilment, the 6 jobs
-│   ├── gca-license-manager-common/         [x] contracts, configuration, permissions, pure engines
-│   └── gca-license-manager-node/           [x] extension points (directory, rules, credentials, usage, hooks...)
-├── docs/
-│   ├── spec/                               [x] the specification and the fork lessons (intent)
-│   ├── adr/  DECISIONS.md  LOTS.md          [x] decisions and the plan
-│   ├── iam-permissions.md                  [x] least-privilege IAM
-│   └── diagrams/                           [x] architecture diagram
-└── .harness/  .claude/  scripts/  .github/  [x] Belayline harness, checks and CI
-```
 
 ## Progress
 
@@ -102,6 +87,35 @@ No `yarn` command on your machine? Run the committed release with Node in place 
 
 Every key, annotated, with placeholders only: [`templates/app-config.example.yaml`](templates/app-config.example.yaml)
 (root `gcaLicenseManager`, shadow mode on). IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
+
+## Source map
+
+What is in the repository today (the plan is [docs/LOTS.md](docs/LOTS.md)).
+
+<!-- readme:begin sitemap -->
+```text
+README.md           — this page
+AGENTS.md           — rules for coding agents, including those integrating the plugin
+HOW_TO_INTEGRATE.md — the adopter playbook, for humans and agents: inspect, configure, wire, verify, report upstream
+CLAUDE.md           — entry point for Claude Code: imports AGENTS.md and the Belayline essentials
+CONTRIBUTING.md     — how to contribute: issue, branch, checks, draft PR, review
+CODE_OF_CONDUCT.md  — participation rules
+SECURITY.md         — how to report a vulnerability privately
+docs/               — specification and fork lessons, ADRs, operator decisions, lot plan, IAM permissions, diagrams
+plugins/            — the four packages: gca-license-manager (frontend), -backend (REST, migrations, jobs), -common (contracts, pure engines), -node (extension points)
+templates/          — adopter kit: app-config example, backend and frontend wiring, Terraform IAM, CI jobs
+LICENSE             — Apache-2.0
+NOTICE              — attribution notice
+backstage.json      — the Backstage release the workspace is pinned to
+package.json        — yarn workspace root and its scripts
+tsconfig.json       — shared TypeScript configuration
+yarn.lock           — pinned dependency tree
+scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks
+.github/            — CI and harness workflows, issue and PR templates, labels, repository settings
+.harness/           — vendored Belayline harness (do not edit)
+.claude/            — agents and skills of the harness for Claude Code
+```
+<!-- readme:end sitemap -->
 
 ## Part of the suite
 
