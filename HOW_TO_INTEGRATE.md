@@ -133,9 +133,10 @@ Move the three gcp-core lines of your `resolutions` to the commit pinned by this
 `simulated`):
 
 - A live deployment (`gcaLicenseManager.shadowMode: false`) must set `gcpCore.shadowMode: false` with the upgrade.
-  Until it does, every group add or remove sends nothing and fails with `CONFIG_INVALID`, audited `failed`: a request
-  that needs the grant ends `FAILED` (also one served from the waiting list or the buffer), and a removed licence
-  keeps its group membership until a later `subscription-refresh` revokes it.
+  Until it does, the backend refuses to start and names both keys. This applies with `credentials.mode:
+  cloud-identity-groups`, `gcpCore.clients.mode` other than `simulated` and no credentials module of your own (a
+  module that writes through `gcpCore.clients` is not checked at start: each of its writes fails with
+  `CONFIG_INVALID`).
 - A deployment in shadow mode changes nothing.
 - gcp-core also refuses ambiguous user resolution: an e-mail carried by more than one catalog `User` entity gets
   `UNAUTHENTICATED`.

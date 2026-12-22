@@ -1,6 +1,8 @@
 /**
  * The plugin's group writes through the REAL gcp-core service (not a mock of its groups client), against a recording
  * Google: the shadow boundary inside `GcpCoreService.clients` (gcp-core 0.2.0, SUITE.md §5).
+ * The plugin refuses to start live while gcp-core is in shadow mode (plugin.test.ts); the services are built here
+ * without that check, to prove the boundary underneath holds for a wiring that reaches it anyway.
  */
 import { mockServices } from '@backstage/backend-test-utils';
 import { readGcaConfig } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
