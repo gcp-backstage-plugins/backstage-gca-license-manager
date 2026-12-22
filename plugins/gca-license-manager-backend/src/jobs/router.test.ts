@@ -16,25 +16,26 @@ import type { JobRunner } from './runner';
  * with UNAUTHENTICATED, it never answers an identity without an e-mail.
  */
 function identity(email: string | undefined, catalogDown = false) {
+  const users = () => {
+    if (catalogDown) throw new Error('catalog unavailable');
+    return [
+      {
+        apiVersion: 'backstage.io/v1alpha1',
+        kind: 'User',
+        metadata: { name: 'jane', namespace: 'default' },
+        spec: email === undefined ? {} : { profile: { email } },
+      },
+    ];
+  };
   return createUserIdentityResolver({
     userInfo: mockServices.userInfo({
       userEntityRef: 'user:default/jane',
       ownershipEntityRefs: ['user:default/jane'],
     }),
     catalog: {
-      getEntitiesByRefs: async () => {
-        if (catalogDown) throw new Error('catalog unavailable');
-        return {
-          items: [
-            {
-              apiVersion: 'backstage.io/v1alpha1',
-              kind: 'User',
-              metadata: { name: 'jane', namespace: 'default' },
-              spec: email === undefined ? {} : { profile: { email } },
-            },
-          ],
-        };
-      },
+      getEntitiesByRefs: async () => ({ items: users() }),
+      // The resolver also lists the users to refuse an address that several of them carry.
+      getEntities: async () => ({ items: users() }),
     },
     auth: mockServices.auth(),
   });

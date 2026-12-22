@@ -115,6 +115,19 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
               .join(', ')}`,
           );
         }
+        // gcp-core refuses every group write while its own switch is on (CONFIG_INVALID): a live plugin would fail
+        // each grant and empty the waiting list. An adopter's credentials module or a simulated client is not held.
+        if (
+          !settings.config.shadowMode &&
+          !extensions.credentials &&
+          settings.config.credentials.mode === 'cloud-identity-groups' &&
+          gcpCore.settings.clientsMode !== 'simulated' &&
+          gcpCore.settings.shadowMode
+        ) {
+          throw new Error(
+            'gca-license-manager: invalid configuration: gcaLicenseManager.shadowMode is false while gcpCore.shadowMode is true (its default), so every group write would be refused; set gcpCore.shadowMode: false, or gcaLicenseManager.shadowMode: true',
+          );
+        }
         const knex = await database.getClient();
         if (!database.migrations?.skip) {
           // SUITE.md §3: PostgreSQL 16; SQLite is never a target (partial indexes, triggers, TIMESTAMPTZ).

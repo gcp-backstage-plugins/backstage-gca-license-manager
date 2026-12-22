@@ -184,3 +184,62 @@ describe('gcaLicenseManagerPlugin configuration', () => {
     expect(warned).not.toContain('secret-value');
   });
 });
+
+// gcp-core's shadow boundary refuses every group write while its own switch is on (CONFIG_INVALID): a live plugin
+// would fail each grant and empty the waiting list, so that combination stops the start.
+describe('gcaLicenseManagerPlugin and gcpCore.shadowMode', () => {
+  const start = (plugin: boolean, core: boolean | undefined) =>
+    startTestBackend({
+      features: [
+        gcaLicenseManagerPlugin,
+        noDatabase(),
+        mockServices.scheduler.mock().factory,
+        mockServices.rootConfig.factory({
+          data: {
+            gcpCore: {
+              clients: { mode: 'google' },
+              ...(core === undefined ? {} : { shadowMode: core }),
+            },
+            gcaLicenseManager: {
+              shadowMode: plugin,
+              gcp: {
+                mode: 'live',
+                billingAccountId: 'SIMULATED-BILLING-ACCOUNT',
+              },
+              credentials: {
+                mode: 'cloud-identity-groups',
+                groups: ['gca-users@example.com'],
+              },
+            },
+          },
+        }),
+      ],
+    });
+
+  it.each([
+    ['true', true],
+    ['absent (its default is true)', undefined],
+  ])(
+    'refuses to start live while gcpCore.shadowMode is %s, naming both keys',
+    async (_name, core) => {
+      await expect(start(false, core)).rejects.toThrow(
+        /gcaLicenseManager\.shadowMode is false while gcpCore\.shadowMode is true.*set gcpCore\.shadowMode: false/,
+      );
+    },
+  );
+
+  it.each([
+    [false, false],
+    [true, true],
+    [true, false],
+  ])(
+    'starts with gcaLicenseManager.shadowMode %s and gcpCore.shadowMode %s',
+    async (plugin, core) => {
+      const { server } = await start(plugin, core);
+      expect(
+        (await request(server).get('/api/gca-license-manager/v1/health'))
+          .status,
+      ).toBe(200);
+    },
+  );
+});

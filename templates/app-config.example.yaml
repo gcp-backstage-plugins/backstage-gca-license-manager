@@ -7,6 +7,8 @@ gcaLicenseManager:
   # announcing a write is logged and audited as `shadow_skip`, not sent. Keep it `true` until the plugin has run
   # next to your current tool and the numbers match (HOW_TO_INTEGRATE.md › Verify). Absent = true (fail safe); only `true` or `false` (also as strings), anything else stops the start.
   # `false` with gcp.mode or credentials.mode `simulated` stops the start (a simulator would report fake grants).
+  # Group add / remove also goes through gcp-core's own switch: going live, set `gcpCore.shadowMode: false` too,
+  # else the backend refuses to start (HOW_TO_INTEGRATE.md › Upgrading to gcp-core 0.2.0).
   shadowMode: true
 
   gcp:
