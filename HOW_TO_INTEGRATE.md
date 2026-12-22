@@ -111,7 +111,10 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 
 **Do**, only on the operator's written decision: stop the previous tool's writes, set `shadowMode: false` (an absent key
 keeps shadow mode on; a value other than `true` / `false`, also as a string, stops the start; `false` with a simulated
-`gcp.mode` or `credentials.mode` stops the start too), watch the next `purge` summary (`reclaimAborted` means more
+`gcp.mode` or `credentials.mode` stops the start too). In the same change, set `gcpCore.shadowMode: false`: the group
+writes of `cloud-identity-groups` go through gcp-core, which has its own switch (`true` by default, even without a
+`gcpCore` block; it also governs what gcp-core itself sends for every plugin of the suite, such as notifications).
+Then watch the next `purge` summary (`reclaimAborted` means more
 than `policy.reclaimMaxShare` of the licenses looked idle: check the usage source before raising it), the open
 deviations and the buffer. From then on a notice that nobody can receive (gcp-core answers `skipped` with reason
 `no-recipient`: no address passes its e-mail check, or, with `backstage-notifications`, no catalog user matches) is
@@ -122,6 +125,20 @@ the administrators are alerted by an audit row `notification.unreachable` (and a
 recipient and notice until one gets through (an alert whose audit row could not be stored is raised again at the next
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
+
+### Upgrading to gcp-core 0.2.0
+
+Move the three gcp-core lines of your `resolutions` to the commit pinned by this repository. From gcp-core 0.2.0 on,
+`gcpCore.shadowMode` also holds back the group writes of `cloud-identity-groups` (`gcpCore.clients.mode` other than
+`simulated`):
+
+- A live deployment (`gcaLicenseManager.shadowMode: false`) must set `gcpCore.shadowMode: false` with the upgrade.
+  Until it does, every group add or remove sends nothing and fails with `CONFIG_INVALID`, audited `failed`: a request
+  that needs the grant ends `FAILED` (also one served from the waiting list or the buffer), and a removed licence
+  keeps its group membership until a later `subscription-refresh` revokes it.
+- A deployment in shadow mode changes nothing.
+- gcp-core also refuses ambiguous user resolution: an e-mail carried by more than one catalog `User` entity gets
+  `UNAUTHENTICATED`.
 
 ## Phase 7. Report upstream
 
