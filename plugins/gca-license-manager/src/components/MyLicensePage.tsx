@@ -664,7 +664,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
   }
 
   return (
-    <main>
+    <main style={{ padding: '0 24px 24px' }}>
       <header>
         <h1>My license</h1>
         {status ? (
