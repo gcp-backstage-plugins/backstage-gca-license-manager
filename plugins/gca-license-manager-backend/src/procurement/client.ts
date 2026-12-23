@@ -70,6 +70,18 @@ export class ProcurementError extends Error {
   }
 }
 
+/** No access token could be had: nothing was asked of Google, and it concerns no person (issue #101). */
+export class AccessTokenError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `no Google access token: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+    );
+    this.name = 'AccessTokenError';
+  }
+}
+
 /** What the plugin needs from the API; implemented by the live client and the simulator. */
 export interface ProcurementClient {
   listOrders(origin: CallOrigin): Promise<ProcurementOrder[]>;
@@ -130,8 +142,14 @@ export class LiveProcurementClient implements ProcurementClient {
         durationMs: Date.now() - started,
         outcome,
       });
+    let token: string;
+    try {
+      token = await this.options.getAccessToken();
+    } catch (e) {
+      throw new AccessTokenError(e);
+    }
     const headers: Record<string, string> = {
-      authorization: `Bearer ${await this.options.getAccessToken()}`,
+      authorization: `Bearer ${token}`,
       accept: 'application/json',
     };
     if (this.options.quotaProject)

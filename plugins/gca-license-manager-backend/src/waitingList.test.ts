@@ -202,7 +202,8 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
       status: 'OK',
       summary: { served: 0 },
     });
-    expect(directory.state.lookups.length).toBeLessThanOrEqual(6);
+    // Five at the head, then five others asked.
+    expect(directory.state.lookups.length).toBeLessThanOrEqual(10);
     expect(await Promise.all(ids.map(entry))).toEqual(before);
     expect([...google.licensed]).toEqual([]);
   });
@@ -232,6 +233,31 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     expect(directory.state.lookups).toContain(OTHER);
   });
 
+  it('asks other people at each run, so that failing accounts do not hide one who answers', async () => {
+    const plugin = await live();
+    for (let n = 0; n < 8; n++) {
+      const email = `holder${n}@example.com`;
+      await db.knex('license_assignments').insert({
+        user_email: email,
+        subscription_id: ORDER,
+        source: 'AUTO',
+        duration_code: '1M',
+        assigned_at: new Date(Date.UTC(2030, 0, 8 - n)),
+        expires_at: new Date(Date.UTC(2031, 0, 1)),
+      });
+      // The one assigned first answers; it is asked last.
+      if (n < 7) directory.state.broken.add(email);
+    }
+    const ids: number[] = [];
+    for (let n = 0; n < 3; n++) {
+      ids.push(await waiting(user(n)));
+      directory.state.broken.add(user(n));
+    }
+    for (let i = 0; i < 3; i++) await plugin.run('queue');
+    for (const id of ids)
+      expect((await entry(id)).check_failed_at).not.toBeNull();
+  });
+
   it.each([true, false])(
     'many broken accounts at the head do not hold the next one (a holder to ask: %s)',
     async withHolder => {
@@ -248,7 +274,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     },
   );
 
-  it('retries the recorded ones a few at a time, in turn', async () => {
+  it('retries every recorded one while the directory answers, five when it does not', async () => {
     google.seats = 20;
     const plugin = await live();
     const ids: number[] = [];
@@ -258,13 +284,15 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     }
     await waiting(ME);
     await plugin.run('queue');
+
+    directory.state.down = true;
     directory.state.lookups.length = 0;
-    directory.state.broken.delete(user(7));
     await plugin.run('queue');
-    // Five retries, plus one question about the holder since none of them answers.
-    expect(directory.state.lookups.filter(e => e.startsWith('user'))).toEqual(
-      [0, 1, 2, 3, 4].map(user),
-    );
+    // Five retries, then one question about the holder: nothing answers.
+    expect(directory.state.lookups.length).toBe(6);
+
+    directory.state.down = false;
+    directory.state.broken.delete(user(7));
     await plugin.run('queue');
     expect(await status(ids[7])).toBe('ASSIGNED');
   });
@@ -351,7 +379,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
   });
 
   it('counts the training as attested for a holder moved to a new order', async () => {
-    const plugin = await live();
+    const plugin = await live({ training: true });
     const jane = await waiting(ME, {
       row: { origin: 'MIGRATION', training_ack: false },
     });
