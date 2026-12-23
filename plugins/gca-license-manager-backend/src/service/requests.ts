@@ -14,6 +14,7 @@ import {
   EligibilityDecision,
   EscalateBody,
   evaluateEligibility,
+  eligibilityCodeForms,
   GcaConfig,
   isExternalEmail,
   lastActivity,
@@ -38,7 +39,7 @@ import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import type { AccessHealth } from './accessHealth';
-import { isRealSource, needsNewCheck } from './checkSource';
+import { needsNewCheck } from './checkSource';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -53,7 +54,8 @@ import {
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
-import { auditIn, SIMULATOR_ACTOR } from './writes';
+import { countingCodes } from './allowlist';
+import { auditIn } from './writes';
 
 // oracle: internal/service/request.go:145-147
 export const DIRECTORY_UNAVAILABLE_MESSAGE =
@@ -121,6 +123,23 @@ export function stepRequest(r: Row): StepRequest {
     emailDone: !!r.email_at,
     failureReason: r.failure_reason ?? null,
   };
+}
+
+/** No account: nothing old stays as current. An outage keeps the last answer, with its date. */
+function snapshotColumn(a: Assessment, now: Date) {
+  if (a.account)
+    return {
+      dir_snapshot_json: JSON.stringify({
+        status: a.account.status,
+        site: a.account.site,
+        businessUnit: a.account.businessUnit,
+        eligibilityCode: a.account.eligibilityCode,
+        division: a.account.division,
+        isExternal: a.account.isExternal,
+        at: now,
+      }),
+    };
+  return a.outcome === 'TECHNICAL_KO' ? {} : { dir_snapshot_json: null };
 }
 
 export class RequestService {
@@ -575,16 +594,7 @@ export class RequestService {
         a.outcome === 'TECHNICAL_KO'
           ? DIRECTORY_UNAVAILABLE_MESSAGE
           : a.decision.message ?? null,
-      ...(a.account
-        ? {
-            dir_snapshot_json: JSON.stringify({
-              status: a.account.status,
-              site: a.account.site,
-              businessUnit: a.account.businessUnit,
-              eligibilityCode: a.account.eligibilityCode,
-            }),
-          }
-        : {}),
+      ...snapshotColumn(a, now),
     };
   }
 
@@ -739,19 +749,17 @@ export class RequestService {
     return this.options.directorySource ?? this.options.directory.id;
   }
 
-  /**
-   * The codes that count. Those seeded with the simulated directory count only with it, in shadow mode: an earlier
-   * local run leaves them in the table.
-   */
   private allowedCodes() {
-    const codes = this.knex('allowed_eligibility_codes');
-    if (!this.options.config.shadowMode || isRealSource(this.directorySource))
-      void codes.whereNot({ added_by: SIMULATOR_ACTOR });
-    return codes;
+    return countingCodes(this.knex, {
+      shadowMode: this.options.config.shadowMode,
+      directorySource: this.directorySource,
+    });
   }
 
   private async codeAllowed(code: string): Promise<boolean> {
-    return !!(await this.allowedCodes().where({ code }).first());
+    return !!(await this.allowedCodes()
+      .whereIn('code', eligibilityCodeForms(code))
+      .first());
   }
 
   /** oracle: internal/service/request.go:203-215 */

@@ -31,6 +31,7 @@ import { createJobsRouter } from './jobs/router';
 import { registerGcaJobs } from './jobs/registry';
 import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
+import { createAdminRouter } from './service/adminRouter';
 import { createMeRouter } from './service/meRouter';
 import { createGcaServices, seedSimulation } from './wiring';
 
@@ -242,6 +243,21 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
               .join(', ')}`,
           );
         }
+        // The operator has not finished going live (issue #89): said, never a reason not to start.
+        try {
+          if (await services.allowlist.noUsableCode()) {
+            logger.warn(
+              'gca-license-manager is live with no authorised eligibility code that can match: no request is approved ' +
+                'automatically; add the codes with POST /v1/admin/allowlist',
+            );
+          }
+        } catch (e) {
+          logger.warn(
+            `the authorised eligibility codes could not be counted (${
+              (e as Error).message
+            })`,
+          );
+        }
         permissionsRegistry.addPermissions(gcaLicenseManagerPermissions);
         const router = Router();
         // SUITE.md §5: `GET /v1/health` is public.
@@ -267,6 +283,16 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         });
         router.use(
           createJobsRouter({ runner, httpAuth, permissions, identity }),
+        );
+        // Before the user routes, whose body parser would otherwise read an admin body before the permission check.
+        router.use(
+          createAdminRouter({
+            allowlist: services.allowlist,
+            approvals: services.approvals,
+            httpAuth,
+            permissions,
+            identity,
+          }),
         );
         router.use(
           createMeRouter({

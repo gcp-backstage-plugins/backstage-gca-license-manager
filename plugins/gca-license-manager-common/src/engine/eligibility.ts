@@ -96,6 +96,20 @@ export function maskEligibilityCode(code: string): string {
   );
 }
 
+/** The form in which a code is stored in the allowlist: trimmed, lower case, composed (NFC). */
+export function normalizeEligibilityCode(code: string): string {
+  return code.trim().toLowerCase().normalize('NFC');
+}
+
+/**
+ * Every spelling a code is looked up under: as trimmed and lower-cased, composed and decomposed. The first keeps
+ * whatever matched as stored before codes were composed.
+ */
+export function eligibilityCodeForms(code: string): string[] {
+  const typed = code.trim().toLowerCase();
+  return [...new Set([typed, typed.normalize('NFC'), typed.normalize('NFD')])];
+}
+
 /**
  * Applies the built-in rules in order: external account, directory presence, account status, code present,
  * code format, business unit, allowlist, training. The first failing rule gives the reason.

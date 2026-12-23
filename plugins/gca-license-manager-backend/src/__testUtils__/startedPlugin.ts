@@ -7,7 +7,13 @@ import {
   mockServices,
   startTestBackend,
 } from '@backstage/backend-test-utils';
-import { createBackendModule } from '@backstage/backend-plugin-api';
+import {
+  coreServices,
+  createBackendModule,
+  createServiceFactory,
+  LoggerService,
+} from '@backstage/backend-plugin-api';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createSimulatedCloudIdentityGroupsClient,
@@ -16,6 +22,8 @@ import {
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  GcaApprovalHook,
+  gcaApprovalHookExtensionPoint,
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
   GcaNotificationProvider,
@@ -98,13 +106,20 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** E-mails the directory does not know. */
+    gone: new Set<string>(),
+    /** Attributes added to every account. */
+    attributes: {} as Record<string, string>,
+    /** The eligibility code of every account that has one. */
+    code: 'ENG1',
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
-    const attributes: Record<string, string> = {};
-    if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
+    if (state.gone.has(email)) return undefined;
+    const attributes: Record<string, string> = { ...state.attributes };
+    if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
     return { email, activity: activity as 'active' | 'unknown', attributes };
   });
@@ -121,6 +136,13 @@ export interface StartOptions {
   credentials?: 'none';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** Lifecycle hooks, installed as a module would. */
+  hooks?: GcaApprovalHook[];
+  /** Permissions the policy refuses; every other one is allowed. */
+  denied?: string[];
+  logger?: LoggerService;
+  /** `gcaLicenseManager.policy`. */
+  policy?: any;
   /** A notification provider, installed as a module would. */
   notifications?: GcaNotificationProvider;
   /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
@@ -155,9 +177,13 @@ export async function startPlugin(
         moduleId: 'test-rules',
         register(env) {
           env.registerInit({
-            deps: { rules: gcaEligibilityRuleExtensionPoint },
-            async init({ rules }) {
+            deps: {
+              rules: gcaEligibilityRuleExtensionPoint,
+              hooks: gcaApprovalHookExtensionPoint,
+            },
+            async init({ rules, hooks }) {
               for (const rule of opts.rules ?? []) rules.addRule(rule);
+              for (const hook of opts.hooks ?? []) hooks.addHook(hook);
             },
           });
         },
@@ -199,6 +225,23 @@ export async function startPlugin(
         migrations: { skip: false },
       }).factory,
       mockServices.scheduler.mock().factory,
+      mockServices.permissions.mock({
+        authorize: async requests =>
+          requests.map(r => ({
+            result: opts.denied?.includes(r.permission.name)
+              ? AuthorizeResult.DENY
+              : AuthorizeResult.ALLOW,
+          })),
+      }).factory,
+      ...(opts.logger
+        ? [
+            createServiceFactory({
+              service: coreServices.logger,
+              deps: {},
+              factory: () => opts.logger!,
+            }),
+          ]
+        : []),
       mockServices.rootConfig.factory({
         data: {
           gcpCore: {
@@ -213,6 +256,7 @@ export async function startPlugin(
                 ? { mode: 'none' }
                 : { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
+            ...(opts.policy ? { policy: opts.policy } : {}),
             ...opts.config,
           },
         },
@@ -231,6 +275,8 @@ export async function startPlugin(
     request(backend.server)
       .get(`${BASE}${path}`)
       .set('authorization', as(email));
+  /** Without credentials. */
+  const anonymous = () => request(backend.server);
   /** *Run now*, waiting while a run started by another job holds the lock. */
   const run = async (job: string) => {
     for (let i = 0; i < 100; i++) {
@@ -253,5 +299,5 @@ export async function startPlugin(
     await settled();
     await backend.stop();
   };
-  return { post, get, run, stop, settled };
+  return { post, get, anonymous, run, stop, settled };
 }
