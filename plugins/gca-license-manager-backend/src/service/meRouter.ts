@@ -68,10 +68,14 @@ function bodyError(
     next(error);
     return;
   }
-  const [reason, message] =
-    type === 'entity.too.large'
-      ? ['body-too-large', 'the body is too large']
-      : ['malformed-body', 'the body is not valid JSON'];
+  let [reason, message] = ['malformed-body', 'the body is not valid JSON'];
+  if (type === 'entity.too.large')
+    [reason, message] = ['body-too-large', 'the body is too large'];
+  else if (status === 415)
+    [reason, message] = [
+      'unsupported-encoding',
+      'the body charset or encoding is not supported',
+    ];
   res
     .status(status)
     .json(

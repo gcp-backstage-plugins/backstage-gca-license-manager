@@ -56,4 +56,4 @@ export const allowSimulatedCode = (knex: Knex) =>
   knex('allowed_eligibility_codes')
     .insert({ code: 'sim0001', added_by: 'system:test' })
     .onConflict('code')
-    .ignore();
+    .merge(['added_by']);

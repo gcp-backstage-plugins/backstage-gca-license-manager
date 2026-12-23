@@ -141,11 +141,25 @@ values, defaults included (also without a `gcpCore` block):
 | `gcpCore.clients.mode` is `simulated` | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google` |
 | `gcpCore.shadowMode` is `true` (its default) | `credentials.mode: cloud-identity-groups`: every group write would be refused | `gcpCore.shadowMode: false` |
 | `gcaLicenseManager.directory.mode` is `simulated` (its default) | every setup without a directory module of your own | `gcaLicenseManager.directory.mode: gcp-core` |
-| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override) | every setup without a directory module of your own | `gcpCore.directory.mode: catalog` or `http` |
-| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override) | every setup without a notification module of your own | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log` |
+| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override) | every setup without a directory module of your own | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override |
+| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override) | every setup without a notification module of your own | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override |
 
 The eligibility codes added with the simulated directory (`added_by: system:simulator` in
-`allowed_eligibility_codes`) are ignored by a live plugin, which adds none.
+`allowed_eligibility_codes`) count only with it, in shadow mode; a live plugin adds none.
+
+#### Requests made before going live
+
+Requests checked before going live are checked again. The directory that answered each check is recorded
+(`license_requests.dir_provider`, added by a migration that runs at start; requests written before have none and are
+checked again too). Unless an administrator approved the request:
+
+- a draft is checked again when its user comes back to submit it;
+- a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
+  directory refuses it, it moves to the *Directory KO* state with the reason, leaves the list and the user is told; if the
+  directory does not answer, it keeps its place and is tried again.
+
+With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
+(*Run now*, or within three hours) selects the order of the billing account.
 
 A plugin in shadow mode always starts, fully simulated included (local demo).
 

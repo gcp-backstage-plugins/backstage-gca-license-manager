@@ -703,6 +703,13 @@ describe('gcaLicenseManagerPlugin providers at start', () => {
       for (const key of KEYS) {
         expect([key, message.includes(key)]).toEqual([key, keys.includes(key)]);
       }
+      // A provider replaced by a simulated one is only fixed by removing the replacement.
+      for (const [key, removal] of [
+        [CORE_DIRECTORY, 'remove any simulated directory override'],
+        [CORE_NOTIFICATIONS, 'remove any simulated notification override'],
+      ]) {
+        expect(message.includes(removal)).toBe(keys.includes(key));
+      }
       for (const value of [
         'BILLING-VALUE',
         'gca-users@example.com',

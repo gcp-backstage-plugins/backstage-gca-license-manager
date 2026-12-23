@@ -97,13 +97,15 @@ function liveStartProblem(
       if (simulatedProvider)
         changes.push('set gcaLicenseManager.directory.mode: gcp-core');
       if (simulatedCore)
-        changes.push('set gcpCore.directory.mode: catalog or http');
+        changes.push(
+          'set gcpCore.directory.mode: catalog or http and remove any simulated directory override',
+        );
     }
   }
   if (!extensions.notifications && gcpCore.notifications.id === 'simulated') {
     reasons.push('notifications are simulated');
     changes.push(
-      'set gcpCore.notifications.mode: smtp, backstage-notifications or log',
+      'set gcpCore.notifications.mode: smtp, backstage-notifications or log and remove any simulated notification override',
     );
   }
   if (reasons.length === 0) return undefined;

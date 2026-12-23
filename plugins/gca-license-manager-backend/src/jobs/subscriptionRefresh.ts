@@ -46,6 +46,7 @@ import type { Notifier } from '../service/notifier';
 import { lockPool } from '../service/pool';
 import { UNASSIGN_CHUNK } from '../service/removal';
 import { auditIn, guardedShadowWrite } from '../service/writes';
+import { APPROVAL_SOURCE } from '../service/checkSource';
 import type { JobFn } from './runner';
 
 export const REFRESH_ACTOR = 'system:subscription-refresh';
@@ -117,6 +118,7 @@ interface ActiveRow {
   admin_reserved_at: Date | null;
   admin_reserved_by: string | null;
   assigned_by: string | null;
+  request_id: string | number | null;
   duration_code: string;
   site: string | null;
   business_unit: string | null;
@@ -288,6 +290,7 @@ export function createSubscriptionRefreshJob(
             'admin_reserved_at',
             'admin_reserved_by',
             'assigned_by',
+            'request_id',
             'duration_code',
             'site',
             'business_unit',
@@ -460,8 +463,18 @@ export function createSubscriptionRefreshJob(
     const reservedBy = license.admin_reserved
       ? license.admin_reserved_by || license.assigned_by || null
       : null;
+    // The check of the request that got the license still grounds the new one.
+    const origin = license.request_id
+      ? await trx('license_requests')
+          .where({ id: license.request_id })
+          .first('decision', 'dir_provider')
+      : undefined;
     const [req] = await trx('license_requests')
       .insert({
+        dir_provider:
+          origin?.decision === 'APPROVED'
+            ? APPROVAL_SOURCE
+            : origin?.dir_provider ?? null,
         user_email: license.user_email,
         status: 'QUEUED',
         origin: 'MIGRATION',

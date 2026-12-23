@@ -15,7 +15,7 @@ export const QUEUE_BATCH = 50;
 export function createQueueJob(opts: {
   knex: Knex;
   fulfilment: Pick<FulfilmentService, 'submit'>;
-  requests: Pick<RequestService, 'afterFulfilment'>;
+  requests: Pick<RequestService, 'afterFulfilment' | 'recheckRequest'>;
   shadowMode: boolean;
 }): JobFn {
   return async () => {
@@ -31,16 +31,21 @@ export function createQueueJob(opts: {
     let buffered = 0;
     let failed = 0;
     let cancelled = 0;
+    let refused = 0;
+    // Requests that could not be checked keep their place and are passed over in this run.
+    const unchecked = new Set<number>();
     for (let i = 0; i < QUEUE_BATCH; i++) {
       const rows = await waiting();
       const [head] = sortQueue(
-        rows.map(r => ({
-          id: Number(r.id),
-          requestId: Number(r.request_id),
-          userEmail: r.user_email,
-          priority: r.priority,
-          enqueuedAt: new Date(r.enqueued_at),
-        })),
+        rows
+          .filter(r => !unchecked.has(Number(r.id)))
+          .map(r => ({
+            id: Number(r.id),
+            requestId: Number(r.request_id),
+            userEmail: r.user_email,
+            priority: r.priority,
+            enqueuedAt: new Date(r.enqueued_at),
+          })),
       );
       if (!head) break;
       const req = await knex('license_requests')
@@ -52,6 +57,17 @@ export function createQueueJob(opts: {
           .where({ id: head.id, status: 'WAITING' })
           .update({ status: 'CANCELLED', left_at: new Date() });
         cancelled++;
+        continue;
+      }
+      const check = await opts.requests.recheckRequest(head.requestId);
+      if (check === 'refused') {
+        refused++;
+        continue;
+      }
+      // The directory does not answer: the head keeps its turn, nobody passes it.
+      if (check === 'unavailable') break;
+      if (check === 'unknown') {
+        unchecked.add(head.id);
         continue;
       }
       let res;
@@ -66,13 +82,20 @@ export function createQueueJob(opts: {
       }
       if (res.outcome === 'QUEUED') {
         // No seat left: stop here, the order is kept (oracle: jobs.go:54-56).
-        return { served, buffered, failed, cancelled, waiting: rows.length };
+        return {
+          served,
+          buffered,
+          failed,
+          cancelled,
+          refused,
+          waiting: rows.length,
+        };
       }
       await opts.requests.afterFulfilment(head.userEmail, res, {});
       if (res.outcome === 'ASSIGNED') served++;
       else if (res.outcome === 'BUFFERED') buffered++;
       else failed++;
     }
-    return { served, buffered, failed, cancelled };
+    return { served, buffered, failed, cancelled, refused };
   };
 }

@@ -85,6 +85,7 @@ describeWithDatabase('FulfilmentService (PostgreSQL 16 + simulators)', () => {
           status: 'DRAFT',
           duration_code: '1M',
           dir_outcome: 'OK',
+          dir_provider: 'test',
         })
         .returning('id');
       return Number(id);
@@ -396,6 +397,7 @@ describeWithDatabase('FulfilmentService (PostgreSQL 16 + simulators)', () => {
         status: 'DRAFT',
         duration_code: 'XX',
         dir_outcome: 'OK',
+        dir_provider: 'test',
       })
       .returning('id');
     const res = await service.submit(Number(id), {});

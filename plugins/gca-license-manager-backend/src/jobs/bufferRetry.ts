@@ -19,7 +19,10 @@ export const EMAIL_RETRY_DAYS = 7;
 export function createBufferRetryJob(opts: {
   knex: Knex;
   fulfilment: Pick<FulfilmentService, 'submit'>;
-  requests: Pick<RequestService, 'afterFulfilment' | 'sendAssigned'>;
+  requests: Pick<
+    RequestService,
+    'afterFulfilment' | 'sendAssigned' | 'recheckRequest'
+  >;
   logger: LoggerService;
   shadowMode: boolean;
   now?: () => Date;
@@ -43,6 +46,12 @@ export function createBufferRetryJob(opts: {
         continue;
       }
       try {
+        const check = await opts.requests.recheckRequest(Number(e.request_id));
+        if (check !== 'ready') {
+          // Refused: closed. Not answered: kept as it is, no attempt counted.
+          add(check === 'refused' ? 'refused' : 'unchecked');
+          continue;
+        }
         const res = await opts.fulfilment.submit(Number(e.request_id), {
           priority: PRIORITY_BUFFERED,
         });

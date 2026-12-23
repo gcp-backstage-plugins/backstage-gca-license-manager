@@ -8,7 +8,7 @@ import {
   allowSimulatedCode,
 } from '../__testUtils__/testDatabase';
 import { applyMigrations } from '../database/migrations';
-import { GcaExtensions } from '../extensions';
+import { extensionsWithDirectory } from '../__testUtils__/extensions';
 import { ProcurementError } from '../procurement/client';
 import { createGcaServices, seedSimulation } from '../wiring';
 import { createBufferRetryJob } from './bufferRetry';
@@ -45,7 +45,7 @@ describeWithDatabase(
       const s = createGcaServices({
         knex: db.knex,
         config,
-        extensions: new GcaExtensions(),
+        extensions: extensionsWithDirectory(),
         gcpCore: {
           auth: { getAccessToken: async () => 't' } as any,
           clients: {
@@ -101,6 +101,7 @@ describeWithDatabase(
         served: 0,
         buffered: 0,
         failed: 0,
+        refused: 0,
         cancelled: 0,
         waiting: 2,
       });

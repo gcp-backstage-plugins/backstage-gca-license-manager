@@ -15,7 +15,10 @@ import {
 import { Knex } from 'knex';
 import { GcaExtensions } from './extensions';
 import { LiveProcurementClient, ProcurementClient } from './procurement/client';
-import { SimulatedProcurement } from './procurement/simulator';
+import {
+  SIMULATED_ORDER_PREFIX,
+  SimulatedProcurement,
+} from './procurement/simulator';
 import {
   ApiCallRecorder,
   createApiCallRecorder,
@@ -115,7 +118,12 @@ export async function seedSimulation(
       .onConflict('code')
       .ignore();
   }
-  if (config.gcp.mode === 'simulated') {
+  if (config.gcp.mode === 'live') {
+    // An order of the simulator, left by an earlier run, is never current once Google is real.
+    await knex('subscriptions')
+      .where('id', 'like', `%/orders/${SIMULATED_ORDER_PREFIX}%`)
+      .update({ is_current: false, state: 'INACTIVE' });
+  } else {
     if (await knex('subscriptions').where({ is_current: true }).first()) return;
     const [order] = await procurement.listOrders('JOB');
     if (!order) return;
@@ -199,6 +207,9 @@ export function createGcaServices(opts: {
     config,
     fulfilment,
     directory,
+    directorySource: extensions.directory
+      ? `module:${directory.id}`
+      : directory.id,
     rules: extensions.orderedRules(),
     hooks: extensions.hooks,
     notifier,

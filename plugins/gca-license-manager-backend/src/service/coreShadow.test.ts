@@ -20,7 +20,7 @@ import {
   allowSimulatedCode,
 } from '../__testUtils__/testDatabase';
 import { applyMigrations } from '../database/migrations';
-import { GcaExtensions } from '../extensions';
+import { extensionsWithDirectory } from '../__testUtils__/extensions';
 import { AUDIT_TABLE, createGcaServices, seedSimulation } from '../wiring';
 
 const GROUP = 'gca-users@example.com';
@@ -84,7 +84,7 @@ describeWithDatabase('group writes through the real gcp-core service', () => {
     const services = createGcaServices({
       knex: db.knex,
       config,
-      extensions: new GcaExtensions(),
+      extensions: extensionsWithDirectory(),
       gcpCore,
       logger,
     });

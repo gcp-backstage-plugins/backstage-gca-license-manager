@@ -37,6 +37,7 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import { isRealSource, needsNewCheck } from './checkSource';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -71,6 +72,8 @@ export interface RequestServiceOptions {
   config: GcaConfig;
   fulfilment: FulfilmentService;
   directory: GcaDirectoryProvider;
+  /** What `dir_provider` records for this directory (default: its id). */
+  directorySource?: string;
   rules: GcaEligibilityRule[];
   hooks: GcaApprovalHook[];
   notifier: Notifier;
@@ -80,6 +83,14 @@ export interface RequestServiceOptions {
 }
 
 type Row = Record<string, any>;
+
+interface Assessment {
+  outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO';
+  decision: EligibilityDecision;
+  account: Awaited<ReturnType<GcaDirectoryProvider['lookupUser']>>;
+  /** TECHNICAL_KO because this account has no status, not because the directory failed. */
+  unknownStatus?: boolean;
+}
 
 export function stepRequest(r: Row): StepRequest {
   return {
@@ -324,7 +335,9 @@ export class RequestService {
       dirReason: r.dir_reason ?? null,
       dirOutcome: r.dir_outcome ?? null,
       dirValidUntil:
-        r.dir_outcome === 'OK' && r.dir_checked_at
+        r.dir_outcome === 'OK' &&
+        r.dir_checked_at &&
+        (this.options.config.shadowMode || !needsNewCheck(r))
           ? new Date(
               new Date(r.dir_checked_at).getTime() +
                 DIRECTORY_CHECK_VALIDITY_MS,
@@ -443,76 +456,16 @@ export class RequestService {
       });
     }
 
-    let outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO';
-    let decision: EligibilityDecision = { eligible: true };
-    let account = null;
-    if (isExternalEmail(email, this.policy.accounts.externalEmailSuffix)) {
-      // oracle: internal/service/request.go:92-99 (never auto-approved, no directory dependency)
-      outcome = 'FUNCTIONAL_KO';
-      decision = {
-        eligible: false,
-        reasonCode: 'EXTERNAL_ACCOUNT',
-        message: EXTERNAL_ACCOUNT_MESSAGE,
-      };
-    } else {
-      try {
-        account = await lookupWithTimeout(
-          this.options.directory,
-          email,
-          this.options.config.directory.timeoutMs,
-        );
-        if (
-          account &&
-          directoryActivity(
-            account.status,
-            this.policy.eligibility.allowedAccountStatuses,
-          ) === 'unknown'
-        ) {
-          // Defect class 1: an unknown activity is a finding, never a refusal.
-          this.options.logger.warn(
-            'directory account without a status: check directory.fieldMapping.status',
-          );
-          throw new DirectoryUnavailableError('account status unknown');
-        }
-        decision = await this.eligibility(
-          email,
-          account,
-          v.answers,
-          body.trainingAck,
-        );
-        outcome = decision.eligible ? 'OK' : 'FUNCTIONAL_KO';
-      } catch (e) {
-        if (!(e instanceof DirectoryUnavailableError)) throw e;
-        this.options.logger.warn(
-          `enterprise directory unavailable for ${email}`,
-        );
-        outcome = 'TECHNICAL_KO';
-      }
-    }
+    const checked = await this.assess(email, v.answers, body.trainingAck);
+    const { outcome, decision } = checked;
     await inPool(this.knex, trx =>
       trx('license_requests')
         .where({ id })
         .whereIn('status', ['DRAFT', 'DIRECTORY_KO'])
         .update({
           ...fields,
+          ...this.checkColumns(checked, now),
           status: outcome === 'FUNCTIONAL_KO' ? 'DIRECTORY_KO' : 'DRAFT',
-          dir_outcome: outcome,
-          dir_checked_at: now,
-          dir_reason_code: decision.reasonCode ?? null,
-          dir_reason:
-            outcome === 'TECHNICAL_KO'
-              ? DIRECTORY_UNAVAILABLE_MESSAGE
-              : decision.message ?? null,
-          ...(account
-            ? {
-                dir_snapshot_json: JSON.stringify({
-                  status: account.status,
-                  site: account.site,
-                  businessUnit: account.businessUnit,
-                  eligibilityCode: account.eligibilityCode,
-                }),
-              }
-            : {}),
         }),
     );
     if (outcome === 'TECHNICAL_KO')
@@ -533,6 +486,155 @@ export class RequestService {
       outcome: 'DRAFT',
       message: 'The directory validated your request: you can submit it.',
     };
+  }
+
+  /** One lookup and the rules on its answer: a directory that cannot answer is never a refusal. */
+  private async assess(
+    email: string,
+    answers: Record<string, string>,
+    trainingCompleted: boolean,
+  ): Promise<Assessment> {
+    // oracle: internal/service/request.go:92-99 (never auto-approved, no directory dependency)
+    if (isExternalEmail(email, this.policy.accounts.externalEmailSuffix))
+      return {
+        outcome: 'FUNCTIONAL_KO',
+        decision: {
+          eligible: false,
+          reasonCode: 'EXTERNAL_ACCOUNT',
+          message: EXTERNAL_ACCOUNT_MESSAGE,
+        },
+        account: null,
+      };
+    let account: Assessment['account'] = null;
+    try {
+      account = await lookupWithTimeout(
+        this.options.directory,
+        email,
+        this.options.config.directory.timeoutMs,
+      );
+      if (
+        account &&
+        directoryActivity(
+          account.status,
+          this.policy.eligibility.allowedAccountStatuses,
+        ) === 'unknown'
+      ) {
+        // Defect class 1: an unknown activity is a finding, never a refusal.
+        this.options.logger.warn(
+          'directory account without a status: check directory.fieldMapping.status',
+        );
+        throw new DirectoryUnavailableError('account status unknown');
+      }
+      const decision = await this.eligibility(
+        email,
+        account,
+        answers,
+        trainingCompleted,
+      );
+      return {
+        outcome: decision.eligible ? 'OK' : 'FUNCTIONAL_KO',
+        decision,
+        account,
+      };
+    } catch (e) {
+      if (!(e instanceof DirectoryUnavailableError)) throw e;
+      this.options.logger.warn(`enterprise directory unavailable for ${email}`);
+      return {
+        outcome: 'TECHNICAL_KO',
+        decision: { eligible: true },
+        account,
+        unknownStatus: e.message === 'account status unknown',
+      };
+    }
+  }
+
+  /** The columns of a check, with the directory that answered it. */
+  private checkColumns(a: Assessment, now: Date) {
+    return {
+      dir_outcome: a.outcome,
+      dir_provider: this.options.directorySource ?? this.options.directory.id,
+      dir_checked_at: now,
+      dir_reason_code: a.decision.reasonCode ?? null,
+      dir_reason:
+        a.outcome === 'TECHNICAL_KO'
+          ? DIRECTORY_UNAVAILABLE_MESSAGE
+          : a.decision.message ?? null,
+      ...(a.account
+        ? {
+            dir_snapshot_json: JSON.stringify({
+              status: a.account.status,
+              site: a.account.site,
+              businessUnit: a.account.businessUnit,
+              eligibilityCode: a.account.eligibilityCode,
+            }),
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * Before a job serves a waiting or buffered request on a live plugin: a check that no real directory answered is
+   * done again. Refused: the request is closed with its reason, leaves the list and the user is told. No answer: the
+   * request and its place are kept (`unavailable`: the directory; `unknown`: this account only).
+   */
+  async recheckRequest(
+    id: number,
+  ): Promise<'ready' | 'refused' | 'unavailable' | 'unknown'> {
+    if (this.options.config.shadowMode) return 'ready';
+    const r: Row | undefined = await this.knex('license_requests')
+      .where({ id })
+      .whereIn('status', ['QUEUED', 'BUFFERED'])
+      .first();
+    if (!r || !needsNewCheck(r)) return 'ready';
+    const checked = await this.assess(
+      r.user_email,
+      r.form_answers_json ?? {},
+      // A holder moved to a new order attested the training with the request that got the license.
+      r.origin === 'MIGRATION' || r.training_ack,
+    );
+    if (checked.outcome === 'TECHNICAL_KO')
+      return checked.unknownStatus ? 'unknown' : 'unavailable';
+    const now = this.now();
+    const refused = checked.outcome === 'FUNCTIONAL_KO';
+    const changed = await inPool(this.knex, async trx => {
+      const n = await trx('license_requests')
+        .where({ id, status: r.status })
+        .where(q =>
+          q.whereNull('processing_until').orWhere('processing_until', '<', now),
+        )
+        .update({
+          ...this.checkColumns(checked, now),
+          updated_at: now,
+          ...(refused
+            ? {
+                status: 'DIRECTORY_KO',
+                reserved_at: null,
+                credentials_at: null,
+              }
+            : {}),
+        });
+      if (n !== 1 || !refused) return n === 1;
+      await trx('queue_entries')
+        .where({ request_id: id, status: 'WAITING' })
+        .update({ status: 'CANCELLED', left_at: now });
+      await trx('buffer_entries')
+        .where({ request_id: id, status: 'PENDING' })
+        .update({ status: 'ABANDONED', resolved_at: now });
+      return true;
+    });
+    // Changed by someone else meanwhile: left for the next run.
+    if (!changed) return 'unknown';
+    if (!refused) return 'ready';
+    await this.options.notifier.notify(
+      'requestRejected',
+      {
+        email: r.user_email,
+        at: now,
+        reason: checked.decision.message,
+      },
+      id,
+    );
+    return 'refused';
   }
 
   /**
@@ -578,10 +680,14 @@ export class RequestService {
     return builtIn;
   }
 
-  /** A live plugin ignores the codes seeded with the simulated directory: an earlier local run leaves them. */
+  /**
+   * The codes seeded with the simulated directory count only with it, in shadow mode: an earlier local run leaves
+   * them in the table.
+   */
   private async codeAllowed(code: string): Promise<boolean> {
     const codes = this.knex('allowed_eligibility_codes').where({ code });
-    if (!this.options.config.shadowMode)
+    const source = this.options.directorySource ?? this.options.directory.id;
+    if (!this.options.config.shadowMode || isRealSource(source))
       void codes.whereNot({ added_by: SIMULATOR_ACTOR });
     return !!(await codes.first());
   }
@@ -694,7 +800,8 @@ export class RequestService {
     if (
       !r.dir_checked_at ||
       this.now().getTime() - new Date(r.dir_checked_at).getTime() >
-        DIRECTORY_CHECK_VALIDITY_MS
+        DIRECTORY_CHECK_VALIDITY_MS ||
+      (!this.options.config.shadowMode && needsNewCheck(r))
     )
       throw conflict(
         'The directory validation is too old, please validate again.',

@@ -302,6 +302,38 @@ describeWithDatabase(
       );
     });
 
+    it.each([
+      [{ dir_provider: 'gcp-core:hr' }, 'gcp-core:hr'],
+      [{ decision: 'APPROVED' }, 'approval'],
+      [{ dir_provider: null }, null],
+    ])(
+      'a requeued holder keeps what grounded the license: %j',
+      async (grounds, expected) => {
+        const s = await setup({ seats: 2 });
+        await s.job();
+        const [{ id }] = await db
+          .knex('license_requests')
+          .insert({
+            user_email: 'old.idle@example.com',
+            status: 'ASSIGNED',
+            duration_code: '1M',
+            ...grounds,
+          })
+          .returning('id');
+        await s.grant('old.idle@example.com', { request_id: id });
+        await s.grant('a.idle@example.com', { last_usage_at: ago(HOUR) });
+        // One seat only in the new order: the holder never seen using it is requeued.
+        s.procurement.renew({ seats: 1, start: ago(DAY) });
+        await s.job();
+        expect(
+          await db
+            .knex('license_requests')
+            .where({ origin: 'MIGRATION' })
+            .first('dir_provider'),
+        ).toEqual({ dir_provider: expected });
+      },
+    );
+
     it('lets a newer order take over while Google still shows the previous one active (TestNewerSubscriptionTakesOver)', async () => {
       const s = await setup({ seats: 2 });
       await s.job();
