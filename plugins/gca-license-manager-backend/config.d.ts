@@ -84,7 +84,7 @@ export interface Config {
         externalEmailSuffix?: string;
         /**
          * Patterns on the whole address, any case: `*` any characters, all else literal; `...@*` keeps a pattern on
-         * the local part; `regex:...` a regular expression matching the whole address. Invalid: the start stops.
+         * the local part. Regular expressions are not supported. Invalid: the start stops.
          */
         externalEmailPatterns?: string[];
         /**

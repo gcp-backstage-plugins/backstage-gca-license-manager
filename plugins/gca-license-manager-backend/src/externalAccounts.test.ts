@@ -284,7 +284,146 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
     expect(google.licensed.has(ME)).toBe(false);
   });
 
+  const ESCALATION = {
+    orgUnit: 'A',
+    project: 'B',
+    reason: 'I need it for a migration project',
+  };
+  async function escalated(
+    plugin: Awaited<ReturnType<typeof start>>,
+    email: string,
+  ) {
+    const { requestId } = (await plugin.post('/me/requests', email).send(CHECK))
+      .body;
+    await plugin
+      .post(`/me/requests/${requestId}/escalate`, email)
+      .send(ESCALATION);
+    return Number(requestId);
+  }
+  /** The account type of an escalated request, as shown and as each filter finds it. */
+  async function accountType(
+    plugin: Awaited<ReturnType<typeof start>>,
+    id: number,
+  ) {
+    const found = async (type: string) =>
+      (
+        await plugin.get(`/admin/approvals?accountType=${type}`)
+      ).body.items.some((i: { id: number }) => i.id === id);
+    return {
+      shown: (await plugin.get(`/admin/approvals/${id}`)).body.directory
+        .accountType,
+      external: await found('external'),
+      internal: await found('internal'),
+    };
+  }
+  const EXTERNAL = { shown: 'external', external: true, internal: false };
+  const INTERNAL = { shown: 'internal', external: false, internal: true };
+
   it.each([
+    ['a pattern', accounts({ externalEmailPatterns: ['jane.*@*'] }), EXTERNAL],
+    ['a directory rule', byRule(), EXTERNAL],
+    ['a declared internal value', STRICT, INTERNAL],
+  ])(
+    'shows and filters the account type %s decided',
+    async (_name, config, expected) => {
+      attribute(ME, expected === EXTERNAL ? RAW : 'employee');
+      if (expected === INTERNAL) directory.state.noCode.add(ME);
+      const plugin = await start(config);
+      const id = await escalated(plugin, ME);
+      expect(await accountType(plugin, id)).toEqual(expected);
+    },
+  );
+
+  it('keeps the account type a check stored when the settings change', async () => {
+    directory.state.noCode.add(ME);
+    directory.state.attributes = { isExternal: 'no' };
+    const before = await start({});
+    const id = await escalated(before, ME);
+    stops.pop();
+    await before.stop();
+    const after = await start(accounts({ externalEmailSuffix: '.doe' }));
+    expect(await accountType(after, id)).toEqual(INTERNAL);
+  });
+
+  it('judges the address of a request that no check stored a verdict for', async () => {
+    const plugin = await start(accounts({ externalEmailSuffix: '.doe' }));
+    const [{ id }] = await db
+      .knex('license_requests')
+      .insert({
+        user_email: ME,
+        status: 'PENDING_ADMIN',
+        duration_code: '1M',
+        escalation_reason: 'because of reasons',
+        escalated_at: new Date(),
+      })
+      .returning('id');
+    expect(await accountType(plugin, Number(id))).toEqual(EXTERNAL);
+  });
+
+  it('judges the address in the e-mail of a request never checked', async () => {
+    const plugin = await start(
+      accounts({ externalEmailPatterns: ['jane.*@*'] }),
+    );
+    const [{ id }] = await db
+      .knex('license_requests')
+      .insert({
+        user_email: ME,
+        status: 'DIRECTORY_KO',
+        duration_code: '1M',
+        dir_outcome: 'FUNCTIONAL_KO',
+      })
+      .returning('id');
+    await plugin.post(`/me/requests/${id}/escalate`).send(ESCALATION);
+    await plugin.settled();
+    const text = mails.find(m => m.event === 'adminNewEscalation')?.text;
+    expect(text).toContain('(external account)');
+    expect(text).toContain('Setting: policy.accounts.externalEmailPatterns[0]');
+  });
+
+  it('does not take a refusal on the address for an answer of the directory', async () => {
+    const plugin = await start(
+      accounts({ externalEmailPatterns: ['john.*@*'] }),
+    );
+    for (const [minute, email] of [ME, OTHER].entries()) {
+      const at = new Date(Date.UTC(2030, 0, 1, 0, minute));
+      const [{ id }] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: email,
+          status: 'QUEUED',
+          duration_code: '1M',
+          dir_outcome: 'OK',
+          training_ack: true,
+          queued_at: at,
+        })
+        .returning('id');
+      await db.knex('queue_entries').insert({
+        request_id: id,
+        user_email: email,
+        priority: 0,
+        enqueued_at: at,
+      });
+    }
+    directory.state.down = true;
+    await plugin.run('queue');
+    await plugin.settled();
+    expect(await stored(OTHER)).toMatchObject({ status: 'DIRECTORY_KO' });
+    expect(
+      await db.knex('queue_entries').where({ user_email: ME }).first(),
+    ).toMatchObject({ status: 'WAITING', check_failed_at: null });
+  });
+
+  it.each([
+    [
+      'a regular expression',
+      accounts({ externalEmailPatterns: ['.*\\.ext@.*'] }),
+      /externalEmailPatterns/,
+    ],
+    [
+      'a misspelt key of accounts',
+      accounts({ externalEmailPattern: ['*.ext@*'] }),
+      /policy\.accounts/,
+    ],
     [
       'a pattern that can match nothing',
       accounts({ externalEmailPatterns: ['.ext'] }),

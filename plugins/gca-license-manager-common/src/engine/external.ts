@@ -45,31 +45,24 @@ export const EXTERNAL_FLAG_VALUES = ['true', 'yes', '1'];
 export const INTERNAL_FLAG_VALUES = ['false', 'no', '0'];
 const FLAG_SETTING = 'directory.fieldMapping.isExternal';
 
-const REGEX_PREFIX = 'regex:';
 const PATTERN_MAX = 254;
+/**
+ * What only a regular expression writes: no address a pattern is meant for holds it there. Read as a wildcard
+ * pattern, such a line would match nobody, in silence.
+ */
+const REGEX_SYNTAX = /^regex:|^[\^/]|[$/]$|^\.[*+]|[\\()[\]{}|,]/i;
+const REGEX_REFUSED =
+  'not a wildcard pattern: only * is special (any characters), regular expressions are not supported; write for example *.ext@* or *@*.external.example.com';
 
 const normalize = (v: unknown) =>
   String(v).trim().toLowerCase().normalize('NFC');
-
-const anchored = (source: string) => new RegExp(`^(?:${source})$`, 'i');
 
 /** Why a pattern is refused, or `undefined`. The message never holds the pattern. */
 export function emailPatternProblem(pattern: string): string | undefined {
   const p = pattern.trim();
   if (p === '') return 'empty pattern';
   if (p.length > PATTERN_MAX) return `longer than ${PATTERN_MAX} characters`;
-  if (p.startsWith(REGEX_PREFIX)) {
-    const source = p.slice(REGEX_PREFIX.length);
-    if (source === '') return 'empty regular expression';
-    try {
-      // Alone first: `a)|(?:b` compiles only inside the anchoring group, which it would leave.
-      RegExp(source);
-      anchored(source);
-    } catch {
-      return 'not a valid regular expression';
-    }
-    return undefined;
-  }
+  if (REGEX_SYNTAX.test(p)) return REGEX_REFUSED;
   if (/\s/.test(p)) return 'holds a space';
   if (p.split('@').length > 2) return 'holds more than one @';
   if (!p.includes('*') && !p.includes('@'))
@@ -102,17 +95,13 @@ function wildcardMatches(pattern: string, text: string): boolean {
 }
 
 /**
- * Whether a pattern covers the whole address, whatever the case: `*` any characters (`@` and `.` included), all else
- * literal; `regex:<expression>` for a regular expression, anchored on both ends. An address holds one `@`, so
- * `...@*` keeps a pattern on the local part and `*@...` on the domain.
+ * Whether a pattern covers the whole address, whatever the case and the Unicode composition: `*` any characters (`@`
+ * and `.` included), all else literal. An address holds one `@`, so `...@*` keeps a pattern on the local part and
+ * `*@...` on the domain.
  */
 export function matchesEmailPattern(pattern: string, email: string): boolean {
   if (emailPatternProblem(pattern)) return false;
-  const p = pattern.trim();
-  const address = email.trim().toLowerCase();
-  return p.startsWith(REGEX_PREFIX)
-    ? anchored(p.slice(REGEX_PREFIX.length)).test(address)
-    : wildcardMatches(p.toLowerCase(), address);
+  return wildcardMatches(normalize(pattern), normalize(email));
 }
 
 function matchedByEmail(
@@ -225,6 +214,7 @@ export function recogniseExternal(
     matchedBy,
     unknownBy: status === 'unknown' ? unknownBy : [],
     saidInternal: status === 'internal' && saidInternal,
-    unrecognised,
+    // Nothing to warn about an account that is external anyway.
+    unrecognised: status === 'external' ? [] : unrecognised,
   };
 }

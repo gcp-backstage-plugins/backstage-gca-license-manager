@@ -210,8 +210,9 @@ const schema = z.object({
       expiryReminderDays: z.array(days(0)).default([30, 7]),
       escalationTimeoutDays: days(15),
       bufferMaxAttempts: posInt(30),
+      // Strict: a misspelt key would leave contractors read as internal.
       accounts: z
-        .object({
+        .strictObject({
           externalEmailSuffix: z.string().default(''),
           externalEmailPatterns: emailPatternsSchema.default([]),
           externalDirectoryRules: z.array(externalRuleSchema).default([]),
@@ -375,9 +376,7 @@ export function readGcaConfig(
     !parsed.success ||
     malformedBoolean ||
     issues.some(i =>
-      /\.policy\.accounts(\.external(EmailPatterns|DirectoryRules)(\..*)?)?$/.test(
-        i.path,
-      ),
+      /\.policy\.accounts(\..*)?$/.test(i.path),
     );
 
   if (

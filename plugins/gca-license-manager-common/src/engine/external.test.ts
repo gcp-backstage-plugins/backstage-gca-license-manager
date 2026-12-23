@@ -42,11 +42,11 @@ describe('e-mail patterns', () => {
     // Everything but `*` is literal.
     ['*+ext@*', 'john+ext@example.com', true],
     ['*.ext@*', 'john_ext@example.com', false],
-    // `regex:` is anchored on the whole address.
-    ['regex:.*\\.ext\\d*@example\\.com', 'john.ext2@example.com', true],
-    ['regex:.*\\.ext\\d*@example\\.com', 'John.EXT@EXAMPLE.com', true],
-    ['regex:ext', 'john.ext@example.com', false],
-    ['regex:a|.*\\.ext@.*', 'a@example.com', false],
+    // Composed and decomposed spellings of an accent are the same.
+    ['*.intérim@*', 'jane.inte\u0301rim@example.com', true],
+    ['*.inte\u0301rim@*', 'jane.intérim@example.com', true],
+    // A tag after the suffix escapes a pattern that stops at `@`.
+    ['*.ext@*', 'john.ext+x@example.com', false],
   ])('%s on %s: %s', (pattern, email, expected) => {
     expect(matchesEmailPattern(pattern, email)).toBe(expected);
   });
@@ -65,15 +65,33 @@ describe('e-mail patterns', () => {
     '.ext',
     'john ext*',
     '*@*@*',
-    'regex:',
-    'regex:([',
-    'regex:a)|(?:b',
     `*${'a'.repeat(300)}`,
   ])('refuses %j', pattern => {
     expect(emailPatternProblem(pattern)).toEqual(expect.any(String));
   });
 
-  it.each(['*.ext*', '*.ext@*', 'jane@example.com', 'regex:.*\\.ext@.*'])(
+  it.each([
+    'regex:.*\\.ext@.*',
+    'REGEX:ext@*',
+    '.*\\.ext@.*',
+    '(*.ext|*.x)@*',
+    '*.ext@*|*.x@*',
+    '[^@]*.ext@*',
+    '*.ext{2}@*',
+    '*.ext@*,*.x@*',
+    '^*.ext@*',
+    '*.ext@*$',
+    '.*@example.com',
+    '.+ext@*',
+    '/*ext*/',
+  ])('refuses the regular expression %j and shows the wildcard form', p => {
+    expect(emailPatternProblem(p)).toMatch(
+      /regular expressions are not supported.*\*\.ext@\*/,
+    );
+    expect(matchesEmailPattern(p, 'john.ext@example.com')).toBe(false);
+  });
+
+  it.each(['*.ext*', '*.ext@*', 'jane@example.com', '*+ext@*', '*.ext.*@*'])(
     'accepts %j',
     pattern => {
       expect(emailPatternProblem(pattern)).toBeUndefined();
@@ -227,6 +245,19 @@ describe('recogniseExternal', () => {
         'jane.doe@example.com',
       ),
     ).toMatchObject({ status: 'internal', saidInternal: false });
+  });
+
+  it('reports no undeclared value of an account something else makes external', () => {
+    const r = recogniseExternal(
+      {
+        externalEmailPatterns: ['*.ext@*'],
+        externalDirectoryRules: rules,
+        externalFlagAttribute: FLAG,
+      },
+      'john.ext@example.com',
+      account({ employeeType: 'staff', [FLAG]: 'maybe' }),
+    );
+    expect(r).toMatchObject({ status: 'external', unrecognised: [] });
   });
 
   it('keeps the directory flag', () => {

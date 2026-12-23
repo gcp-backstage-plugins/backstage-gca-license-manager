@@ -401,8 +401,8 @@ describe('external accounts (issue #117)', () => {
       'externalEmailPatterns',
     ],
     [
-      'a wrong regular expression',
-      { externalEmailPatterns: ['regex:(secretpattern'] },
+      'a regular expression',
+      { externalEmailPatterns: ['regex:secretpattern'] },
       'externalEmailPatterns',
     ],
     [
@@ -443,6 +443,16 @@ describe('external accounts (issue #117)', () => {
       'externalDirectoryRules',
     ],
     ['accounts that is not an object', 'secretpattern', 'accounts'],
+    [
+      'a misspelt key of accounts',
+      { externalEmailPattern: ['*.secretpattern@*'] },
+      'accounts',
+    ],
+    [
+      'a suffix that is not a text',
+      { externalEmailSuffix: ['secretpattern'] },
+      'externalEmailSuffix',
+    ],
   ])('stops the start on %s, naming the key', (_name, accounts, key) => {
     const r = read(accounts);
     expect(r.fatal).toBe(true);

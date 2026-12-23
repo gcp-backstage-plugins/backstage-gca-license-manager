@@ -229,7 +229,11 @@ export class ApprovalsService {
     return query;
   }
 
-  /** The suffix of the local part of an external address (spec §8.2), or what the directory said. */
+  /**
+   * The account type is what the check stored (`recogniseExternal`: suffix, patterns, directory), shown and filtered
+   * alike. Only a request with no stored verdict (never checked, or checked by an earlier version) is read from the
+   * address suffix (spec §8.2).
+   */
   private get externalSuffix() {
     return this.options.config.policy.accounts.externalEmailSuffix.toLowerCase();
   }
@@ -244,8 +248,12 @@ export class ApprovalsService {
       : this.options.knex.raw('false');
     const said = "dir_snapshot_json->>'isExternal'";
     if (type === 'external')
-      void query.where(q => q.where(bySuffix).orWhereRaw(`${said} = 'true'`));
-    else void query.whereNot(bySuffix).whereRaw(`${said} = 'false'`);
+      void query.where(q =>
+        q
+          .whereRaw(`${said} = 'true'`)
+          .orWhere(u => u.whereRaw(`${said} is null`).where(bySuffix)),
+      );
+    else void query.whereRaw(`${said} = 'false'`);
   }
 
   private sorted(query: Knex.QueryBuilder, f: ApprovalsQuery) {
@@ -264,12 +272,13 @@ export class ApprovalsService {
   private toRequest(actor: string, r: Row): ApprovalRequest {
     const snapshot: Row | null = r.dir_snapshot_json;
     const suffix = this.externalSuffix;
-    const external =
-      (suffix !== '' && r.user_email.split('@')[0].endsWith(suffix)) ||
-      snapshot?.isExternal === true;
+    const said: boolean | undefined =
+      snapshot?.isExternal ??
+      (suffix !== '' && r.user_email.split('@')[0].endsWith(suffix)
+        ? true
+        : undefined);
     let accountType: 'internal' | 'external' | null = null;
-    if (external) accountType = 'external';
-    else if (snapshot?.isExternal === false) accountType = 'internal';
+    if (said !== undefined) accountType = said ? 'external' : 'internal';
     const answers: Record<string, string> = r.form_answers_json ?? {};
     const questions = this.options.config.policy.questions;
     const asked = new Set(questions.map(q => q.id));
