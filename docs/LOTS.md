@@ -50,6 +50,9 @@ that delivers it so that none is lost.
 
 ## LOT-003 — M3 Admin operations
 
+Order (`docs/DECISIONS.md` › `lot003.order`): the authorised eligibility codes first, then the approval of
+escalations; the other items follow.
+
 - Approvals queue with readable cards (fork lesson brief §4), waiting list, recovery buffer.
 - **Assign / reserve** (admin reservation, never shortens, no Google call on a current holder), atomic transfer.
 - Allowlist CRUD, deviations and **back-port with `dates_source`**, close record / re-assign / remove from Google.

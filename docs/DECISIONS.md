@@ -13,6 +13,10 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-23 | `lot003.order` | LOT-003 delivers the authorised eligibility codes first (#87, #88, #89, #90; from #31), then the approval of escalations (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `approvals.self-approval` | An administrator may approve their own request; it is allowed and recorded in the audit log as such (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `renewal.checks` | A renewal applies the same checks as an initial request (directory, eligibility code); if it is refused the person may escalate, and a directory outage answers "try again", never a removal (#95); consequence (a fact, not a further decision): a holder who got the license by exception fails the eligibility check at renewal, so goes through an escalation. | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `renewal.duration` | The duration of a renewal is free: any duration offered in the form, as today (#95). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `directory.sources` | Eligibility and leaver detection need the enterprise directory, read through gcp-core from one of three sources, HTTP API (delivered), LDAP or Google Workspace (the existing extension point stays open to a custom provider), and each real source supplies the account attribute that eligibility reads (the eligibility code, mapped by `directory.fieldMapping`); automatic license revocation is possible only with a real directory (HTTP API, LDAP, Google Workspace), and in the degraded `catalog` mode the plugin only flags and an administrator decides: it never names an account inactive, and an absent user is not proof of departure. Reason: a catalog alone cannot confirm that a person has left; narrows `directory.confirmed-leaver` (2026-12-07), which stays in force: its "an account the directory does not find is a confirmed leaver" holds for real directories, not for `catalog` mode; #77, #78, #44. | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-09 | `notifications.unreachable-confirmation` | An `UNREACHABLE` licence confirmation (step 9) does not mark the e-mail step done: it is retried at the next `buffer-retry` pass like a failed one, and the administrators are alerted the same way as for any unreachable notice (audit row `notification.unreachable`, once per streak; an alert that could not be stored is raised again). | Operator, 2026-12-09 (#51, review of PR #55, finding 3) | in force |
 | 2026-12-09 | `notifications.unreachable-recipient` | In live mode, a notice with no reachable recipient gets its own journal status (`UNREACHABLE`), distinct from the shadow-mode skip, and the licence removal keeps its schedule; the administrator alert is an audit row `notification.unreachable` plus a warning log, once per streak of a recipient and event; an e-mail to the administrators comes later with #56 (blocked by #30). | Operator, 2026-12-09 (#51, #56) | in force |
@@ -38,4 +42,8 @@ answers that are not standing rules.
 
 ## Proposed (not binding until the operator records them above)
 
-None.
+Neither was asked to the operator.
+
+- `approvals.shadow-mode`: while shadow mode is on, waiting requests do not expire and cannot be approved; they can be
+  rejected (#26, #41, #92).
+- `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
