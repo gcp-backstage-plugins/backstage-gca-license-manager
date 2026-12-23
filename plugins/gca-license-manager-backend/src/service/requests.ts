@@ -623,9 +623,16 @@ export class RequestService {
   /**
    * Before a job serves a waiting or buffered request on a live plugin: a check that no real directory answered is
    * done again. Refused: the request is closed with its reason, leaves the list and the user is told. Otherwise the
-   * request and its place are kept, also when the check itself fails.
+   * request and its place are kept, also when the check itself fails, but no seat stays reserved for it.
    */
   async recheckRequest(id: number): Promise<Recheck> {
+    const res = await this.checkAgain(id);
+    if (res.result === 'unchecked' || res.result === 'no-code')
+      await this.options.fulfilment.releaseReservation(id);
+    return res;
+  }
+
+  private async checkAgain(id: number): Promise<Recheck> {
     const kept = (result: Recheck['result'], answered = false): Recheck => ({
       result,
       answered,
@@ -671,6 +678,9 @@ export class RequestService {
       checked.decision.reasonCode === 'ACCOUNT_NOT_FOUND'
     ) {
       // The outcome and its source stay as they were: the request is checked again at the next run.
+      // Told once, when the request is first flagged: every run of both jobs finds it again.
+      if (r.dir_reason_code === 'ACCOUNT_NOT_FOUND')
+        return kept('unchecked', answered);
       await this.knex('license_requests')
         .where({ id, status: r.status })
         .update({
