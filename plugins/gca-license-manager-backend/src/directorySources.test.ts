@@ -11,6 +11,7 @@ import {
   GROUP,
   ME,
   ORDER,
+  OTHER,
   StartOptions,
   startPlugin,
 } from './__testUtils__/startedPlugin';
@@ -32,21 +33,25 @@ interface Source {
   id: string;
   /** `gcpCore.directory`. */
   config(): Record<string, unknown>;
-  add(email: string, person: Person): void;
+  /** `hrStatus` is read as the account status when `fieldMapping.status` names it (`STATUS_MAPPING`). */
+  add(email: string, person: Person, hrStatus?: string): void;
   outages: Record<string, () => void>;
   close(): Promise<void>;
 }
 
 /** The plugin's name of the eligibility code; each source maps its own field to it. */
 const MAPPING = { eligibilityCode: 'roleCode' };
+/** An adopter who maps an attribute of their own to the account status. */
+const STATUS_MAPPING = { ...MAPPING, status: 'hrState' };
 
 async function ldapSource(): Promise<Source> {
   const server = await fakeLdap();
-  const add = (email: string, person: Person) => {
+  const add = (email: string, person: Person, hrStatus?: string) => {
     if (person === 'absent') return;
     const entry = (rdn: string, base = 'people'): LdapEntry => ({
       dn: `uid=${rdn},ou=${base},dc=example,dc=com`,
       mail: email,
+      ...(hrStatus ? { hrState: hrStatus } : {}),
       employeeStatus: person === 'suspended' ? 'suspended' : 'active',
       employeeType: person === 'unknownCode' ? 'OTHER9' : 'ENG1',
     });
@@ -73,7 +78,7 @@ async function ldapSource(): Promise<Source> {
           active: 'employeeStatus',
           activeValues: ['active'],
           inactiveValues: ['suspended'],
-          attributes: { roleCode: 'employeeType' },
+          attributes: { roleCode: 'employeeType', hrState: 'hrState' },
         },
       },
     }),
@@ -92,14 +97,17 @@ async function ldapSource(): Promise<Source> {
 
 async function workspaceSource(): Promise<Source> {
   const google = await fakeWorkspace();
-  const add = (email: string, person: Person) => {
+  const add = (email: string, person: Person, hrStatus?: string) => {
     if (person === 'absent') return;
     const user = (id: string): WorkspaceUser => ({
       id,
       primaryEmail: email,
       suspended: person === 'suspended',
       customSchemas: {
-        Licensing: { code: person === 'unknownCode' ? 'OTHER9' : 'ENG1' },
+        Licensing: {
+          code: person === 'unknownCode' ? 'OTHER9' : 'ENG1',
+          ...(hrStatus ? { state: hrStatus } : {}),
+        },
       },
     });
     if (person === 'departed') google.state.deleted.push(user(email));
@@ -115,7 +123,10 @@ async function workspaceSource(): Promise<Source> {
         customerId: 'C000example',
         domains: ['example.com'],
         fields: {
-          attributes: { roleCode: 'customSchemas.Licensing.code' },
+          attributes: {
+            roleCode: 'customSchemas.Licensing.code',
+            hrState: 'customSchemas.Licensing.state',
+          },
         },
       },
     }),
@@ -126,6 +137,64 @@ async function workspaceSource(): Promise<Source> {
       },
       'the role of the service account is missing': () => {
         google.state.status = 403;
+      },
+    },
+    close: async () => {},
+  };
+}
+
+const HTTP_API = 'https://directory.example.com/api/people';
+
+/** The `http` source of gcp-core, the HR API faked on `fetch` (call after `fakeGoogle`). */
+async function httpSource(): Promise<Source> {
+  const records = new Map<string, unknown>();
+  const state = { status: 0 };
+  const fetchMock = global.fetch as jest.MockedFunction<typeof fetch>;
+  const others = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith(HTTP_API)) return others(input, init);
+    const record = records.get(
+      decodeURIComponent(url.slice(HTTP_API.length + 1)),
+    );
+    const status = state.status || (record ? 200 : 404);
+    return new Response(JSON.stringify(status === 200 ? record : {}), {
+      status,
+    });
+  });
+  const add = (email: string, person: Person, hrStatus?: string) => {
+    if (person === 'absent') return;
+    const record = {
+      state: ['suspended', 'departed'].includes(person) ? 'left' : 'active',
+      job: { code: person === 'unknownCode' ? 'OTHER9' : 'ENG1' },
+      ...(hrStatus ? { hrState: hrStatus } : {}),
+    };
+    // Several people for one address: a list, which is not a record.
+    records.set(email, person === 'severalEntries' ? [record, record] : record);
+  };
+  return {
+    id: 'http',
+    config: () => ({
+      mode: 'http',
+      http: {
+        url: `${HTTP_API}/{email}`,
+        authType: 'bearer',
+        token: 'not-a-secret',
+        fields: {
+          active: 'state',
+          activeValues: ['active'],
+          inactiveValues: ['left'],
+          attributes: { roleCode: 'job.code', hrState: 'hrState' },
+        },
+      },
+    }),
+    add,
+    outages: {
+      'the API answers 503': () => {
+        state.status = 503;
+      },
+      'the token is refused': () => {
+        state.status = 401;
       },
     },
     close: async () => {},
@@ -167,10 +236,13 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
   describe.each([
     ['ldap', ldapSource],
     ['google-workspace', workspaceSource],
+    ['http', httpSource],
   ])('%s', (id, create) => {
-    async function live() {
+    async function live(
+      opts: Omit<StartOptions, 'knex' | 'coreDirectory'> = {},
+    ) {
       source = await create();
-      const plugin = await start({ coreDirectory: source.config() });
+      const plugin = await start({ coreDirectory: source.config(), ...opts });
       await db
         .knex('allowed_eligibility_codes')
         .insert({ code: 'eng1', added_by: 'system:test' });
@@ -330,6 +402,39 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       });
     });
 
+    it('buffer: retries the eligible, refuses the departed, keeps the ambiguous', async () => {
+      const plugin = await live();
+      for (const person of [
+        'severalEntries',
+        'departed',
+        'eligible',
+      ] as const) {
+        const email = `${person.toLowerCase()}@example.com`;
+        plugin.source.add(email, person);
+        const [row] = await db
+          .knex('license_requests')
+          .insert({
+            user_email: email,
+            status: 'BUFFERED',
+            duration_code: '1M',
+            dir_outcome: 'OK',
+            training_ack: true,
+          })
+          .returning('id');
+        await db.knex('buffer_entries').insert({
+          request_id: row.id,
+          user_email: email,
+          stage: 'LICENSE',
+        });
+      }
+      await plugin.run('buffer-retry');
+      expect(await statuses()).toEqual({
+        severalentries: 'BUFFERED',
+        departed: 'DIRECTORY_KO',
+        eligible: 'ASSIGNED',
+      });
+    });
+
     it.each([0, 1])(
       'queue: during outage %i everybody keeps waiting',
       async n => {
@@ -348,7 +453,242 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
     );
   });
 
+  describe.each([
+    ['ldap', ldapSource],
+    ['google-workspace', workspaceSource],
+    ['http', httpSource],
+  ])('%s, with a mapped account status', (_id, create) => {
+    async function live() {
+      source = await create();
+      const plugin = await start({
+        coreDirectory: source.config(),
+        config: {
+          directory: { mode: 'gcp-core', fieldMapping: STATUS_MAPPING },
+        },
+      });
+      await db
+        .knex('allowed_eligibility_codes')
+        .insert({ code: 'eng1', added_by: 'system:test' });
+      await plugin.run('subscription-refresh');
+      return { ...plugin, source };
+    }
+
+    it.each<[Person, string, string, string | null]>([
+      // The source says the account left: no mapped value hides it.
+      ['departed', 'ACTIVE', 'DIRECTORY_KO', 'ACCOUNT_STATUS'],
+      ['suspended', 'ACTIVE', 'DIRECTORY_KO', 'ACCOUNT_STATUS'],
+      // Otherwise the mapped value decides, whatever its case.
+      ['eligible', 'active', 'DRAFT', null],
+      ['eligible', 'notice-period', 'DIRECTORY_KO', 'ACCOUNT_STATUS'],
+    ])('request: %s with %s', async (person, mapped, outcome, reason) => {
+      const plugin = await live();
+      plugin.source.add(ME, person, mapped);
+      const res = await plugin.post('/me/requests').send(CHECK);
+      expect(res.body).toMatchObject({ outcome });
+      expect(await db.knex('license_requests').first()).toMatchObject({
+        dir_reason_code: reason,
+      });
+    });
+
+    it('re-check: a departed holder is flagged whatever the mapped value says', async () => {
+      const plugin = await live();
+      for (const person of ['departed', 'eligible'] as const) {
+        plugin.source.add(`${person}@example.com`, person, 'ACTIVE');
+        await db.knex('license_assignments').insert({
+          user_email: `${person}@example.com`,
+          subscription_id: ORDER,
+          source: 'AUTO',
+          duration_code: '1Y',
+          assigned_at: new Date(Date.now() - 60 * DAY),
+          expires_at: new Date(Date.now() + 300 * DAY),
+        });
+      }
+      await plugin.run('directory-recheck');
+      expect(
+        await db
+          .knex('license_assignments')
+          .orderBy('user_email')
+          .pluck('dir_check_result'),
+      ).toEqual(['INELIGIBLE', 'OK']);
+    });
+  });
+
+  describe('logs of a source that cannot answer', () => {
+    const lines = (logger: ReturnType<typeof mockServices.logger.mock>) =>
+      [logger.info, logger.warn, logger.error, logger.debug].flatMap(level =>
+        level.mock.calls.map(c => JSON.stringify(c)),
+      );
+
+    it('name the step and the key, never an address or the password', async () => {
+      const ldap = await ldapSource();
+      source = ldap;
+      const logger = mockServices.logger.mock();
+      // A job logs on a child logger.
+      logger.child.mockReturnValue(logger);
+      const plugin = await start({ coreDirectory: ldap.config(), logger });
+      ldap.outages['the bind account is refused']();
+      await db.knex('license_assignments').insert({
+        user_email: OTHER,
+        subscription_id: ORDER,
+        source: 'AUTO',
+        duration_code: '1Y',
+        assigned_at: new Date(Date.now() - 60 * DAY),
+        expires_at: new Date(Date.now() + 300 * DAY),
+      });
+      await plugin.post('/me/requests').send(CHECK);
+      await plugin.run('directory-recheck');
+      const logged = lines(logger);
+      const diagnosed = logged.filter(
+        l =>
+          l.includes('bind failed') &&
+          l.includes('gcpCore.directory.ldap.bindDn, bindPassword'),
+      );
+      expect(diagnosed).toEqual([
+        expect.stringContaining('enterprise directory unavailable'),
+        expect.stringContaining('directory re-check'),
+      ]);
+      for (const secret of [ME, OTHER, 'not-a-secret', 'cn=reader'])
+        expect(logged.filter(l => l.includes(secret))).toEqual([]);
+    });
+
+    it('say nothing of the text of an error that is not from gcp-core', async () => {
+      const logger = mockServices.logger.mock();
+      const directory = fakeDirectory();
+      directory.state.down = true;
+      const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
+      const failing = directory.provider;
+      failing.getAccount = async email => {
+        throw new TypeError(`no answer for ${email} with token abc123`);
+      };
+      const plugin = await startPlugin(
+        { knex: db.knex, config: { directory: MAPPING_CONFIG }, logger },
+        { directory: { ...directory, provider: failing }, groups },
+      );
+      plugins.push(plugin);
+      await plugin.post('/me/requests').send(CHECK);
+      const logged = lines(logger);
+      expect(
+        logged.filter(l => l.includes('enterprise directory unavailable')),
+      ).toEqual([expect.stringContaining('TypeError')]);
+      expect(logged.filter(l => l.includes('abc123') || l.includes(ME))).toEqual(
+        [],
+      );
+    });
+  });
+
+  it('google-workspace: asks for the read-only directory scope and no other', async () => {
+    const workspace = await workspaceSource();
+    workspace.add(ME, 'eligible');
+    const google = await fakeWorkspace();
+    google.state.users.push({ id: '1', primaryEmail: ME, suspended: false });
+    const plugin = await start({ coreDirectory: workspace.config() });
+    await plugin.post('/me/requests').send(CHECK);
+    expect([...new Set(google.state.scopes)]).toEqual([
+      expect.stringMatching(/\/auth\/admin\.directory\.user\.readonly$/),
+    ]);
+  });
+
   describe('catalog mode', () => {
+    const labelled = (name: string, email: string) => ({
+      apiVersion: 'backstage.io/v1alpha1',
+      kind: 'User',
+      metadata: { name, labels: { eligibilityCode: 'ENG1' } },
+      spec: { profile: { email } },
+    });
+    const PRESENT = 'present@example.com';
+    const GONE = 'gone@example.com';
+
+    async function live(entities: Array<Record<string, any>>) {
+      const mail: Array<{ template: string; to: string }> = [];
+      const plugin = await start({
+        coreDirectory: { mode: 'catalog' },
+        config: { directory: { mode: 'gcp-core' } },
+        entities,
+        notifications: {
+          id: 'spy',
+          send: async (n: any) => void mail.push(n),
+        } as any,
+      });
+      await db
+        .knex('allowed_eligibility_codes')
+        .insert({ code: 'eng1', added_by: 'system:test' });
+      await plugin.run('subscription-refresh');
+      await plugin.settled();
+      return { ...plugin, mail };
+    }
+    async function waiting(email: string, minute: number, status = 'QUEUED') {
+      const at = new Date(Date.UTC(2030, 0, 1, 0, minute));
+      const [row] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: email,
+          status,
+          duration_code: '1M',
+          dir_outcome: 'OK',
+          training_ack: true,
+          queued_at: at,
+        })
+        .returning('id');
+      if (status === 'QUEUED')
+        await db.knex('queue_entries').insert({
+          request_id: row.id,
+          user_email: email,
+          priority: 0,
+          enqueued_at: at,
+        });
+      else
+        await db.knex('buffer_entries').insert({
+          request_id: row.id,
+          user_email: email,
+          stage: 'LICENSE',
+        });
+      return Number(row.id);
+    }
+    const request = (id: number) =>
+      db.knex('license_requests').where({ id }).first();
+
+    it('queue: an absent person keeps their place, flagged, and holds nobody back', async () => {
+      const plugin = await live([labelled('present', PRESENT)]);
+      const gone = await waiting(GONE, 0);
+      const present = await waiting(PRESENT, 1);
+      const run = await plugin.run('queue');
+      expect(run).toMatchObject({
+        status: 'OK',
+        summary: { served: 1, refused: 0, checkFailed: [gone] },
+      });
+      expect(await request(present)).toMatchObject({ status: 'ASSIGNED' });
+      expect(await request(gone)).toMatchObject({
+        status: 'QUEUED',
+        dir_reason_code: 'ACCOUNT_NOT_FOUND',
+        dir_reason: expect.stringContaining('catalog'),
+      });
+      expect(
+        await db.knex('queue_entries').where({ request_id: gone }).first(),
+      ).toMatchObject({ status: 'WAITING', check_failed_at: expect.any(Date) });
+      await plugin.settled();
+      expect(plugin.mail.filter(m => m.to === GONE)).toEqual([]);
+    });
+
+    it('buffer: an absent person is kept and flagged', async () => {
+      const plugin = await live([]);
+      const gone = await waiting(GONE, 0, 'BUFFERED');
+      await plugin.run('buffer-retry');
+      expect(await request(gone)).toMatchObject({
+        status: 'BUFFERED',
+        dir_reason_code: 'ACCOUNT_NOT_FOUND',
+      });
+      expect(
+        await db.knex('buffer_entries').where({ request_id: gone }).first(),
+      ).toMatchObject({ status: 'PENDING' });
+    });
+
+    it('request: an absent person is refused and may escalate', async () => {
+      const plugin = await live([]);
+      // Jane is in the catalog of the started plugin, without an eligibility code.
+      const res = await plugin.post('/me/requests').send(CHECK);
+      expect(res.body).toMatchObject({ outcome: 'DIRECTORY_KO' });
+    });
+
     const warnings = async (opts: Omit<StartOptions, 'knex'>) => {
       const logger = mockServices.logger.mock();
       await start({ ...opts, logger });

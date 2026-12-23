@@ -99,6 +99,9 @@ export interface RequestServiceOptions {
 
 type Row = Record<string, any>;
 
+const NOT_IN_CATALOG_REASON =
+  'Your account was not found in the catalog. Your request is kept until it is found again or an administrator decides.';
+
 interface Assessment {
   outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO';
   decision: EligibilityDecision;
@@ -570,7 +573,9 @@ export class RequestService {
       };
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
-      this.options.logger.warn('enterprise directory unavailable');
+      this.options.logger.warn(
+        `enterprise directory unavailable: ${e.diagnosis}`,
+      );
       return {
         outcome: 'TECHNICAL_KO',
         decision: { eligible: true },
@@ -644,6 +649,24 @@ export class RequestService {
     const answered = !external;
     const now = this.now();
     const refused = checked.outcome === 'FUNCTIONAL_KO';
+    // docs/DECISIONS.md `directory.sources`: the catalog cannot confirm a departure, an administrator decides.
+    if (
+      this.directorySource === 'gcp-core:catalog' &&
+      checked.decision.reasonCode === 'ACCOUNT_NOT_FOUND'
+    ) {
+      // The outcome and its source stay as they were: the request is checked again at the next run.
+      await this.knex('license_requests')
+        .where({ id, status: r.status })
+        .update({
+          dir_reason_code: 'ACCOUNT_NOT_FOUND',
+          dir_reason: NOT_IN_CATALOG_REASON,
+          updated_at: now,
+        });
+      return failed(
+        'its account is not in the catalog: kept for an administrator to decide',
+        answered,
+      );
+    }
     const changed = await inPool(this.knex, async trx => {
       const n = await trx('license_requests')
         .where({ id, status: r.status })

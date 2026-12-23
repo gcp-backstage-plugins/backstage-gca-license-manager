@@ -87,7 +87,10 @@ Eligibility and the detection of departed people need the enterprise directory, 
 
 **`catalog` is a degraded mode.** A user missing from the catalog is only "not found", which does not prove a
 departure. The plugin only flags and an administrator decides: do not expect it to confirm departures or revoke licenses
-on its own. A live plugin on it starts, with a warning. Automatic revocation of leavers needs a real directory, and is
+on its own. A new request of an absent user is refused (the user can escalate it). A waiting or retried request that has
+to be checked again and whose user is absent is **not** closed: it keeps its place without holding the others back, is
+checked again at each run, and is flagged with the reason `ACCOUNT_NOT_FOUND` (a `queue` run also lists its number under
+`checkFailed`). A live plugin on it starts, with a warning. Automatic revocation of leavers needs a real directory, and is
 not built yet (#44). A directory provider of your own module of the extension point is also accepted.
 
 ### Setting up a directory source
@@ -99,9 +102,12 @@ Whatever the source:
 
 - **Eligibility code**: give the gcp-core attribute the name `eligibilityCode`, as in the examples below, or name yours
   in `gcaLicenseManager.directory.fieldMapping.eligibilityCode`. Without a code, every request ends in _Directory KO_.
-- **Account status**: with no attribute named by `fieldMapping.status`, the plugin reads what the source says of the
-  account, as `ACTIVE`, `INACTIVE` or unknown (keep `ACTIVE` in `policy.eligibility.allowedAccountStatuses`). Map such
-  an attribute only if it holds the account status: it **replaces** what the source computed, a departure included.
+- **Account status**: the plugin reads what the source says of the account, as `ACTIVE`, `INACTIVE` or unknown (keep
+  `ACTIVE` in `policy.eligibility.allowedAccountStatuses`). An attribute named by `fieldMapping.status` (by default one
+  called `status`) replaces `ACTIVE` and unknown, never `INACTIVE`: an account the source says has left stays inactive.
+  Statuses are compared without case.
+- **One value per attribute**: an LDAP attribute that holds several values (`employeeType` may) reads as missing. With
+  `http` and `google-workspace`, a list is not read, even a list of one item (a Workspace path may pick `primary`).
 - **An account not found is a confirmed leaver** for `http`, `ldap` and `google-workspace`, so the account the backend
   reads with must see **every** person. Today such an account is refused at request and flagged by
   `directory-recheck`; automatic revocation is not built yet (#44).
@@ -138,7 +144,8 @@ gcpCore:
         activeValues: [active]
         inactiveValues: [terminated]
         attributes:
-          eligibilityCode: employeeType
+          eligibilityCode: <code-attribute>
+          employeeType: employeeType # the kind of account, under its own name
 ```
 
 #### Google Workspace
@@ -167,6 +174,7 @@ gcpCore:
       fields:
         attributes:
           eligibilityCode: customSchemas.<schema-name>.<field-name>
+          employeeType: customSchemas.<schema-name>.<type-field-name> # the kind of account, under its own name
 ```
 
 A suspended user is inactive, and so is a user found only among the deleted ones. An address given again to a colleague
@@ -188,6 +196,7 @@ gcpCore:
         inactiveValues: [terminated]
         attributes:
           eligibilityCode: job.code
+          employeeType: employment.type
 ```
 
 With `mode: catalog`, the attributes are the `metadata.labels` of the `User` entity (label `eligibilityCode`).
@@ -197,11 +206,14 @@ With `mode: catalog`, the attributes are the `metadata.labels` of the `User` ent
 Reading the directory is not a write: in shadow mode the plugin queries the real source.
 
 1. Keep `shadowMode: true`, configure the source, and add your codes ([Eligibility codes](#eligibility-codes)).
-2. With test accounts (or colleagues who agree), check on _My License_: an eligible person is validated; an unknown
-   code, a suspended and a departed account are refused with their reason.
+2. With test accounts (or colleagues who agree), check on _My License_: an eligible person is validated and an unknown
+   code is refused with its reason. A suspended or departed person can usually not sign in: check them on licenses they
+   hold, with the `directory-recheck` job, which looks each license up once a month
+   (`SELECT user_email, dir_check_result, ineligible_reason FROM license_assignments WHERE ended_at IS NULL;`).
 3. Read what answered: `SELECT dir_provider, dir_outcome, dir_reason_code FROM license_requests;` shows
-   `gcp-core:ldap`, `gcp-core:google-workspace`... `TECHNICAL_KO` means the source could not answer: the logs name the
-   configuration key or the failing step.
+   `gcp-core:ldap`, `gcp-core:google-workspace`... `TECHNICAL_KO` means the source could not answer: the backend log
+   line `enterprise directory unavailable: ...` (`directory re-check: ...` for the job) gives gcp-core's error, which
+   names the configuration key or the failing step. For an error of another provider, it gives the error class only.
 4. Check a known person of **every** branch, organizational unit or domain: one that the reading account cannot see
    reads as "not found".
 
@@ -222,7 +234,11 @@ owners refuse a MANAGER membership for the backend identity.
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
 `packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the _My License_ page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
-route you choose in the legacy one). Until npm publication the
+route you choose in the legacy one).
+The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
+style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
+Apps created by `create-app` on this release already do; without it the pages lose their colours, spacing and fonts.
+Until npm publication the
 packages are consumed from git (SUITE.md §2). They depend on `@gcp-backstage/backstage-plugin-gcp-core-common`,
 `-node` (backend) and `-react` (frontend) pinned by commit: copy their three lines from the `resolutions` of this
 repository's root `package.json` into the `resolutions` of your root `package.json`, so that Yarn resolves them to the

@@ -202,14 +202,16 @@ gcaLicenseManager:
 #         active: <status-attribute>
 #         activeValues: [active]
 #         inactiveValues: [terminated]
-#         attributes: { eligibilityCode: employeeType }
+#         attributes: { eligibilityCode: <code-attribute>, employeeType: employeeType }
 #
 #     mode: google-workspace # admin role Users > Read on the backend's service account
 #     googleWorkspace:
 #       customerId: <workspace-customer-id>
 #       domains: [example.com] # every domain and alias domain
 #       fields:
-#         attributes: { eligibilityCode: 'customSchemas.<schema-name>.<field-name>' }
+#         attributes:
+#           eligibilityCode: customSchemas.<schema-name>.<field-name>
+#           employeeType: customSchemas.<schema-name>.<type-field-name>
 #
 #     mode: http
 #     http:
@@ -220,6 +222,6 @@ gcaLicenseManager:
 #         active: employment.status
 #         activeValues: [active]
 #         inactiveValues: [terminated]
-#         attributes: { eligibilityCode: job.code }
+#         attributes: { eligibilityCode: job.code, employeeType: employment.type }
 #
 #     mode: catalog # degraded: `metadata.labels` of the User entities; an absent user is only "not found"
