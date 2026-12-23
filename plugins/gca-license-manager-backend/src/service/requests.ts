@@ -38,6 +38,7 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import type { AccessHealth } from './accessHealth';
 import { needsNewCheck } from './checkSource';
 import {
   directoryActivity,
@@ -95,6 +96,8 @@ export interface RequestServiceOptions {
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
+  /** Without it the state of the target credentials is unknown. */
+  access?: AccessHealth;
 }
 
 type Row = Record<string, any>;
@@ -273,9 +276,8 @@ export class RequestService {
         renewable: now.getTime() >= opensAt.getTime(),
         renewalOpensAt: opensAt.toISOString(),
         credentials:
-          req?.credentials_at || cfg.credentials.mode === 'none'
-            ? 'OK'
-            : 'UNKNOWN',
+          (await this.options.access?.(email, new Date(active.assigned_at))) ??
+          'UNKNOWN',
       };
       return out;
     }

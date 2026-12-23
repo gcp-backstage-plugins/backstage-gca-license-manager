@@ -1,0 +1,695 @@
+// An order switch against everything that writes a license record (issue #46), through the started plugin. Every
+// interleaving is forced: the switch runs inside the Google call it must overtake, or the pool lock is held until the
+// other side is known to wait on it. Nothing sleeps.
+import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { holdPoolLock, waitForLockWaiters } from './__testUtils__/poolBarrier';
+import {
+  CHECK,
+  fakeDirectory,
+  GROUP,
+  ME,
+  ORDER,
+  OTHER,
+  startPlugin,
+} from './__testUtils__/startedPlugin';
+import {
+  createTestDatabase,
+  describeWithDatabase,
+  TestDatabase,
+} from './__testUtils__/testDatabase';
+
+const NEXT = 'billingAccounts/BA/orders/order-2';
+const DAY = 24 * 60 * 60 * 1000;
+const ago = (days: number) => new Date(Date.now() - days * DAY);
+
+interface Order {
+  start: Date;
+  seats: number;
+  /** The order disappeared from Google's answers. */
+  gone?: boolean;
+  /** Answers 503 to the list of its licensed users. */
+  unreadable?: boolean;
+  /** Answers 503 to assignments. */
+  refusing?: boolean;
+  licensed: Map<string, Date | undefined>;
+}
+
+/** Consumer Procurement with several orders, and a hook that runs before a call is answered. */
+function fakeOrders() {
+  const orders = new Map<string, Order>();
+  const state = {
+    orders,
+    before: async (_url: string) => {},
+    add(name: string, start: Date, seats: number) {
+      orders.set(name, { start, seats, licensed: new Map() });
+    },
+    licensed: (name: string) => [...orders.get(name)!.licensed.keys()].sort(),
+  };
+  state.add(ORDER, new Date('2020-01-01T00:00:00Z'), 5);
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+    const url = decodeURIComponent(String(input));
+    await state.before(url);
+    if (url.includes('/orders?'))
+      return json({
+        orders: [...orders]
+          .filter(([, o]) => !o.gone)
+          .map(([name, o]) => ({
+            name,
+            displayName: 'Gemini Code Assist',
+            lineItems: [
+              {
+                lineItemInfo: {
+                  offer: 'services/example/standardOffers/seat',
+                  subscription: { startTime: o.start.toISOString() },
+                },
+              },
+            ],
+          })),
+      });
+    const [, name, verb] =
+      /\/(billingAccounts\/[^?]*)\/licensePool(?::(\w+))?/.exec(url) ?? [];
+    const o = orders.get(name);
+    if (!o || o.gone) return json({}, 404);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (verb === 'assign') {
+      if (o.refusing) return json({}, 503);
+      const fresh = body.usernames.filter((u: string) => !o.licensed.has(u));
+      if (o.licensed.size + fresh.length > o.seats) return json({}, 400);
+      for (const u of fresh) o.licensed.set(u, undefined);
+      return json({});
+    }
+    if (verb === 'unassign') {
+      for (const u of body.usernames) o.licensed.delete(u);
+      return json({});
+    }
+    if (verb === 'enumerateLicensedUsers' && o.unreadable) return json({}, 503);
+    if (verb === 'enumerateLicensedUsers')
+      return json({
+        licensedUsers: [...o.licensed].map(([username, used]) => ({
+          username,
+          ...(used ? { recentUsageTime: used.toISOString() } : {}),
+        })),
+      });
+    return json({
+      licenseAssignmentProtocol: { manualAssignmentType: {} },
+      totalLicenseCount: o.seats,
+      availableLicenseCount: o.seats - o.licensed.size,
+    });
+  });
+  return state;
+}
+
+/** A gate: `wait` resolves once `open` is called; `reached` once somebody waits. */
+function gate() {
+  let open!: () => void;
+  let arrive!: () => void;
+  const opened = new Promise<void>(r => (open = r));
+  const reached = new Promise<void>(r => (arrive = r));
+  return {
+    open,
+    reached,
+    wait() {
+      arrive();
+      return opened;
+    },
+  };
+}
+
+describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
+  let db: TestDatabase;
+  const stops: Array<() => Promise<void>> = [];
+  beforeEach(async () => {
+    db = await createTestDatabase();
+  });
+  afterEach(async () => {
+    for (const stop of stops.splice(0)) await stop();
+    jest.restoreAllMocks();
+    await db.drop();
+  });
+
+  async function setup() {
+    const google = fakeOrders();
+    const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
+    const directory = fakeDirectory();
+    // Wired before the start: gcp-core keeps the write methods it was given.
+    const hooks = { duringRemoval: async () => {} };
+    const removeMember = groups.removeMember.bind(groups);
+    groups.removeMember = async (group, member) => {
+      await hooks.duringRemoval();
+      return removeMember(group, member);
+    };
+    const replica = async () => {
+      const p = await startPlugin({ knex: db.knex }, { directory, groups });
+      stops.push(p.stop);
+      return p;
+    };
+    const plugin = await replica();
+    await plugin.run('subscription-refresh');
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'eng1', added_by: 'admin@example.com' });
+    const members = async () =>
+      (await groups.listMembers(GROUP)).map(m => m.email).sort();
+    const records = (email = ME) =>
+      db
+        .knex('license_assignments')
+        .where({ user_email: email })
+        .whereNull('ended_at');
+    const request = async (email = ME) => {
+      const res = await plugin.post('/me/requests', email).send(CHECK);
+      return res.body.requestId as number;
+    };
+    const submit = (id: number, email = ME) =>
+      plugin.post(`/me/requests/${id}/submit`, email).then(r => r.body);
+    /** The next run of the refresh switches to the new order. */
+    const newOrder = (seats = 5) => google.add(NEXT, ago(1), seats);
+    /** A license in Google, in the group and in the database. */
+    const holder = async (
+      email: string,
+      order: string,
+      extra: Record<string, unknown> = {},
+    ) => {
+      google.orders.get(order)!.licensed.set(email, undefined);
+      await groups.addMember(GROUP, email);
+      await db.knex('license_assignments').insert({
+        user_email: email,
+        subscription_id: order,
+        source: 'AUTO',
+        duration_code: '3M',
+        assigned_at: ago(10),
+        expires_at: ago(-80),
+        ...extra,
+      });
+    };
+    /** Holds the first call whose URL holds `suffix`. */
+    const holdCall = (suffix: string) => {
+      const g = gate();
+      let held = false;
+      google.before = async url => {
+        if (held || !url.includes(suffix)) return;
+        held = true;
+        await g.wait();
+      };
+      return g;
+    };
+    return {
+      ...plugin,
+      replica,
+      google,
+      groups,
+      hooks,
+      members,
+      records,
+      request,
+      submit,
+      newOrder,
+      holder,
+      holdCall,
+    };
+  }
+
+  /** One record, on the new order, seated in Google and in the group, also after the next refresh. */
+  async function expectLicensedOnNext(s: Awaited<ReturnType<typeof setup>>) {
+    await s.run('subscription-refresh');
+    expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+    expect(s.google.licensed(NEXT)).toContain(ME);
+    expect(await s.members()).toContain(ME);
+  }
+
+  it('assigned before the switch: migrated', async () => {
+    const s = await setup();
+    expect(await s.submit(await s.request())).toMatchObject({
+      outcome: 'ASSIGNED',
+    });
+    s.newOrder();
+    await expectLicensedOnNext(s);
+  });
+
+  it('the switch runs while the assignment on the old order is in flight', async () => {
+    const s = await setup();
+    const id = await s.request();
+    const g = s.holdCall(`${ORDER}/licensePool:assign`);
+    const answer = s.submit(id);
+    await g.reached;
+    s.newOrder();
+    await s.run('subscription-refresh');
+    g.open();
+    expect(await answer).toMatchObject({ outcome: 'ASSIGNED' });
+    await expectLicensedOnNext(s);
+  });
+
+  it('the same between two replicas', async () => {
+    const s = await setup();
+    const other = await s.replica();
+    const id = await s.request();
+    const g = s.holdCall(`${ORDER}/licensePool:assign`);
+    const answer = s.submit(id);
+    await g.reached;
+    s.newOrder();
+    await other.run('subscription-refresh');
+    g.open();
+    expect(await answer).toMatchObject({ outcome: 'ASSIGNED' });
+    await expectLicensedOnNext(s);
+  });
+
+  it('submitted while the switch holds the pool: nothing is taken on the old order', async () => {
+    const s = await setup();
+    await s.holder(OTHER, ORDER);
+    const id = await s.request();
+    s.newOrder();
+    const g = s.holdCall(`${NEXT}/licensePool:assign`);
+    const refresh = s.run('subscription-refresh');
+    await g.reached;
+    // The fulfilment has read the old order, still current until the switch commits, and waits for the pool.
+    const answer = s.submit(id);
+    await waitForLockWaiters(db.knex, 1);
+    g.open();
+    await refresh;
+    expect(await answer).toMatchObject({ outcome: 'ASSIGNED' });
+    expect(s.google.licensed(ORDER)).not.toContain(ME);
+    await expectLicensedOnNext(s);
+  });
+
+  it('the new pool is full once switched: queued, never a record or a seat on top', async () => {
+    const s = await setup();
+    await s.holder(OTHER, ORDER);
+    const id = await s.request();
+    const g = s.holdCall(`${ORDER}/licensePool:assign`);
+    const answer = s.submit(id);
+    await g.reached;
+    s.newOrder(1);
+    await s.run('subscription-refresh');
+    g.open();
+    expect(await answer).toMatchObject({ outcome: 'QUEUED' });
+    expect(await s.records()).toEqual([]);
+    expect(s.google.licensed(NEXT)).toEqual([OTHER]);
+  });
+
+  it('the old order is gone when the assignment reaches Google: assigned on the new one, not failed', async () => {
+    const s = await setup();
+    const id = await s.request();
+    const g = s.holdCall(`${ORDER}/licensePool:assign`);
+    const answer = s.submit(id);
+    await g.reached;
+    s.newOrder();
+    s.google.orders.get(ORDER)!.gone = true;
+    await s.run('subscription-refresh');
+    g.open();
+    expect(await answer).toMatchObject({ outcome: 'ASSIGNED' });
+    await expectLicensedOnNext(s);
+  });
+
+  it.each([
+    { seats: 5, outcome: 'ASSIGNED' },
+    { seats: 1, outcome: 'QUEUED' },
+  ])(
+    'crash after the Google assignment, then a switch to $seats seat(s): $outcome on retry',
+    async ({ seats, outcome }) => {
+      const s = await setup();
+      await s.holder(OTHER, ORDER);
+      const id = await s.request();
+      // The record cannot be written: what a crash between the Google call and the commit leaves behind.
+      await db.knex.raw(`
+        CREATE FUNCTION crash() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'crash'; END $$;
+        CREATE TRIGGER crash BEFORE INSERT ON license_assignments FOR EACH ROW EXECUTE FUNCTION crash()`);
+      await s.submit(id);
+      await db.knex.raw('DROP TRIGGER crash ON license_assignments');
+      expect(s.google.licensed(ORDER)).toContain(ME);
+      s.newOrder(seats);
+      await s.run('subscription-refresh');
+      expect(await s.submit(id)).toMatchObject({ outcome });
+      // Queued: the new pool holds the other license only; assigned: both.
+      expect(s.google.licensed(NEXT)).toEqual(
+        outcome === 'QUEUED' ? [OTHER] : [ME, OTHER],
+      );
+      await s.run('subscription-refresh');
+      expect(await s.records()).toMatchObject(
+        outcome === 'QUEUED' ? [] : [{ subscription_id: NEXT }],
+      );
+    },
+  );
+
+  it('the record is written just before the switch takes the pool: migrated', async () => {
+    const s = await setup();
+    const id = await s.request();
+    const g = s.holdCall(`${ORDER}/licensePool:assign`);
+    const answer = s.submit(id);
+    await g.reached;
+    const lock = await holdPoolLock(db.knex);
+    g.open();
+    await waitForLockWaiters(db.knex, 1);
+    s.newOrder();
+    await lock.release();
+    await answer;
+    await s.run('subscription-refresh');
+    await expectLicensedOnNext(s);
+  });
+
+  it('stops following after three switches under one assignment: buffered', async () => {
+    const s = await setup();
+    const id = await s.request();
+    let switches = 0;
+    let busy = false;
+    s.google.before = async url => {
+      if (busy || switches >= 5 || !url.endsWith('/licensePool:assign')) return;
+      busy = true;
+      switches++;
+      s.google.add(
+        `billingAccounts/BA/orders/order-${switches + 1}`,
+        ago(10 - switches),
+        5,
+      );
+      await s.run('subscription-refresh');
+      busy = false;
+    };
+    expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+    expect(switches).toBe(3);
+    expect(await s.records()).toEqual([]);
+  });
+
+  it('a replaced order refusing the list of its users does not fail a retry', async () => {
+    const s = await setup();
+    const id = await s.request();
+    s.google.orders.get(ORDER)!.refusing = true;
+    expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+    const g = s.holdCall(`${ORDER}/licensePool:enumerateLicensedUsers`);
+    const retry = s.run('buffer-retry');
+    await g.reached;
+    s.newOrder();
+    await s.run('subscription-refresh');
+    s.google.orders.get(ORDER)!.gone = true;
+    g.open();
+    await retry;
+    await expectLicensedOnNext(s);
+  });
+
+  it('switches even when the usage of the previous order cannot be read', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER);
+    s.google.orders.get(ORDER)!.unreadable = true;
+    s.newOrder();
+    await expectLicensedOnNext(s);
+  });
+
+  it('purge removes nothing when the usage of the current order cannot be read', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER);
+    s.google.orders.get(ORDER)!.unreadable = true;
+    expect(await s.run('purge')).toMatchObject({ status: 'FAILED' });
+    expect(await s.records()).toHaveLength(1);
+  });
+
+  /** `ME` is in the group without a license: the next reconciliation wants them out. */
+  describe('a license assigned while the group reconciliation runs', () => {
+    it.each(['the listing of the members', 'its removal'])(
+      'keeps its access when it is served during %s',
+      async during => {
+        const s = await setup();
+        const id = await s.request();
+        await s.groups.addMember(GROUP, ME);
+        let served: unknown;
+        let once = false;
+        const serve = async () => {
+          if (once) return;
+          once = true;
+          served = await s.submit(id);
+        };
+        let removals = 0;
+        if (during === 'its removal') s.hooks.duringRemoval = serve;
+        else {
+          s.hooks.duringRemoval = async () => {
+            removals++;
+          };
+          const listMembers = s.groups.listMembers.bind(s.groups);
+          jest
+            .spyOn(s.groups, 'listMembers')
+            .mockImplementation(async group => {
+              await serve();
+              return listMembers(group);
+            });
+        }
+        await s.run('subscription-refresh');
+        expect(served).toMatchObject({ outcome: 'ASSIGNED' });
+        expect(await s.members()).toContain(ME);
+        // Licensed by the time of the removal: never taken out, not even for a moment.
+        expect(removals).toBe(0);
+      },
+    );
+  });
+
+  /** Every grant of the group goes through one place: whatever removed the member since, being served puts them back. */
+  describe('the group, after a first attempt had granted it', () => {
+    it('queued by a switch, removed by the refresh, then served from the queue', async () => {
+      const s = await setup();
+      await s.holder(OTHER, ORDER);
+      const id = await s.request();
+      const g = s.holdCall(`${ORDER}/licensePool:assign`);
+      const answer = s.submit(id);
+      await g.reached;
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      g.open();
+      expect(await answer).toMatchObject({ outcome: 'QUEUED' });
+      expect(
+        await db.knex('license_requests').where({ id }).first(),
+      ).toMatchObject({ credentials_at: null });
+      await s.run('subscription-refresh');
+      expect(await s.members()).not.toContain(ME);
+      s.google.orders.get(NEXT)!.seats = 2;
+      await s.run('queue');
+      expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('buffered, removed meanwhile, then served by the retry', async () => {
+      const s = await setup();
+      const id = await s.request();
+      s.google.orders.get(ORDER)!.refusing = true;
+      expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+      await s.groups.removeMember(GROUP, ME);
+      s.google.orders.get(ORDER)!.refusing = false;
+      await s.run('buffer-retry');
+      expect(await s.records()).toHaveLength(1);
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('crashed before the record, removed meanwhile, then submitted again', async () => {
+      const s = await setup();
+      const id = await s.request();
+      await db.knex.raw(`
+        CREATE FUNCTION crash() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'crash'; END $$;
+        CREATE TRIGGER crash BEFORE INSERT ON license_assignments FOR EACH ROW EXECUTE FUNCTION crash()`);
+      await s.submit(id);
+      await db.knex.raw('DROP TRIGGER crash ON license_assignments');
+      await s.groups.removeMember(GROUP, ME);
+      expect(await s.submit(id)).toMatchObject({ outcome: 'ASSIGNED' });
+      expect(await s.members()).toContain(ME);
+    });
+  });
+
+  it('keeps the member whose request a worker holds', async () => {
+    const s = await setup();
+    await s.groups.addMember(GROUP, ME);
+    await db.knex('license_requests').insert({
+      user_email: ME,
+      status: 'DRAFT',
+      duration_code: '3M',
+      processing_until: new Date(Date.now() + 60_000),
+    });
+    await s.run('subscription-refresh');
+    expect(await s.members()).toContain(ME);
+  });
+
+  describe('a record already left on the previous order', () => {
+    /** `NEXT` current, one record still on `ORDER`, its holder dropped from the group as before the fix. */
+    async function stranded(
+      seats = 5,
+      usedDaysAgo?: number,
+      extra: Record<string, unknown> = {},
+    ) {
+      const s = await setup();
+      s.newOrder(seats);
+      await s.run('subscription-refresh');
+      await s.holder(ME, ORDER, extra);
+      if (usedDaysAgo !== undefined)
+        s.google.orders.get(ORDER)!.licensed.set(ME, ago(usedDaysAgo));
+      return s;
+    }
+
+    it('is moved to the current order, its holder seated and put back in the group', async () => {
+      const s = await stranded();
+      await s.groups.removeMember(GROUP, ME);
+      await s.run('subscription-refresh');
+      await expectLicensedOnNext(s);
+      expect(await db.knex('deviations').whereNull('resolved_at')).toEqual([]);
+      await s.run('purge');
+      expect(await s.records()).toHaveLength(1);
+    });
+
+    it('without a free seat: kept, still in the group, and recorded as a deviation', async () => {
+      const s = await stranded(1);
+      await s.holder(OTHER, NEXT);
+      await s.run('subscription-refresh');
+      expect(await s.records()).toMatchObject([{ subscription_id: ORDER }]);
+      expect(await s.members()).toContain(ME);
+      expect(
+        await db.knex('deviations').whereNull('resolved_at'),
+      ).toMatchObject([
+        { user_email: ME, subscription_id: NEXT, kind: 'DB_ONLY' },
+      ]);
+    });
+
+    it.each([
+      { name: 'the old order is gone', reserved: false, priority: 10 },
+      { name: 'an administrator reservation', reserved: true, priority: 15 },
+    ])(
+      'without a free seat once $name: head of the waiting list, told, and served first',
+      async ({ reserved, priority }) => {
+        const s = await stranded(
+          1,
+          undefined,
+          reserved
+            ? {
+                admin_reserved: true,
+                admin_reserved_by: 'admin@example.com',
+                admin_reserved_at: ago(10),
+              }
+            : {},
+        );
+        await s.holder(OTHER, NEXT);
+        s.google.orders.get(ORDER)!.gone = true;
+        await s.run('subscription-refresh');
+        expect(await s.records()).toEqual([]);
+        expect(await db.knex('queue_entries')).toMatchObject([
+          { user_email: ME, priority, status: 'WAITING' },
+        ]);
+        expect(await db.knex('license_requests')).toMatchObject([
+          {
+            origin: 'MIGRATION',
+            duration_code: '3M',
+            decision: reserved ? 'APPROVED' : null,
+            decision_by: reserved ? 'admin@example.com' : null,
+          },
+        ]);
+        expect(await s.members()).not.toContain(ME);
+        expect(
+          await db.knex('notifications').where({ recipient: ME }),
+        ).toMatchObject([{ event_type: 'removedSubscription' }]);
+        // The seat that frees up is theirs.
+        s.google.orders.get(NEXT)!.seats = 2;
+        await s.run('queue');
+        await expectLicensedOnNext(s);
+      },
+    );
+
+    it('a requeue leaves an owner of the group in it', async () => {
+      const s = await stranded(1);
+      await s.holder(OTHER, NEXT);
+      s.google.orders.get(ORDER)!.gone = true;
+      const listMembers = s.groups.listMembers.bind(s.groups);
+      jest.spyOn(s.groups, 'listMembers').mockImplementation(async group =>
+        (await listMembers(group)).map(m => ({
+          ...m,
+          roles: m.email === ME ? ['OWNER' as const] : m.roles,
+        })),
+      );
+      await s.run('subscription-refresh');
+      expect(await s.records()).toEqual([]);
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('keeps the approval of the request that got the license', async () => {
+      const s = await setup();
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      const [{ id }] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: ME,
+          status: 'ASSIGNED',
+          duration_code: '3M',
+          decision: 'APPROVED',
+          decision_by: 'admin@example.com',
+        })
+        .returning('id');
+      await s.holder(ME, ORDER, { request_id: id });
+      await s.holder(OTHER, NEXT);
+      s.google.orders.get(ORDER)!.gone = true;
+      await s.run('subscription-refresh');
+      expect(
+        await db.knex('license_requests').where({ origin: 'MIGRATION' }),
+      ).toMatchObject([{ status: 'QUEUED', dir_provider: 'approval' }]);
+    });
+
+    it('leaves the free seat to the assignment in progress', async () => {
+      const s = await stranded(1);
+      await db.knex('license_requests').insert({
+        user_email: OTHER,
+        status: 'DRAFT',
+        duration_code: '3M',
+        reserved_at: new Date(),
+        reserved_order: NEXT,
+      });
+      await s.run('subscription-refresh');
+      expect(await s.records()).toMatchObject([{ subscription_id: ORDER }]);
+      expect(s.google.licensed(NEXT)).toEqual([]);
+    });
+
+    it.each([
+      {
+        name: 'its old order cannot be read',
+        unreadable: true,
+        extra: {},
+      },
+      {
+        name: 'it has expired',
+        unreadable: false,
+        extra: { assigned_at: ago(90), expires_at: ago(1) },
+      },
+    ])('without a free seat, not requeued when $name', async c => {
+      const s = await stranded(1, undefined, c.extra);
+      await s.holder(OTHER, NEXT);
+      const old = s.google.orders.get(ORDER)!;
+      if (c.unreadable) old.unreadable = true;
+      else old.licensed.delete(ME);
+      await s.run('subscription-refresh');
+      expect(await s.records()).toMatchObject([{ subscription_id: ORDER }]);
+      expect(await db.knex('queue_entries')).toEqual([]);
+    });
+
+    it('Google refuses the move: the run still reconciles and keeps the holder in the group', async () => {
+      const s = await stranded();
+      s.google.orders.get(NEXT)!.refusing = true;
+      const run = await s.run('subscription-refresh');
+      expect(run.status).toBe('OK');
+      expect(await s.records()).toMatchObject([{ subscription_id: ORDER }]);
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('gets the group back when it is seated on its own order only', async () => {
+      const s = await stranded(1);
+      await s.holder(OTHER, NEXT);
+      await s.groups.removeMember(GROUP, ME);
+      await s.run('subscription-refresh');
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('is not purged as unused when it is used on its own order', async () => {
+      const s = await stranded(5, 0);
+      await s.run('purge');
+      expect(await s.records()).toHaveLength(1);
+    });
+
+    it('is not purged as unused when the usage of its order cannot be read', async () => {
+      const s = await stranded();
+      s.google.orders.get(ORDER)!.unreadable = true;
+      await s.run('purge');
+      expect(await s.records()).toHaveLength(1);
+    });
+  });
+});

@@ -32,6 +32,7 @@ import {
   createNoCredentials,
   createSimulatedCredentials,
 } from './service/credentials';
+import { createAccessHealth } from './service/accessHealth';
 import {
   createSimulatedDirectory,
   fromGcpCoreDirectory,
@@ -254,6 +255,12 @@ export function createGcaServices(opts: {
     audit,
     logger,
     now: opts.now,
+    access: createAccessHealth({
+      credentials,
+      shadowMode: config.shadowMode,
+      logger,
+      now: opts.now,
+    }),
   });
   return {
     procurement,
