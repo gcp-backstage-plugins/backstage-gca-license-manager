@@ -34,6 +34,7 @@ import {
   createSimulatedDirectory,
   fromGcpCoreDirectory,
 } from './service/directory';
+import { FailureNotices } from './service/failureNotices';
 import { FulfilmentService } from './service/fulfilment';
 import {
   Notifier,
@@ -55,6 +56,7 @@ export interface GcaServices {
   notifier: Notifier;
   requests: RequestService;
   adminAlerts: AdminAlerts;
+  failureNotices: FailureNotices;
   recordCall: ApiCallRecorder;
 }
 
@@ -222,6 +224,15 @@ export function createGcaServices(opts: {
     logger,
     now: opts.now,
   });
+  const failureNotices = new FailureNotices({
+    knex,
+    notifier,
+    adminAlerts,
+    enabled: config.notifications.events.requestFailed,
+    retentionDays: config.retention.notificationsDays,
+    logger,
+    now: opts.now,
+  });
   const requests = new RequestService({
     knex,
     config,
@@ -247,6 +258,7 @@ export function createGcaServices(opts: {
     notifier,
     requests,
     adminAlerts,
+    failureNotices,
     recordCall,
   };
 }

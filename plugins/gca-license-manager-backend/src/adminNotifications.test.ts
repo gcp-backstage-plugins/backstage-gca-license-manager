@@ -1,4 +1,4 @@
-// What the administrators are told (issue #94), through the started plugin, live, with fakes at the Google,
+// What the administrators are told (issue #94) and what a request a job ends as FAILED says (issue #43), through the started plugin, live, with fakes at the Google,
 // directory, groups and mail boundaries only.
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { GcaNotification } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
@@ -7,6 +7,7 @@ import {
   fakeGoogle,
   GROUP,
   ME,
+  ORDER,
   OTHER,
   StartOptions,
   startPlugin,
@@ -250,6 +251,135 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
           r => r.recipient === ALICE,
         ),
       ).toHaveLength(12);
+    });
+  });
+
+  describe('a request a job ends as FAILED (#43)', () => {
+    const queued = async (email = ME) => {
+      const id = await insert('license_requests', {
+        user_email: email,
+        status: 'QUEUED',
+        duration_code: '1M',
+        dir_outcome: 'OK',
+        dir_provider: 'hr-system',
+        dir_provider_at: new Date(),
+        dir_checked_at: new Date(),
+        queued_at: new Date(),
+      });
+      await insert('queue_entries', {
+        request_id: id,
+        user_email: email,
+        priority: 0,
+        enqueued_at: new Date(),
+      });
+      return id;
+    };
+    const current = () =>
+      db.knex('subscriptions').insert({
+        id: ORDER,
+        state: 'ACTIVE',
+        is_current: true,
+        seats_total: 5,
+      });
+    const row = (id: number) =>
+      db.knex('license_requests').where({ id }).first();
+
+    it('by the waiting list: the requester and the administrators are told, once', async () => {
+      const { run, google, to, text } = await start();
+      await current();
+      const id = await queued();
+      google.assignStatus = 400;
+      await run('queue');
+      expect((await row(id)).status).toBe('FAILED');
+      await run('buffer-retry');
+      await run('queue');
+      expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
+      expect(text('requestFailed', ME)).toContain('could not be completed');
+      expect(text('requestFailed', ALICE)).toContain(ME);
+      expect(text('requestFailed', ALICE)).toContain(`#${id}`);
+    });
+
+    it('by the retries running out', async () => {
+      const { run, google, to } = await start();
+      await current();
+      const id = await insert('license_requests', {
+        user_email: ME,
+        status: 'BUFFERED',
+        duration_code: '1M',
+        dir_outcome: 'OK',
+        dir_provider: 'hr-system',
+        dir_provider_at: new Date(),
+        dir_checked_at: new Date(),
+        buffered_at: new Date(),
+        credentials_at: new Date(),
+      });
+      await insert('buffer_entries', {
+        request_id: id,
+        user_email: ME,
+        stage: 'LICENSE',
+        attempts: 29,
+      });
+      google.assignStatus = 503;
+      await run('buffer-retry');
+      expect((await row(id)).status).toBe('FAILED');
+      expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
+    });
+
+    it('is sent later, once, when the mail server is down at that moment', async () => {
+      const { run, google, mail, to } = await start();
+      await current();
+      const id = await queued();
+      google.assignStatus = 400;
+      mail.state.down = true;
+      await run('queue');
+      expect((await row(id)).status).toBe('FAILED');
+      expect(mail.state.sent).toEqual([]);
+      mail.state.down = false;
+      await run('buffer-retry');
+      await run('buffer-retry');
+      expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
+    });
+
+    it('tells the requester when no administrator is found, and them once one is', async () => {
+      const { run, google, groups, to } = await start();
+      await current();
+      await queued();
+      google.assignStatus = 400;
+      const read = jest
+        .spyOn(groups, 'listMembers')
+        .mockRejectedValue(new Error('HTTP 503'));
+      await run('queue');
+      expect(to('requestFailed')).toEqual([ME]);
+      read.mockRestore();
+      // The failed read is kept a short time only.
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60 * 1000);
+      await run('buffer-retry');
+      expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
+    });
+
+    it('is not sent for the failure the user saw on their own submission', async () => {
+      const { run, to } = await start();
+      await insert('license_requests', {
+        user_email: ME,
+        status: 'FAILED',
+        duration_code: '1M',
+        completed_at: new Date(),
+      });
+      await run('buffer-retry');
+      expect(to('requestFailed')).toEqual([]);
+    });
+
+    it('is journalled and not sent in shadow mode', async () => {
+      const { run, mail } = await start({ shadow: true });
+      const id = await queued();
+      await db
+        .knex('license_requests')
+        .where({ id })
+        .update({ status: 'FAILED', completed_at: new Date() });
+      await run('buffer-retry');
+      await run('buffer-retry');
+      expect(mail.state.sent).toEqual([]);
+      expect(await journal('requestFailed')).toHaveLength(3);
     });
   });
 });

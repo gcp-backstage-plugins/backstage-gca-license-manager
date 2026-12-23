@@ -23,6 +23,7 @@ export const GCA_EVENTS = [
   'removedSubscription',
   'licenseReserved',
   'adminNewEscalation',
+  'requestFailed',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
 
@@ -46,6 +47,7 @@ export interface NotificationVars {
   orgUnit?: string;
   project?: string;
   comment?: string;
+  requestId?: number;
   /** The last administrator alert of this kind sent to this address within the hour. */
   lastAlert?: boolean;
 }
@@ -78,6 +80,38 @@ function adminEscalation(v: NotificationVars): [string, string[]] {
       v.comment ? 'Comment:' : '',
       v.comment ? block(v.comment) : '',
       'It waits for the decision of an administrator.',
+    ],
+  ];
+}
+
+/** A request a job ended as FAILED; the technical error itself is for the logs, never e-mailed. */
+function requestFailed(v: NotificationVars): [string, string[]] {
+  if (v.requester === undefined)
+    return [
+      'Your Gemini Code Assist request could not be completed',
+      [
+        `Your request of ${day(
+          v.at,
+        )} could not be completed because of a technical error.`,
+        'It is closed and will not be retried: you are no longer waiting for a license from it.',
+        'You can submit a new request from the portal, or contact an administrator.',
+      ],
+    ];
+  return [
+    `A Gemini Code Assist request failed: ${inline(v.requester)}`,
+    [
+      `The request #${v.requestId} of ${inline(v.requester)}, made on ${day(
+        v.at,
+      )}, could not be completed${
+        v.stage
+          ? ` (step: ${
+              v.stage === 'CREDENTIALS'
+                ? 'cloud credentials'
+                : 'license assignment'
+            })`
+          : ''
+      }.`,
+      'It is closed and will not be retried.',
     ],
   ];
 }
@@ -196,6 +230,8 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
           v.reason ? `Reason: ${v.reason}` : '',
         ],
       ];
+    case 'requestFailed':
+      return requestFailed(v);
     case 'adminNewEscalation':
       return adminEscalation(v);
     case 'removedSubscription':

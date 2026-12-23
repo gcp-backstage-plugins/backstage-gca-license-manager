@@ -147,6 +147,9 @@ goes through all the same: an error is logged and nothing is journalled as sent.
 alerts of one kind an hour; the tenth says so, the next ones are journalled `SHADOW_SKIPPED` with the reason. In shadow
 mode they are journalled, not sent. E-mails are plain text and end with `links.adminGuide`.
 
+A request that the `queue` or `buffer-retry` job ends as `FAILED` is e-mailed once to its requester and to the
+administrators (`requestFailed`). What the mail server refuses is tried again by those two jobs for 7 days.
+
 ### Eligibility codes
 
 A request is approved automatically only if the directory gives its user a code listed in
