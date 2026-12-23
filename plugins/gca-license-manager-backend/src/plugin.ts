@@ -285,6 +285,8 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             httpAuth,
             permissions,
             identity,
+            codeLabel: settings.config.policy.eligibility.codeLabel,
+            shadowMode: settings.config.shadowMode,
           }),
         );
         router.use(

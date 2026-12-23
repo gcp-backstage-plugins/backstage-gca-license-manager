@@ -87,7 +87,9 @@ export class AllowlistService {
       .orderBy('code')
       .limit(page.limit)
       .offset(page.offset);
-    const licenses = await this.activeLicenses(rows.map(r => r.code));
+    const codes = rows.map(r => r.code);
+    const licenses = await this.activeLicenses(codes);
+    const waiting = await this.waitingRequests(codes);
     const ignores = ignoresSimulatorCodes(this.options);
     return {
       items: rows.map(r => ({
@@ -96,6 +98,7 @@ export class AllowlistService {
         addedBy: r.added_by,
         addedAt: new Date(r.added_at).toISOString(),
         activeLicenses: licenses.get(r.code) ?? 0,
+        waitingRequests: waiting.get(r.code) ?? 0,
         ignored: ignores && r.added_by === SIMULATOR_ACTOR,
       })),
       total: Number(count),
