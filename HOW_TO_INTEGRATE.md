@@ -89,16 +89,66 @@ owners refuse a MANAGER membership for the backend identity.
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
 `packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the _My License_ page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
-route you choose in the legacy one). Until npm publication the
-packages are consumed from git (SUITE.md §2). They depend on `@gcp-backstage/backstage-plugin-gcp-core-common`,
-`-node` (backend) and `-react` (frontend) pinned by commit: copy their three lines from the `resolutions` of this
-repository's root `package.json` into the `resolutions` of your root `package.json`, so that Yarn resolves them to the
-same commit. The backend needs PostgreSQL (it refuses SQLite at start) and runs its migrations on start. Each job
+route you choose in the legacy one). The packages come from
+GitHub ([Install from GitHub](#install-from-github)).
+The backend needs PostgreSQL (it refuses SQLite at start) and runs its migrations on start. Each job
 holds a session-level advisory lock on one pool connection for the whole run (no open transaction, so
 `idle_in_transaction_session_timeout` does not end it): size the pool for it. If that connection is lost during a run
 (killed backend, a proxy or firewall that closes idle connections), the job may run twice at once across replicas;
 such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
-`🚧 Planned`: the exact install commands land with the first release.
+
+### Install from GitHub
+
+The packages are not on npm yet: your application takes them from this repository, pinned to a commit (SUITE.md §2,
+[how gcp-core does it](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/master/docs/adr/0004-distribution-as-git-dependency.md)).
+Yarn clones the repository, installs it and builds each package, once per commit.
+
+**Inputs**: an application on **Yarn 4** (what `@backstage/create-app` makes) and **Node `^24.15.0 || ^26.13.0`**;
+`git`, and access to `github.com` from the machines that install; `<sha>`, the full commit of this repository you
+install (a commit of `master`, or the one of the pull request you were asked to try).
+
+1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
+   version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>`:
+
+```json
+  "resolutions": {
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-gca-license-manager-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-backend&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-gca-license-manager-common": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-common&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-gca-license-manager-node": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-node&commit=<sha>"
+  }
+```
+
+2. In `packages/backend/package.json`, add to `dependencies`:
+
+```json
+    "@gcp-backstage/backstage-plugin-gca-license-manager-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-backend&commit=<sha>"
+```
+
+3. In `packages/app/package.json`, add to `dependencies`:
+
+```json
+    "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>"
+```
+
+4. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
+   `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
+
+**To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's
+root `package.json` at the new commit, run `yarn install`,; database migrations run when the backend starts.
+
+| What you see | What to do |
+| --- | --- |
+| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
+| `yarn install`: `Node … does not satisfy …` | Install and build with a Node of the range above |
+| `yarn install`: `prepack-git: the build of … failed`, or `Packing … failed` | Read the log file Yarn names; check the commit you pinned passed CI |
+
+**Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
+`github.com`, or company policy forbids dependencies built at install time.
 
 ## Phase 5. Verify
 

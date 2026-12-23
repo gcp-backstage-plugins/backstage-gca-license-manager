@@ -70,8 +70,9 @@ States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 
 
 ## Quick start
 
-**Not yet released.** There is nothing to install in a Backstage app yet: the code of LOT-001 is delivered and
-that of LOT-002 is in progress; nothing is published to npm. What you can do today (Node `^24.15.0 || ^26.13.0`; Yarn is the release committed in
+**Not yet released**, nothing is published to npm. To try it in a Backstage app, install it from GitHub:
+[HOW_TO_INTEGRATE.md › Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github). To work on the
+plugin itself (Node `^24.15.0 || ^26.13.0`; Yarn is the release committed in
 `.yarn/releases`, so Corepack is not required):
 
 ```bash
