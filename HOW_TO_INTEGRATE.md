@@ -155,7 +155,8 @@ mode they are journalled, not sent. E-mails are plain text and end with `links.a
 A request that the `queue` or `buffer-retry` job ends as `FAILED` is e-mailed once to its requester and to the
 administrators (`requestFailed`).
 
-Nobody waits for these e-mails: they are written in the database, then sent in the background. What cannot be sent is
+Nobody waits for these e-mails, nor for those about a decision on an escalated request (`requestApproved`,
+`requestRejected`, `requestExpired`): they are written in the database, then sent in the background. What cannot be sent is
 tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
 `buffer-retry` run, so keep one of them enabled.
 
@@ -229,11 +230,26 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
 - Pages are by offset: a request decided between two calls moves the following ones up, so one can be missed. Read
   again from the first page after deciding.
 
+- `POST .../v1/admin/approvals/<id>/approve` approves a waiting request: `{}` keeps the duration asked,
+  `{"duration": "<code>"}` gives another of `policy.durations` (an unknown one answers `400`, as does any other key).
+  The answer is the request with `outcome`: `ASSIGNED`; `QUEUED` (no seat: waiting list, behind those already
+  waiting); `BUFFERED` (Google did not answer: retried); `FAILED`; or `PROCESSING` (_Approved, being processed_: the
+  decision is recorded and the next `buffer-retry` run grants the license, so keep that job enabled). The requester
+  gets `licenseAssigned` when the license is active at once, else `requestApproved` then `licenseAssigned`. An approved
+  request is not checked against the eligibility rules again.
+- The approval replaces the eligibility check, not the existence of the account: the directory is asked once. It answers
+  `409` for an account the directory does not know or names inactive (not for an absent account in gcp-core's `catalog`
+  mode, where absence proves nothing), `503` while the directory is unavailable, and `409` once for an account that
+  became external since its check, so that you read the request again. An address with the external suffix is not
+  looked up.
+- Approving also answers `409` when the person already holds a license, and in shadow mode, where nothing can be
+  approved: the request keeps waiting.
 - `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
   waiting request. The requester reads the reason on _My License_ and in the `requestRejected` e-mail. `404` for an
-  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
-  decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
-  where no e-mail is sent.
+  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. Rejecting works in shadow
+  mode, where no e-mail is sent.
+- An administrator may decide on their own request: the audit entry (`request.approve`, `request.reject`) records it
+  as such. One request gets one decision, whoever and whatever comes at the same time.
 - A request nobody decides on for `policy.escalationTimeoutDays` (15; 0 = never) is closed as `EXPIRED` by the
   `buffer-retry` job: its user reads it on _My License_, gets a `requestExpired` e-mail and may ask again. Keep that
   job enabled. In shadow mode nothing expires. The days count from the escalation, and never from before the expiry

@@ -23,6 +23,9 @@ export const ESCALATION = {
   reason: 'I need it for a migration project',
 };
 
+export const ADMINS = 'gca-admins@example.com';
+export const ADMIN = 'alice.admin@example.com';
+
 export function spies() {
   const state = {
     /** Every message handed to the mail provider. */
@@ -69,10 +72,18 @@ export async function startWithEscalations(
 ) {
   const google = fakeGoogle();
   const directory = fakeDirectory();
-  const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
+  const groups = createSimulatedCloudIdentityGroupsClient({
+    [GROUP]: [],
+    [ADMINS]: [ADMIN],
+  });
   const spy = spies();
   const plugin = await startPlugin(
-    { knex, ...spy.options, ...options },
+    {
+      knex,
+      ...spy.options,
+      config: { roles: { adminGroups: [ADMINS] } },
+      ...options,
+    },
     { directory, groups },
   );
   /** The current order, as `subscription-refresh` records it. */

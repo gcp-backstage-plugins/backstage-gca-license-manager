@@ -192,6 +192,22 @@ export interface ApprovalsPage {
   offset: number;
 }
 
+/** `POST /v1/admin/approvals/:id/approve`: without a duration, the one requested. */
+export const approveBodySchema = z.strictObject({
+  duration: z.string().min(1).max(64).optional(),
+});
+export type ApproveBody = z.infer<typeof approveBodySchema>;
+
+/**
+ * The answer to an approval: the request, and where its license stands. `PROCESSING`: the decision is recorded and the
+ * license follows at the next `buffer-retry` run.
+ */
+export interface ApprovalResult extends ApprovalDetail {
+  outcome: 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED' | 'PROCESSING';
+  message: string;
+  queuePosition?: number;
+}
+
 /** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */
 export const rejectBodySchema = z.object({
   reason: z

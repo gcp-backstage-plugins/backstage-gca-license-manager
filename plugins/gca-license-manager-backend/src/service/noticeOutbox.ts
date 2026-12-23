@@ -1,6 +1,6 @@
 /**
- * The e-mails sent after the fact: to the administrators (issue #94) and about a request a job ended as FAILED
- * (issue #43, docs/DECISIONS.md › notifications.request-failed). `alert` is the one way to tell the administrators;
+ * The e-mails sent after the fact: to the administrators (issue #94), about a request a job ended as FAILED
+ * (issue #43, docs/DECISIONS.md › notifications.request-failed) and about the decision on an escalated one. `alert` is the one way to tell the administrators;
  * other parts of the plugin call it with their own event.
  *
  * A notice is written in `notification_outbox` first, then sent in the background: nobody waits for a mail server or a
@@ -17,6 +17,7 @@ import {
   GcaEvent,
   isExternalEmail,
   NotificationVars,
+  queuePositions,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { Knex } from 'knex';
 import type { AdminRoster } from './adminRoster';
@@ -119,10 +120,14 @@ export class NoticeOutbox {
 
   /**
    * An escalated request waits for a decision (the fields of the oracle's e-mail). Written in the transaction of the
-   * escalation; `kick` after the commit sends it.
+   * escalation; `kick` after the commit sends it. A request escalated again is announced again.
    */
   async escalated(trx: Knex.Transaction, requestId: number): Promise<void> {
     if (!this.options.events.adminNewEscalation) return;
+    // The alert of an earlier escalation of this request, with its messages, is over.
+    await trx('notification_outbox')
+      .where({ event_type: 'adminNewEscalation', request_id: requestId })
+      .delete();
     const r = await trx('license_requests').where({ id: requestId }).first();
     await this.insert(
       trx,
@@ -181,6 +186,7 @@ export class NoticeOutbox {
   async pass(): Promise<void> {
     const deadline = Date.now() + PASS_MS;
     try {
+      await this.recordApprovals();
       await this.recordFailures();
       for (const row of await this.due(['ADMINS'])) await this.expand(row);
       // One address after the other for its own messages (the hourly bound), several addresses at once.
@@ -206,6 +212,56 @@ export class NoticeOutbox {
 
   private since() {
     return new Date(Date.now() - this.days * DAY_MS);
+  }
+
+  /**
+   * The approved requests that are not active at once (waiting list or delayed) get `requestApproved` here, read from
+   * the database: nothing is lost when a stop follows the approval or its processing. One that is active already is
+   * told by the license e-mail alone (oracle: docs/wiki/Notifications.md:42-45).
+   */
+  private async recordApprovals() {
+    const { knex } = this.options;
+    const approved = await knex('license_requests as r')
+      .where('r.decision', 'APPROVED')
+      .whereIn('r.status', ['QUEUED', 'BUFFERED'])
+      // Not the reservations a change of order carries over.
+      .whereNot('r.origin', 'MIGRATION')
+      .where('r.decided_at', '>=', this.since())
+      .whereNotExists(
+        knex('notification_outbox as o')
+          .where('o.event_type', 'requestApproved')
+          .whereRaw('o.request_id = r.id'),
+      )
+      .orderBy('r.id')
+      .limit(ROWS_PER_PASS)
+      .select('r.id', 'r.user_email', 'r.decided_at', 'r.decision_by');
+    if (approved.length === 0) return;
+    const waiting = await knex('queue_entries')
+      .where({ status: 'WAITING' })
+      .select('id', 'user_email', 'priority', 'enqueued_at');
+    const { positions } = queuePositions(
+      waiting.map(w => ({
+        id: Number(w.id),
+        userEmail: w.user_email,
+        priority: w.priority,
+        enqueuedAt: new Date(w.enqueued_at),
+      })),
+    );
+    for (const r of approved)
+      await this.insert(
+        knex,
+        this.row(
+          'requestApproved',
+          'REQUESTER',
+          {
+            at: new Date(r.decided_at),
+            actor: r.decision_by,
+            queuePosition: positions.get(r.user_email),
+          },
+          Number(r.id),
+          { recipient: r.user_email },
+        ),
+      );
   }
 
   /**
@@ -298,13 +354,22 @@ export class NoticeOutbox {
       .update({ done_at: now() });
   }
 
-  /** A retry of an escalation alert that was decided meanwhile has nothing left to say. */
+  /**
+   * A retry that has nothing left to say: the escalation was decided meanwhile, or the approved request is not
+   * waiting any more.
+   */
   private async stale(row: Row) {
-    if (row.attempts === 0 || row.event_type !== 'adminNewEscalation')
-      return false;
+    if (row.attempts === 0) return false;
+    const current: Partial<Record<GcaEvent, string[]>> = {
+      adminNewEscalation: ['PENDING_ADMIN'],
+      requestApproved: ['QUEUED', 'BUFFERED'],
+    };
+    const statuses = current[row.event_type];
+    if (!statuses) return false;
     return !(await this.options
       .knex('license_requests')
-      .where({ id: row.request_id, status: 'PENDING_ADMIN' })
+      .where({ id: row.request_id })
+      .whereIn('status', statuses)
       .first('id'));
   }
 
@@ -338,11 +403,11 @@ export class NoticeOutbox {
   private async deliver(row: Row) {
     try {
       if (!(await this.claim(row))) return;
+      if (await this.stale(row)) {
+        await this.done(row);
+        return;
+      }
       if (row.audience === 'ADMIN') {
-        if (await this.stale(row)) {
-          await this.done(row);
-          return;
-        }
         if (row.attempts > 0) {
           // Removed from the groups since: not tried again.
           const { emails, complete } = await this.options.roster.read({

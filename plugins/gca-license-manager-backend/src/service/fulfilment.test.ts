@@ -20,6 +20,7 @@ import {
 } from './credentials';
 import {
   FulfilmentService,
+  RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
   UncheckedRequestError,
 } from './fulfilment';
@@ -529,6 +530,14 @@ describeWithDatabase('FulfilmentService (PostgreSQL 16 + simulators)', () => {
       admin_reserved: true,
       admin_reserved_by: 'admin@example.com',
     });
+  });
+
+  it('leaves alone a request that is not in the status its caller found it in', async () => {
+    const { service, draft } = await setup();
+    const id = await draft('moved@example.com');
+    await expect(
+      service.submit(id, { from: ['PENDING_ADMIN'] }),
+    ).rejects.toThrow(RequestClaimError);
   });
 
   it('records a self-service grant: source AUTO, no assigned-by, not reserved', async () => {

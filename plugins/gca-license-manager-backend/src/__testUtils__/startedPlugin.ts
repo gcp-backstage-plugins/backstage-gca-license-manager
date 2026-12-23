@@ -101,6 +101,8 @@ export function fakeDirectory(id = 'hr-system') {
     down: false,
     /** E-mails without an eligibility code. */
     noCode: new Set<string>(),
+    /** E-mails of accounts the directory names inactive. */
+    inactive: new Set<string>(),
     /** E-mails the directory knows without saying whether they are active. */
     noStatus: new Set<string>(),
     /** E-mails whose lookup always errors, the directory answering for the others. */
@@ -120,8 +122,10 @@ export function fakeDirectory(id = 'hr-system') {
     if (state.gone.has(email)) return undefined;
     const attributes: Record<string, string> = { ...state.attributes };
     if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
-    const activity = state.noStatus.has(email) ? 'unknown' : 'active';
-    return { email, activity: activity as 'active' | 'unknown', attributes };
+    let activity: 'active' | 'inactive' | 'unknown' = 'active';
+    if (state.inactive.has(email)) activity = 'inactive';
+    if (state.noStatus.has(email)) activity = 'unknown';
+    return { email, activity, attributes };
   });
   return { state, provider };
 }

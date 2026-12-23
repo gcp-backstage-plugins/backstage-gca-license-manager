@@ -415,6 +415,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
       state: 'REJECTED',
       rejections: [expect.objectContaining({ reason: REASON, decidedBy: ME })],
     });
+    await plugin.settled();
     expect(spy.mails()).toEqual([
       expect.objectContaining({
         to: [OTHER],
@@ -448,6 +449,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect(again.body.error.message).toBe(
       `this request was already rejected by ${ME}`,
     );
+    await plugin.settled();
     expect(spy.mails()).toHaveLength(1);
   });
 
@@ -461,6 +463,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     ]);
     expect(answers.map(a => a.status).sort()).toEqual([200, 409]);
     expect(await audit()).toHaveLength(1);
+    await plugin.settled();
     expect(spy.mails()).toHaveLength(1);
     expect(spy.rejected).toHaveLength(1);
   });
@@ -547,6 +550,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     await failAuditOf(db.knex, 'request.reject');
     expect((await reject(plugin, id)).status).toBe(500);
     expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
+    await plugin.settled();
     expect(spy.mails()).toEqual([]);
     expect(spy.rejected).toEqual([]);
   });
@@ -569,6 +573,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     const plugin = await start({ ...spy.options, shadow: true });
     const id = await escalate(plugin);
     expect((await reject(plugin, id)).status).toBe(200);
+    await plugin.settled();
     expect(spy.mails()).toEqual([]);
     expect(
       await db

@@ -72,6 +72,7 @@ export function registerGcaJobs(opts: {
   const escalations = createEscalationStep({
     knex,
     notices: services.adminAlerts,
+    approvals: services.approvals,
     logger,
     shadowMode: config.shadowMode,
     timeoutDays: config.policy.escalationTimeoutDays,
@@ -87,8 +88,9 @@ export function registerGcaJobs(opts: {
   runner.register(
     'buffer-retry',
     thenTellFailures(async ctx => {
-      const escalated = await escalations();
-      return { ...(await retry(ctx)), ...escalated };
+      // The retries first: what the next step sends to the buffer waits for the next run.
+      const retried = await retry(ctx);
+      return { ...retried, ...(await escalations()) };
     }),
   );
   runner.register(

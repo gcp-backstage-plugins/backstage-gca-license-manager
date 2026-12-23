@@ -196,9 +196,10 @@ export class FulfilmentService {
    */
   async submit(
     requestId: number,
-    opts: { actor?: string; priority?: number },
+    /** `from`: claim the request only while it is in one of these statuses. */
+    opts: { actor?: string; priority?: number; from?: RequestStatus[] },
   ): Promise<FulfilResult> {
-    const req = await this.claim(requestId);
+    const req = await this.claim(requestId, opts.from);
     if (!req) throw new RequestClaimError(requestId);
     try {
       this.checkTarget(req, opts.actor);
@@ -231,10 +232,14 @@ export class FulfilmentService {
    * Claims the request for this worker (review LOT-001 finding 2): one conditional update, before any external call.
    * Ready: DRAFT with a directory OK, approved escalation, QUEUED (queue served) or BUFFERED (retry).
    */
-  private async claim(requestId: number): Promise<RequestRow | undefined> {
+  private async claim(
+    requestId: number,
+    from: RequestStatus[] = FULFILLABLE,
+  ): Promise<RequestRow | undefined> {
     const now = this.now();
     const rows: RequestRow[] = await this.knex('license_requests')
       .where({ id: requestId })
+      .whereIn('status', from)
       .where(q =>
         q
           .where(w => w.where({ status: 'DRAFT', dir_outcome: 'OK' }))
@@ -346,7 +351,9 @@ export class FulfilmentService {
   ): Promise<boolean> {
     if (this.options.isLicensed)
       return this.options.isLicensed(subscriptionId, req.user_email);
-    if (req.status !== 'BUFFERED') return false;
+    // An approval that reserved its seat and stopped there may have reached Google too.
+    const interrupted = req.status === 'PENDING_ADMIN' && !!req.reserved_at;
+    if (req.status !== 'BUFFERED' && !interrupted) return false;
     const users = await this.options.procurement.enumerateLicensedUsers(
       subscriptionId,
       'JOB',

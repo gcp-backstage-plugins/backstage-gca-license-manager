@@ -1,6 +1,7 @@
 /**
- * The step of `buffer-retry` for the escalated requests that wait (issue #41, spec §5.1): after
- * `policy.escalationTimeoutDays` without a decision a request is `EXPIRED` and its user is told.
+ * The step of `buffer-retry` for the escalated requests: an approved one that nothing processed is taken up again
+ * (issue #26), and after `policy.escalationTimeoutDays` without a decision a waiting one is `EXPIRED` and its user is
+ * told (issue #41, spec §5.1).
  *
  * The delay counts from the escalation, and never from before the expiry itself started to run (`escalation_expiry`):
  * going live, installing this version, or setting a delay again gives every waiting request the full delay, during
@@ -10,6 +11,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { DAY_MS } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { Knex } from 'knex';
+import type { ApprovalsService } from '../service/approvals';
 import type { NoticeOutbox } from '../service/noticeOutbox';
 import { auditIn } from '../service/writes';
 
@@ -21,6 +23,7 @@ const BATCH = 500;
 export interface EscalationStepOptions {
   knex: Knex;
   notices: Pick<NoticeOutbox, 'toRequester'>;
+  approvals: Pick<ApprovalsService, 'resume'>;
   logger: LoggerService;
   shadowMode: boolean;
   /** `policy.escalationTimeoutDays`; 0 = never. */
@@ -76,6 +79,7 @@ export function createEscalationStep(opts: EscalationStepOptions) {
   }
 
   return async () => {
+    const resumed = await opts.approvals.resume();
     const at = now();
     const before = await cutoff(at);
     let expired = 0;
@@ -98,6 +102,6 @@ export function createEscalationStep(opts: EscalationStepOptions) {
         }
       }
     }
-    return { expired };
+    return { resumed, expired };
   };
 }

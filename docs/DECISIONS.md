@@ -46,3 +46,8 @@ answers that are not standing rules.
 Not asked to the operator.
 
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
+- `approvals.directory-check`: an approval replaces the eligibility check, not the existence of the account: it is
+  refused for an account a real directory does not know or names inactive, and while the directory is unavailable;
+  an external-suffix address is not looked up (#26).
+- `approvals.expiry-start`: the delay of an escalation never counts from before the expiry started to run live, so
+  that going live expires nothing at once (#41).

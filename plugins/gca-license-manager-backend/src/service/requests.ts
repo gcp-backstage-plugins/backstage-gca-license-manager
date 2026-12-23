@@ -913,15 +913,12 @@ export class RequestService {
         actor: opts.approvedBy ?? email,
         at: now,
       });
-    } else if (res.outcome === 'QUEUED' && (opts.approvedBy || res.newly)) {
+    } else if (opts.approvedBy) {
+      // Not active at once: the notice outbox sends `requestApproved`, and tries again after a failure.
+    } else if (res.outcome === 'QUEUED' && res.newly) {
       await this.options.notifier.notify(
-        opts.approvedBy ? 'requestApproved' : 'queued',
-        {
-          email,
-          at: now,
-          queuePosition: res.queuePosition,
-          actor: opts.approvedBy,
-        },
+        'queued',
+        { email, at: now, queuePosition: res.queuePosition },
         res.requestId,
       );
     } else if (res.outcome === 'BUFFERED' && res.newly) {
@@ -1074,10 +1071,9 @@ export class RequestService {
       try {
         await h[name]?.(event);
       } catch (e) {
+        // A hook's message may name the user: only the class of its error is logged.
         this.options.logger.warn(
-          `approval hook ${h.id}.${name} failed: ${
-            e instanceof Error ? e.message : String(e)
-          }`,
+          `approval hook ${h.id}.${name} failed: ${(e as Error)?.name}`,
         );
       }
     }
