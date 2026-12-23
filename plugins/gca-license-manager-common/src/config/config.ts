@@ -128,6 +128,14 @@ const jobSchema = z
   })
   .prefault({} as never);
 
+/** A catalog group (`group:namespace/name`) or a Cloud Identity group e-mail. */
+const roleGroup = z
+  .string()
+  .regex(
+    /^(group:\S+|[^\s@:]+@[^\s@]+)$/i,
+    'not a catalog group reference (group:default/name) nor a group e-mail',
+  );
+
 const schema = z.object({
   shadowMode: bool(true),
   gcp: z
@@ -216,6 +224,13 @@ const schema = z.object({
         .prefault({}),
       /** Eligibility code of the simulated accounts, added to the allowlist in simulated mode. */
       simulatedCode: z.string().min(1).default('SIM0001'),
+    })
+    .prefault({} as never),
+  // Who is told about requests (issue #94): catalog group refs or Cloud Identity group e-mails.
+  roles: z
+    .object({
+      adminGroups: z.array(roleGroup).default([]),
+      superAdminGroups: z.array(roleGroup).default([]),
     })
     .prefault({} as never),
   // spec §10: each event can be switched off.
