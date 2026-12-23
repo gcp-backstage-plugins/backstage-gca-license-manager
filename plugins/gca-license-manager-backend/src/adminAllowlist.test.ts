@@ -174,7 +174,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
   });
 
   it('removes a code: its holder keeps the license until the re-check flags it', async () => {
-    const { post, del, run, google } = await start();
+    const { post, run, google } = await start();
     google.seats = 1;
     await run('subscription-refresh');
     await post('/admin/allowlist').send({ codes: 'ENG1' });
@@ -187,12 +187,13 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       assigned_at: new Date(Date.now() - 40 * 86_400_000),
     });
 
-    const res = await del('/admin/allowlist/ENG1');
+    const res = await post('/admin/allowlist/remove').send({
+      codes: [' ENG1 ', 'eng1', 'gone'],
+    });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
-      removed: 'eng1',
-      activeLicenses: 1,
-      waitingRequests: 1,
+      removed: [{ code: 'eng1', activeLicenses: 1, waitingRequests: 1 }],
+      notFound: ['gone'],
     });
     expect(await rows()).toEqual([]);
     expect((await audit()).map(a => [a.action, a.actor, a.target])).toEqual([
@@ -208,37 +209,72 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     expect([...google.licensed]).toEqual([ME]);
   });
 
-  it('removes a code named in URL encoding, and masks it in the audit log', async () => {
-    const { post, del } = await start();
-    await post('/admin/allowlist').send({ codes: 'R&D/42-x?#%' });
-    const res = await del(
-      `/admin/allowlist/${encodeURIComponent('R&D/42-x?#%')}`,
-    );
-    expect(res.body).toMatchObject({ removed: 'r&d/42-x?#%' });
-    expect(await rows()).toEqual([]);
-    expect((await audit()).map(a => a.target)).toEqual([
-      'r&•••••••#%',
-      'r&•••••••#%',
+  it('removes several codes in one call, each with its audit entry', async () => {
+    const { post } = await start();
+    await post('/admin/allowlist').send({ codes: 'ops1 ENG-4711-X kept .' });
+    const res = await post('/admin/allowlist/remove').send({
+      codes: ['OPS1', 'eng-4711-x', '.'],
+    });
+    expect(res.body).toEqual({
+      removed: [
+        { code: '.', activeLicenses: 0, waitingRequests: 0 },
+        { code: 'eng-4711-x', activeLicenses: 0, waitingRequests: 0 },
+        { code: 'ops1', activeLicenses: 0, waitingRequests: 0 },
+      ],
+      notFound: [],
+    });
+    expect((await rows()).map(r => r.code)).toEqual(['kept']);
+    expect(
+      (await audit())
+        .filter(a => a.action === 'allowlist.remove')
+        .map(a => [a.actor, a.target]),
+    ).toEqual([
+      [ME, '.'],
+      [ME, 'en••••••-x'],
+      [ME, 'ops1'],
     ]);
   });
 
-  it.each(['unknown-code', '%00'])(
-    'answers 404 when removing %s',
-    async code => {
-      const { del } = await start();
-      const res = await del(`/admin/allowlist/${code}`);
-      expect(res.status).toBe(404);
-      expect(res.body.error.code).toBe('NOT_FOUND');
-      expect(await audit()).toEqual([]);
-    },
-  );
+  it('removes a code whatever the format configured today', async () => {
+    const { post } = await start();
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'two words', added_by: 'system:test' });
+    const res = await post('/admin/allowlist/remove').send({
+      codes: ['two words'],
+    });
+    expect(res.body.removed).toEqual([
+      expect.objectContaining({ code: 'two words' }),
+    ]);
+  });
+
+  it.each([
+    ['no codes field', {}],
+    ['an empty list', { codes: [] }],
+    ['a text instead of a list', { codes: 'eng1' }],
+    ['an empty code', { codes: ['eng1', ' '] }],
+    ['a code over the length cap', { codes: ['eng1', 'x'.repeat(129)] }],
+    ['a control character', { codes: ['eng1', 'a\u0000b'] }],
+    ['too many codes', { codes: Array.from({ length: 201 }, () => 'eng1') }],
+  ])('removes nothing for %s', async (_name, body) => {
+    const { post } = await start();
+    await post('/admin/allowlist').send({ codes: 'eng1' });
+    const res = await post('/admin/allowlist/remove').send(body);
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({ code: 'INVALID_REQUEST' });
+    expect(String(res.body.error.details.field)).toMatch(/^codes/);
+    expect(await rows()).toHaveLength(1);
+  });
 
   it('keeps the code when the audit entry cannot be written', async () => {
-    const { post, del } = await start();
-    await post('/admin/allowlist').send({ codes: 'eng1' });
+    const { post } = await start();
+    await post('/admin/allowlist').send({ codes: 'eng1 eng2' });
     await failAuditOf(db.knex, 'allowlist.remove');
-    expect((await del('/admin/allowlist/eng1')).status).toBe(500);
-    expect(await rows()).toHaveLength(1);
+    const res = await post('/admin/allowlist/remove').send({
+      codes: ['eng1', 'eng2'],
+    });
+    expect(res.status).toBe(500);
+    expect(await rows()).toHaveLength(2);
   });
 
   it.each([
@@ -247,7 +283,6 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     ['a list of codes', { codes: ['a'] }, 'codes'],
     ['a code over the length cap', { codes: `ok ${'x'.repeat(129)}` }, 'codes'],
     ['a control character', { codes: 'ok a\u0000b' }, 'codes'],
-    ['a dot segment, which no URL can name', { codes: 'ok ..' }, 'codes'],
     [
       'too many codes',
       { codes: Array.from({ length: 201 }, (_, i) => `c${i}`).join(' ') },
@@ -310,7 +345,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
 
   it('warns at a live start, and in the list, while no code counts', async () => {
     const log = recorder();
-    const { post, get, del } = await start({ logger: log.logger });
+    const { post, get } = await start({ logger: log.logger });
     expect(log.empty()).toHaveLength(1);
     await db
       .knex('allowed_eligibility_codes')
@@ -318,7 +353,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     expect((await get('/admin/allowlist')).body.noUsableCode).toBe(true);
     await post('/admin/allowlist').send({ codes: 'eng1' });
     expect((await get('/admin/allowlist')).body.noUsableCode).toBe(false);
-    await del('/admin/allowlist/eng1');
+    await post('/admin/allowlist/remove').send({ codes: ['eng1'] });
     expect((await get('/admin/allowlist')).body.noUsableCode).toBe(true);
   });
 
@@ -361,13 +396,13 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
   });
 
   it('refuses every route without the permission, before reading the body', async () => {
-    const { post, get, del, anonymous } = await start({ denied: [MANAGE] });
+    const { post, get, anonymous } = await start({ denied: [MANAGE] });
     await db
       .knex('allowed_eligibility_codes')
       .insert({ code: 'ops1', added_by: 'system:test' });
     const calls = [
       get('/admin/allowlist'),
-      del('/admin/allowlist/ops1'),
+      post('/admin/allowlist/remove').send({ codes: ['ops1'] }),
       post('/admin/allowlist').send({ codes: 'eng1' }),
       post('/admin/allowlist')
         .set('content-type', 'application/json')

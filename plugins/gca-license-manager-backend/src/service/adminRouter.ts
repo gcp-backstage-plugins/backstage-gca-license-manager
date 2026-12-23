@@ -15,6 +15,7 @@ import {
 import {
   addCodesBodySchema,
   gcaPermissions,
+  removeCodesBodySchema,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
@@ -70,11 +71,16 @@ export function createAdminRouter(opts: {
       opts.allowlist.add(res.locals.actor, parse(addCodesBodySchema, req.body)),
     ),
   );
-  router.delete(
-    '/v1/admin/allowlist/:code',
+  // The codes travel in the body, as to the add route, several per call.
+  router.post(
+    '/v1/admin/allowlist/remove',
     allowlist,
+    ...jsonBody,
     handle((req, res) =>
-      opts.allowlist.remove(res.locals.actor, req.params.code),
+      opts.allowlist.remove(
+        res.locals.actor,
+        parse(removeCodesBodySchema, req.body),
+      ),
     ),
   );
   return router;

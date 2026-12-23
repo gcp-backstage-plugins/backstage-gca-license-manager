@@ -15,7 +15,8 @@ import {
   CODES_PER_CALL,
   maskEligibilityCode,
   normalizeEligibilityCode,
-  RemoveCodeResult,
+  RemoveCodesBody,
+  RemoveCodesResult,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
@@ -45,9 +46,14 @@ export function countingCodes(knex: Knex, setup: CodeSetup) {
   return codes;
 }
 
-/** Dot segments are removed from a URL by its client: such a code could never be named again. */
 // eslint-disable-next-line no-control-regex
-const UNNAMEABLE = /^\.\.?$|[\u0000-\u001F\u007F-\u009F]/;
+const CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
+
+const isStorable = (code: string) =>
+  code.length <= CODE_MAX_LENGTH && !CONTROL.test(code);
+
+const invalidCodes = (message: string, details: Record<string, unknown> = {}) =>
+  new GcpCoreError('INVALID_REQUEST', message, { field: 'codes', ...details });
 
 /**
  * A database error quotes its statement with the values: only its class is passed on, so that no code reaches the
@@ -146,68 +152,95 @@ export class AllowlistService {
     };
   }
 
-  /** Removes a code. It revokes nothing: the answer says who the code had let in. */
-  async remove(actor: string, input: string): Promise<RemoveCodeResult> {
-    const code = normalizeEligibilityCode(input);
-    const unknown = () =>
-      new GcpCoreError('NOT_FOUND', 'this code is not in the list');
-    if (UNNAMEABLE.test(code)) throw unknown();
+  /**
+   * Removes the codes listed. It revokes nothing: the answer counts who each code had let in. The configured format
+   * is not applied, so that a code stored under an earlier one can still be removed.
+   */
+  async remove(
+    actor: string,
+    body: RemoveCodesBody,
+  ): Promise<RemoveCodesResult> {
+    const codes = body.codes.map(normalizeEligibilityCode);
+    if (codes.some(code => !code || !isStorable(code)))
+      throw invalidCodes(
+        `a code is empty, longer than ${CODE_MAX_LENGTH} characters or holds a control character`,
+      );
+    const asked = [...new Set(codes)].sort();
     return withoutValues(async () => {
-      await this.options.knex.transaction(async trx => {
-        if (!(await trx(TABLE).where({ code }).delete())) throw unknown();
-        await auditIn(trx).append({
-          actor,
-          action: 'allowlist.remove',
-          target: maskEligibilityCode(code),
-          dryRun: false,
-        });
+      const gone = await this.options.knex.transaction(async trx => {
+        const rows: { code: string }[] = await trx(TABLE)
+          .whereIn('code', asked)
+          .delete()
+          .returning('code');
+        const deleted = new Set(rows.map(r => r.code));
+        for (const code of asked.filter(c => deleted.has(c))) {
+          await auditIn(trx).append({
+            actor,
+            action: 'allowlist.remove',
+            target: maskEligibilityCode(code),
+            dryRun: false,
+          });
+        }
+        return deleted;
       });
-      const [{ count }] = await this.options
-        .knex('license_requests')
-        .whereIn('status', ['QUEUED', 'BUFFERED'])
-        .whereRaw("lower(trim(dir_snapshot_json->>'eligibilityCode')) = ?", [
-          code,
-        ])
-        .count({ count: '*' });
+      const removed = asked.filter(c => gone.has(c));
+      const licenses = await this.activeLicenses(removed);
+      const waiting = await this.waitingRequests(removed);
       return {
-        removed: code,
-        activeLicenses: (await this.activeLicenses([code])).get(code) ?? 0,
-        waitingRequests: Number(count),
+        removed: removed.map(code => ({
+          code,
+          activeLicenses: licenses.get(code) ?? 0,
+          waitingRequests: waiting.get(code) ?? 0,
+        })),
+        notFound: asked.filter(c => !gone.has(c)),
       };
     });
   }
 
   /** The codes of the input, checked as typed, then stored form, once each, in order. */
   private codesOf(input: string): string[] {
-    const refuse = (message: string, details: Record<string, unknown> = {}) =>
-      new GcpCoreError('INVALID_REQUEST', message, {
-        field: 'codes',
-        ...details,
-      });
     const typed = input.split(/[,;\s]+/).filter(Boolean);
-    if (typed.length === 0) throw refuse('enter at least one code');
+    if (typed.length === 0) throw invalidCodes('enter at least one code');
     if (typed.length > CODES_PER_CALL)
-      throw refuse(`at most ${CODES_PER_CALL} codes in one call`);
+      throw invalidCodes(`at most ${CODES_PER_CALL} codes in one call`);
     const { codePattern } = this.options;
     const pattern = codePattern ? new RegExp(codePattern) : undefined;
     const invalid = typed.filter(
-      code =>
-        code.length > CODE_MAX_LENGTH ||
-        UNNAMEABLE.test(code) ||
-        (pattern && !pattern.test(code)),
+      code => !isStorable(code) || (pattern && !pattern.test(code)),
     );
     if (invalid.length > 0)
-      throw refuse(`invalid code(s): ${invalid.join(', ')}`, { invalid });
+      throw invalidCodes(`invalid code(s): ${invalid.join(', ')}`, { invalid });
     return [...new Set(typed.map(normalizeEligibilityCode))].sort();
   }
 
   /** Active licenses per code, compared as a request is: the column keeps the directory's value. */
-  private async activeLicenses(codes: string[]): Promise<Map<string, number>> {
-    const code = this.options.knex.raw('lower(trim(eligibility_code))');
-    const rows: any[] = await this.options
-      .knex('license_assignments')
-      .whereNull('ended_at')
-      .whereRaw('lower(trim(eligibility_code)) = any(?)', [codes])
+  private activeLicenses(codes: string[]) {
+    return this.countByCode(
+      this.options.knex('license_assignments').whereNull('ended_at'),
+      'lower(trim(eligibility_code))',
+      codes,
+    );
+  }
+
+  /** Waiting and delayed requests per code of their check. */
+  private waitingRequests(codes: string[]) {
+    return this.countByCode(
+      this.options
+        .knex('license_requests')
+        .whereIn('status', ['QUEUED', 'BUFFERED']),
+      "lower(trim(dir_snapshot_json->>'eligibilityCode'))",
+      codes,
+    );
+  }
+
+  private async countByCode(
+    query: Knex.QueryBuilder,
+    expression: string,
+    codes: string[],
+  ): Promise<Map<string, number>> {
+    const code = this.options.knex.raw(expression);
+    const rows: any[] = await query
+      .whereRaw(`${expression} = any(?)`, [codes])
       .groupBy(code)
       .select({ code })
       .count({ count: '*' });

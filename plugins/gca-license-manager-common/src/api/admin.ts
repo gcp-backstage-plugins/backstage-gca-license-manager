@@ -50,14 +50,25 @@ export interface AllowedCodesPage {
   noUsableCode: boolean;
 }
 
-/**
- * `DELETE /v1/admin/allowlist/:code`. Removing a code revokes nothing: the directory re-check flags the holders, and
- * a waiting or delayed request is served as checked, unless no real directory had answered its check.
- */
-export interface RemoveCodeResult {
-  removed: string;
+/** `POST /v1/admin/allowlist/remove`: the codes to remove, compared without case. */
+export const removeCodesBodySchema = z.object({
+  codes: z.array(z.string()).min(1).max(CODES_PER_CALL),
+});
+export type RemoveCodesBody = z.infer<typeof removeCodesBodySchema>;
+
+export interface RemovedCode {
+  code: string;
   /** Active licenses whose holder's code this is. */
   activeLicenses: number;
   /** Waiting and delayed requests checked with this code. */
   waitingRequests: number;
+}
+
+/**
+ * What became of each code of a removal. Removing a code revokes nothing: the directory re-check flags the holders,
+ * and a waiting or delayed request is served as checked, unless no real directory had answered its check.
+ */
+export interface RemoveCodesResult {
+  removed: RemovedCode[];
+  notFound: string[];
 }
