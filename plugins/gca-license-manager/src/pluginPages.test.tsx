@@ -24,7 +24,9 @@ async function expectAdministration(element: ReactElement) {
     </TestApiProvider>,
     { routeEntries: ['/gca-licenses?view=admin'] },
   );
-  expect(await screen.findByRole('rowheader', { name: 'eng1' })).toBeInTheDocument();
+  expect(
+    await screen.findByRole('rowheader', { name: 'eng1' }),
+  ).toBeInTheDocument();
   expect(
     screen.getByRole('heading', { name: 'Administration' }),
   ).toBeInTheDocument();

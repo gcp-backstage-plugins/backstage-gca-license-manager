@@ -18,7 +18,6 @@ import {
   Grid,
   Link,
   Row,
-  Select,
   TableBody,
   TableHeader,
   TableRoot,
@@ -53,7 +52,8 @@ import {
   useState,
 } from 'react';
 import { GcaLicenseManagerApi, gcaLicenseManagerApiRef } from '../api';
-import { day, errorText, plural } from './format';
+import { ChoiceField } from './ChoiceField';
+import { day, errorText, plural, READABLE_ERRORS } from './format';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -66,14 +66,27 @@ const STEP_STATES: Record<Step['state'], [RagStatus, string]> = {
   skipped: ['grey', 'Skipped'],
 };
 
-const CREDENTIALS: Record<string, [RagStatus, string]> = {
-  OK: ['green', 'Present'],
-  MISSING: ['red', 'Missing'],
-  UNKNOWN: ['grey', 'Unknown'],
+/** The access to the projects of a license holder: its state, then what the person can do. */
+const ACCESS: Record<string, [RagStatus, string, string]> = {
+  OK: [
+    'green',
+    'Present',
+    'Your account has the access the license needs. There is nothing to do.',
+  ],
+  MISSING: [
+    'red',
+    'Missing',
+    'Your account does not have the access the license needs. The portal tries to grant it again by itself; if it is still missing tomorrow, contact support.',
+  ],
+  UNKNOWN: [
+    'grey',
+    'Unknown',
+    'The access could not be checked. If Gemini Code Assist works in your IDE, there is nothing to do; otherwise try again later, then contact support.',
+  ],
 };
 
 const STAGES: Record<string, string> = {
-  CREDENTIALS: 'Target credentials',
+  CREDENTIALS: 'Project access',
   LICENSE: 'License assignment',
   NOTIFICATION: 'Confirmation notification',
 };
@@ -97,6 +110,14 @@ const LINK_LABELS: Record<string, string> = {
   help: 'Help',
   support: 'Support',
 };
+
+/** The label of a duration; one no longer offered keeps its code. */
+const durationLabel = (s: MeStatus, code: string) =>
+  s.form.durations.find(d => d.code === code)?.label ?? code;
+
+/** The label of a question; one no longer configured keeps its id. */
+const questionLabel = (s: MeStatus, id: string) =>
+  s.form.questions.find(q => q.id === id)?.label ?? id;
 
 /** The configured links among `keys`; an empty one is hidden. */
 function Links(props: { links: Record<string, string>; keys: string[] }) {
@@ -213,8 +234,8 @@ function ActiveFrame(props: {
   const l = status.activeLicense!;
   const [duration, setDuration] = useState(l.durationCode);
   const left = Math.ceil((Date.parse(l.expiresAt) - now.getTime()) / DAY_MS);
-  const [credRag, credLabel] =
-    CREDENTIALS[l.credentials] ?? CREDENTIALS.UNKNOWN;
+  const [accessRag, accessLabel, accessText] =
+    ACCESS[l.credentials] ?? ACCESS.UNKNOWN;
   return (
     <FrameSection title="Your license is active">
       <Facts
@@ -237,8 +258,11 @@ function ActiveFrame(props: {
               : day(l.idleRemovalAt),
           ],
           [
-            'Target credentials',
-            <StatusChip status={credRag} label={credLabel} />,
+            'Project access',
+            <Flex direction="column" align="start" gap="1">
+              <StatusChip status={accessRag} label={accessLabel} />
+              <span>{accessText}</span>
+            </Flex>,
           ],
         ]}
       />
@@ -251,11 +275,12 @@ function ActiveFrame(props: {
           }}
         >
           <Flex align="end" gap="3" style={{ flexWrap: 'wrap' }}>
-            <Select
+            <ChoiceField
               label="Renewal duration"
+              isRequired
               style={{ minWidth: '12rem' }}
               value={duration}
-              onChange={key => setDuration(String(key))}
+              onChange={setDuration}
               options={status.form.durations.map(d => ({
                 id: d.code,
                 label: d.label,
@@ -289,12 +314,12 @@ function Question(props: {
   };
   if (q.type === 'select')
     return (
-      <Select
+      <ChoiceField
         label={q.label}
         isRequired={q.required}
         style={FIELDS}
         value={value}
-        onChange={key => onChange(String(key))}
+        onChange={onChange}
         options={['', ...(q.options ?? [])].map(o => ({
           id: o,
           label: o || '—',
@@ -327,6 +352,8 @@ function RequestWizard(props: {
   return (
     <form
       aria-label="New license request"
+      // The whole frame: without it the fields shrink to their content, far under their 480 px.
+      style={{ width: '100%' }}
       onSubmit={e => {
         e.preventDefault();
         const filled = Object.fromEntries(
@@ -363,11 +390,12 @@ function RequestWizard(props: {
             </Flex>
           </fieldset>
         ) : null}
-        <Select
+        <ChoiceField
           label="License duration"
+          isRequired
           style={FIELDS}
           value={duration}
-          onChange={key => setDuration(String(key))}
+          onChange={setDuration}
           options={s.form.durations.map(d => ({ id: d.code, label: d.label }))}
         />
         {s.form.questions.map(q => (
@@ -394,6 +422,8 @@ function EscalationForm(props: { requestId: number; act: Act; api: Actions }) {
   return (
     <form
       aria-label="Escalate to an administrator"
+      // The whole frame: without it the fields shrink to their content, far under their 480 px.
+      style={{ width: '100%' }}
       onSubmit={e => {
         e.preventDefault();
         props.act(() =>
@@ -512,13 +542,13 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
             <Facts
               rows={[
                 ['Submitted on', day(s.request.createdAt)],
-                ['Duration', s.request.durationCode],
+                ['Duration', durationLabel(s, s.request.durationCode)],
                 ['Directory result', s.request.dirReason ?? ''],
                 ['Organizational unit', s.request.escalation?.orgUnit ?? ''],
                 ['Project', s.request.escalation?.project ?? ''],
                 ['Justification', s.request.escalation?.reason ?? ''],
                 ...Object.entries(s.request.answers).map(
-                  ([k, v]) => [k, v] as [string, ReactNode],
+                  ([k, v]) => [questionLabel(s, k), v] as [string, ReactNode],
                 ),
               ]}
             />
@@ -536,12 +566,7 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
         <FrameSection title="Your last request was rejected">
           <History
             title="Past rejections"
-            columns={[
-              'Date',
-              'Your justification',
-              'Administrator',
-              'Reason',
-            ]}
+            columns={['Date', 'Your justification', 'Administrator', 'Reason']}
             rows={s.rejections.map(r => [
               day(r.decidedAt),
               r.escalationReason,
@@ -585,9 +610,11 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
           {s.request ? (
             <>
               <Text as="p">{s.request.dirReason}</Text>
-              <Text as="p" color="secondary">
-                Reason code: <code>{s.request.dirReasonCode}</code>
-              </Text>
+              {s.request.dirReasonCode ? (
+                <Text as="p" variant="body-small" color="secondary">
+                  {`For support: ${s.request.dirReasonCode}`}
+                </Text>
+              ) : null}
               <EscalationForm requestId={s.request.id} act={act} api={api} />
               <ActionButton
                 variant="secondary"
@@ -794,7 +821,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
             rows={status.previousLicenses.map(p => [
               day(p.assignedAt),
               day(p.endedAt),
-              p.durationCode,
+              durationLabel(status, p.durationCode),
               END_REASONS[p.endReason] ?? p.endReason,
             ])}
           />
@@ -806,7 +833,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
 
   return (
     <main>
-      <Container pt="4" pb="6">
+      <Container pt="4" pb="6" style={READABLE_ERRORS}>
         <Flex direction="column" gap="4">
           <Flex
             align="center"

@@ -47,11 +47,15 @@ describe('the authorised codes view', () => {
       screen.getByRole('columnheader', { name: 'Job code' }),
     ).toBeInTheDocument();
     const eng = within(row('eng1'));
-    expect(eng.getByRole('gridcell', { name: 'Engineering' })).toBeInTheDocument();
+    expect(
+      eng.getByRole('gridcell', { name: 'Engineering' }),
+    ).toBeInTheDocument();
     expect(
       eng.getByRole('gridcell', { name: 'jane.doe@example.com' }),
     ).toBeInTheDocument();
-    expect(eng.getByRole('gridcell', { name: '2030-02-10' })).toBeInTheDocument();
+    expect(
+      eng.getByRole('gridcell', { name: '2030-02-10' }),
+    ).toBeInTheDocument();
     expect(eng.getByRole('gridcell', { name: '3' })).toBeInTheDocument();
     expect(eng.getByRole('gridcell', { name: '2' })).toBeInTheDocument();
     // A code that does not count says so in words, not only by a colour.
@@ -84,9 +88,7 @@ describe('the authorised codes view', () => {
     expect(alert).toHaveTextContent('INTERNAL_ERROR');
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(
-      await findCode('eng1'),
-    ).toBeInTheDocument();
+    expect(await findCode('eng1')).toBeInTheDocument();
   });
 
   it('says a permission was refused when the list answers 403', async () => {
@@ -196,6 +198,15 @@ describe('the authorised codes view', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Nothing was added. The description is too long: 200 characters at most (INVALID_REQUEST)',
     );
+  });
+
+  // *Remove* is not a Tab stop of an ARIA grid: the page says how to reach it.
+  it('says how to reach Remove with the keyboard', async () => {
+    await render(adminApi());
+    await findCode('eng1');
+    expect(
+      screen.getByRole('grid', { name: 'Authorized codes' }),
+    ).toHaveAccessibleDescription(/arrow keys/);
   });
 
   it('pages through the list', async () => {
@@ -364,9 +375,7 @@ describe('the authorised codes view', () => {
       await render(api);
       await findCode('eng1');
       const table = screen.getByRole('grid');
-      fireEvent.click(
-        screen.getByRole('button', { name: 'Remove code eng1' }),
-      );
+      fireEvent.click(screen.getByRole('button', { name: 'Remove code eng1' }));
       expect(table).not.toContainElement(screen.getByRole('alertdialog'));
     });
 
@@ -380,9 +389,7 @@ describe('the authorised codes view', () => {
       await render(api);
       await findCode('eng1');
       licenses = 5;
-      fireEvent.click(
-        screen.getByRole('button', { name: 'Remove code eng1' }),
-      );
+      fireEvent.click(screen.getByRole('button', { name: 'Remove code eng1' }));
       await waitFor(() =>
         expect(screen.getByRole('alertdialog')).toHaveTextContent(
           '5 active licenses',
@@ -538,9 +545,7 @@ describe('the authorised codes view', () => {
         await screen.findByRole('button', { name: 'Remove code eng1' }),
       );
       fireEvent.click(screen.getByRole('button', { name: 'Remove the code' }));
-      expect(
-        await findCode('a1'),
-      ).toBeInTheDocument();
+      expect(await findCode('a1')).toBeInTheDocument();
     });
   });
 });

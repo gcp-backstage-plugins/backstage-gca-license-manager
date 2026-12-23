@@ -110,8 +110,7 @@ function AddCodes(props: {
   useEffect(() => {
     if (busy || !answered.current) return;
     answered.current = false;
-    if (field === 'codes')
-      codesRef.current?.querySelector('textarea')?.focus();
+    if (field === 'codes') codesRef.current?.querySelector('textarea')?.focus();
     else if (field === 'description')
       descriptionRef.current?.querySelector('input')?.focus();
     else answerRef.current?.focus();
@@ -302,23 +301,23 @@ function ConfirmRemoval(props: {
             <Box as="ul" mb="0" pl="4">
               <li>
                 <Text>
-                New requests with this code are no longer approved
-                automatically.
-              </Text>
+                  New requests with this code are no longer approved
+                  automatically.
+                </Text>
               </li>
               <li>
                 <Text>
-                License holders are marked as not eligible at their next
-                directory check, except licenses reserved by an administrator.
-              </Text>
+                  License holders are marked as not eligible at their next
+                  directory check, except licenses reserved by an administrator.
+                </Text>
               </li>
               <li>
                 <Text>
-                Waiting requests keep their place. They, and requests already
-                validated but not submitted, are served as checked. A live
-                plugin checks again those that no real directory checked and no
-                administrator approved.
-              </Text>
+                  Waiting requests keep their place. They, and requests already
+                  validated but not submitted, are served as checked. A live
+                  plugin checks again those that no real directory checked and
+                  no administrator approved.
+                </Text>
               </li>
             </Box>
           </div>
@@ -456,9 +455,14 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
         <Text as="p" variant="body-large" weight="bold">
           Authorized codes
         </Text>
+        <Text as="p" id="gca-codes-keys" variant="body-small" color="secondary">
+          With the keyboard: Tab into the table, then use the arrow keys to
+          reach Remove.
+        </Text>
         <Box style={{ overflowX: 'auto' }}>
           <TableRoot
             aria-label="Authorized codes"
+            aria-describedby="gca-codes-keys"
             style={{ tableLayout: 'auto' }}
           >
             <TableHeader>
@@ -548,18 +552,16 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
             tabIndex={-1}
             aria-live="polite"
           >
-            {`Codes ${data.offset + 1} to ${data.offset + data.items.length} of ${
-              data.total
-            }`}
+            {`Codes ${data.offset + 1} to ${
+              data.offset + data.items.length
+            } of ${data.total}`}
           </Text>
           <Flex gap="2">
             <Button
               size="small"
               variant="secondary"
               isDisabled={busy || data.offset === 0}
-              onPress={() =>
-                page(Math.max(0, data.offset - CODES_PAGE_SIZE))
-              }
+              onPress={() => page(Math.max(0, data.offset - CODES_PAGE_SIZE))}
             >
               Previous page
             </Button>

@@ -6,7 +6,7 @@ import { Alert, Box, Container, Flex, Text } from '@backstage/ui';
 import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { ShadowModeBadge } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { AdminSection, allowedSections } from './adminSections';
-import type { ErrorText } from './format';
+import { ErrorText, READABLE_ERRORS } from './format';
 import { LoadError } from './LoadError';
 import { ViewLink } from './ViewLink';
 
@@ -84,7 +84,7 @@ export function AdminPage(props: {
 
   return (
     <main>
-      <Container pt="4" pb="6">
+      <Container pt="4" pb="6" style={READABLE_ERRORS}>
         <Flex direction="column" gap="4">
           <Flex
             align="center"

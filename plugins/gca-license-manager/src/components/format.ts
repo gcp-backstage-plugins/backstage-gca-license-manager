@@ -1,5 +1,14 @@
 /** What the pages of the plugin share to put values and errors into words. */
+import type { CSSProperties } from 'react';
 import { GcaApiError } from '../api';
+
+/**
+ * Error texts under this element in the darker red of the theme: its default one has 4.03:1 of contrast on the light
+ * theme, below the 4.5 of small text.
+ */
+export const READABLE_ERRORS = {
+  '--bui-fg-danger': 'var(--bui-fg-danger-on-bg)',
+} as CSSProperties;
 
 export const day = (iso: string | null | undefined) =>
   iso ? iso.slice(0, 10) : '';

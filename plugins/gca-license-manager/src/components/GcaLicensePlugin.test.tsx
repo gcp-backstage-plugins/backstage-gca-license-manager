@@ -105,6 +105,10 @@ describe('the Administration entry', () => {
     expect(
       await screen.findByRole('rowheader', { name: 'eng1' }),
     ).toBeInTheDocument();
+    // The view itself is told too: it says that its list is not simulated.
+    expect(
+      screen.getByText('Shadow mode is on, but this list is not simulated.'),
+    ).toBeInTheDocument();
     expect(administration()).toHaveAttribute('aria-current', 'page');
   });
 

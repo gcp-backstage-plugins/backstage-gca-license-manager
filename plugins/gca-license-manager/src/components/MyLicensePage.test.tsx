@@ -22,7 +22,7 @@ const steps = (states: Partial<Record<Step['id'], Step['state']>>): Step[] =>
       ['details', 'Usage details'],
       ['directory', 'Directory & eligibility check'],
       ['admin', 'Admin validation'],
-      ['credentials', 'Target credentials'],
+      ['credentials', 'Project access'],
       ['license', 'License assignment'],
       ['email', 'Confirmation notification'],
     ] as const
@@ -95,6 +95,18 @@ async function render(a: GcaLicenseManagerApi) {
   );
   await screen.findByRole('heading', { name: 'My license' });
 }
+
+const LICENSE = {
+  assignedAt: '2030-02-10T09:00:00Z',
+  expiresAt: '2030-04-09T09:00:00Z',
+  lastUsageAt: null,
+  idleRemovalAt: '2030-03-17T09:00:00Z',
+  adminReserved: false,
+  durationCode: '3M',
+  renewable: false,
+  renewalOpensAt: '2030-03-10T09:00:00Z',
+  credentials: 'OK' as const,
+};
 
 /** The library's select is a button that opens a list, not a `<select>`. */
 const select = (label: string) =>
@@ -192,6 +204,11 @@ describe('MyLicensePage', () => {
     expect(screen.getByText('2030-04-09 (in 30 days)')).toBeInTheDocument();
     expect(screen.getByText('No usage recorded yet')).toBeInTheDocument();
     expect(screen.getByText('2030-03-17')).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole('region', { name: 'Your license is active' }),
+      ).getByText('Project access'),
+    ).toBeInTheDocument();
     expect(screen.getByText('Missing')).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'IDE setup guide' }),
@@ -242,6 +259,207 @@ describe('MyLicensePage', () => {
     await waitFor(() => expect(renew).toHaveBeenCalledWith({ duration: '3M' }));
     await screen.findByText('Renewed.');
     expect(a.getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['OK', 'Present', /There is nothing to do\./],
+    [
+      'MISSING',
+      'Missing',
+      /tries to grant it again by itself.*contact support/,
+    ],
+    ['UNKNOWN', 'Unknown', /could not be checked.*try again later/],
+  ] as const)(
+    'project access %s: a plain sentence says what the person can do',
+    async (credentials, chip, sentence) => {
+      await render(
+        api(
+          status({
+            state: 'ACTIVE',
+            activeLicense: { ...LICENSE, credentials },
+          }),
+        ),
+      );
+      expect(screen.getByText(chip)).toBeInTheDocument();
+      expect(screen.getByText(sentence)).toBeInTheDocument();
+    },
+  );
+
+  it('shows the labels of durations and questions, never their raw codes', async () => {
+    await render(
+      api(
+        status({
+          state: 'PENDING_ADMIN',
+          form: {
+            ...status().form,
+            questions: [
+              {
+                id: 'cost-center',
+                label: 'Cost center',
+                type: 'text',
+                required: false,
+              },
+            ],
+          },
+          previousLicenses: [
+            {
+              assignedAt: '2029-10-01T09:00:00Z',
+              endedAt: '2029-12-30T09:00:00Z',
+              durationCode: '3M',
+              endReason: 'EXPIRED',
+            },
+          ],
+          request: {
+            id: 5,
+            status: 'PENDING_ADMIN',
+            createdAt: '2030-03-08T09:00:00Z',
+            durationCode: '1M',
+            answers: { 'cost-center': 'R&D', retired: 'kept' },
+            trainingAck: true,
+            dirReasonCode: null,
+            dirReason: null,
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    const frame = within(
+      screen.getByRole('region', { name: 'Waiting for an administrator' }),
+    );
+    expect(frame.getByText('1 month')).toBeInTheDocument();
+    expect(frame.getByText('Cost center')).toBeInTheDocument();
+    // A question no longer configured keeps its id: nothing else names it.
+    expect(frame.getByText('retired')).toBeInTheDocument();
+    expect(screen.queryByText('1M')).toBeNull();
+    expect(screen.queryByText('cost-center')).toBeNull();
+    const history = screen.getByRole('grid', { name: 'Previous licenses' });
+    expect(history).toHaveTextContent('3 months');
+    expect(history).not.toHaveTextContent('3M');
+  });
+
+  // The library's `Select` only prints "(Required)": the plugin checks the choice itself.
+  describe('required fields', () => {
+    const team = {
+      id: 'team',
+      label: 'Team',
+      type: 'select',
+      required: true,
+      options: ['Data', 'Web'],
+    } as const;
+    const project = {
+      id: 'project',
+      label: 'Project',
+      type: 'text',
+      required: true,
+    } as const;
+    const withQuestions = (...questions: object[]) =>
+      status({ form: { ...status().form, questions } as any });
+    const check = () =>
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Check my eligibility' }),
+      );
+
+    it('a choice left empty is not sent: message at the field, which takes the focus', async () => {
+      const createRequest = jest.fn(async () => ({
+        requestId: 5,
+        outcome: 'DRAFT' as const,
+        message: 'Validated.',
+      }));
+      await render(api(withQuestions(team), { createRequest }));
+      check();
+      await waitFor(() => expect(select('Team')).toHaveFocus());
+      expect(select('Team')).toHaveAccessibleDescription(/Choose an answer\./);
+      expect(screen.getByText('Choose an answer.')).toBeInTheDocument();
+      expect(createRequest).not.toHaveBeenCalled();
+      choose('Team', 'Web');
+      expect(screen.queryByText('Choose an answer.')).toBeNull();
+      check();
+      await screen.findByText('Validated.');
+      expect(createRequest).toHaveBeenCalledWith({
+        trainingAck: false,
+        duration: '1M',
+        answers: { team: 'Web' },
+      });
+    });
+
+    it.each([
+      ['text first', [project, team]],
+      ['choice first', [team, project]],
+    ])('the first field in error takes the focus (%s)', async (_, order) => {
+      const a = api(withQuestions(...order));
+      await render(a);
+      check();
+      const first = () =>
+        order[0] === team ? select('Team') : screen.getByLabelText(/^Project/);
+      await waitFor(() => expect(first()).toHaveFocus());
+      expect(screen.getByText('Choose an answer.')).toBeInTheDocument();
+      expect(a.createRequest).not.toHaveBeenCalled();
+    });
+
+    it('an optional choice left empty does not block', async () => {
+      const createRequest = jest.fn(async () => ({
+        requestId: 5,
+        outcome: 'DRAFT' as const,
+        message: 'Validated.',
+      }));
+      await render(
+        api(withQuestions({ ...team, required: false }), { createRequest }),
+      );
+      check();
+      await screen.findByText('Validated.');
+    });
+
+    it('a duration no longer offered is not sent with a renewal', async () => {
+      const a = api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: {
+            ...LICENSE,
+            durationCode: '12M',
+            renewable: true,
+          },
+        }),
+      );
+      await render(a);
+      fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
+      await waitFor(() => expect(select('Renewal duration')).toHaveFocus());
+      expect(screen.getByText('Choose an answer.')).toBeInTheDocument();
+      expect(a.renew).not.toHaveBeenCalled();
+    });
+
+    it('an escalation without a justification is not sent', async () => {
+      const a = api(
+        status({
+          state: 'DIRECTORY_KO',
+          request: {
+            id: 5,
+            status: 'DIRECTORY_KO',
+            createdAt: '2030-03-10T08:00:00Z',
+            durationCode: '1M',
+            answers: {},
+            trainingAck: false,
+            dirReasonCode: 'CODE_MISSING',
+            dirReason: 'No eligibility code is set on your directory profile.',
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      );
+      await render(a);
+      fireEvent.change(screen.getByLabelText(/^Organizational unit/), {
+        target: { value: 'Platform' },
+      });
+      fireEvent.change(screen.getByLabelText(/^Project/), {
+        target: { value: 'Billing' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Escalate' }));
+      await waitFor(() =>
+        expect(screen.getByLabelText(/^Justification/)).toHaveFocus(),
+      );
+      expect(screen.getByLabelText(/^Justification/)).toBeRequired();
+      expect(a.escalate).not.toHaveBeenCalled();
+    });
   });
 
   it('BUFFERED: stage, attempts, priority position and the wait message', async () => {
@@ -386,7 +604,9 @@ describe('MyLicensePage', () => {
     expect(
       screen.getByText('Your job code is not in the allowlist.'),
     ).toBeInTheDocument();
-    expect(screen.getByText('CODE_NOT_ALLOWED')).toBeInTheDocument();
+    expect(
+      screen.getByText('For support: CODE_NOT_ALLOWED'),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
     await screen.findByText('Request withdrawn.');
     expect(withdraw).toHaveBeenCalledWith(5);

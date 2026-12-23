@@ -104,3 +104,19 @@ describe('notification templates', () => {
     expect(text).not.toMatch(/User guide/);
   });
 });
+
+it('names the access stage "project access" in the e-mails, never credentials', () => {
+  const vars = { email: 'jane.doe@example.com', at, stage: 'CREDENTIALS' };
+  for (const [event, more] of [
+    ['buffered', {}],
+    ['requestFailed', { requester: 'john.roe@example.com', requestId: 7 }],
+  ] as const) {
+    const { text } = renderNotification(
+      event,
+      { ...vars, ...more },
+      { userGuide: '' },
+    );
+    expect(text).toContain('project access');
+    expect(text).not.toMatch(/credentials/i);
+  }
+});
