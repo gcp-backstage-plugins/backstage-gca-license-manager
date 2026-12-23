@@ -235,14 +235,18 @@ export async function startPlugin(
     }
     throw new Error(`job ${job} stayed locked`);
   };
-  /** A job may start another one in the background: the pool is left idle before the test drops its database. */
-  const stop = async () => {
+  /** Waits for the work the plugin does after it answered (the database pool idle). */
+  const settled = async () => {
     const { pool } = opts.knex.client;
     for (let idle = 0, i = 0; idle < 5 && i < 500; i++) {
       idle = pool.numUsed() + pool.numPendingAcquires() === 0 ? idle + 1 : 0;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
+  };
+  /** A job may start another one in the background: the pool is left idle before the test drops its database. */
+  const stop = async () => {
+    await settled();
     await backend.stop();
   };
-  return { post, get, run, stop };
+  return { post, get, run, stop, settled };
 }

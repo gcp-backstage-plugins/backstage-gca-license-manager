@@ -140,15 +140,24 @@ journalled `SHADOW_SKIPPED`.
 (`group:default/name`: the `spec.profile.email` of its members, read from the catalog) or a Cloud Identity group e-mail
 (read through the gcp-core groups client, which needs `gcpCore.clients.mode: google`, also with `credentials.mode:
 none`; the backend identity must be allowed to list its members). Nested groups are followed, the read is kept 15
-minutes (1 minute after a failure), and an e-mail goes to one address at a time.
+minutes (1 minute after a failure), and each address gets its own e-mail. Whoever can write the catalog groups you name
+chooses who receives these e-mails, which quote what requesters typed: name only groups whose definition you control.
+
+A group that cannot be read hides nobody else: those read are told, the others once the read succeeds. When a super
+administrator group cannot be read, its members last read stay excluded; if it was never read, nobody is excluded, so
+that an escalation does not go unseen.
 
 With no recipient (nothing configured, a simulated groups client, only super admins, or a failed read) the request
-goes through all the same: an error is logged and nothing is journalled as sent. One address receives at most 10
+goes through all the same: an error is logged (once an hour), nothing is journalled as sent, and the alert waits. One address receives at most 10
 alerts of one kind an hour; the tenth says so, the next ones are journalled `SHADOW_SKIPPED` with the reason. In shadow
 mode they are journalled, not sent. E-mails are plain text and end with `links.adminGuide`.
 
 A request that the `queue` or `buffer-retry` job ends as `FAILED` is e-mailed once to its requester and to the
-administrators (`requestFailed`). What the mail server refuses is tried again by those two jobs for 7 days.
+administrators (`requestFailed`).
+
+Nobody waits for these e-mails: they are written in the database, then sent in the background. What cannot be sent is
+tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
+`buffer-retry` run, so keep one of them enabled.
 
 ### Eligibility codes
 

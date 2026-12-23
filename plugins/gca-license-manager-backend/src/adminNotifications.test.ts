@@ -37,6 +37,8 @@ function fakeMail() {
   const state = {
     sent: [] as GcaNotification[],
     down: false,
+    /** Deliveries wait until `release()`. */
+    hung: undefined as undefined | Promise<void>,
     /** Addresses whose delivery always fails. */
     refused: new Set<string>(),
   };
@@ -45,6 +47,7 @@ function fakeMail() {
     provider: {
       id: 'test-mail',
       async send(m: GcaNotification) {
+        await state.hung;
         if (state.down || m.to.some(a => state.refused.has(a)))
           throw new Error('mail server down');
         state.sent.push(m);
@@ -53,12 +56,33 @@ function fakeMail() {
   };
 }
 
+const MINUTE = 60 * 1000;
+const realNow = Date.now.bind(Date);
+
+/** A promise the test ends itself, for a mail server or a group read that does not answer. */
+function hang() {
+  let release!: () => void;
+  const promise = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
   let db: TestDatabase;
   beforeEach(async () => {
     db = await createTestDatabase();
   });
+  const stops: Array<() => Promise<void>> = [];
+  let elapsed = 0;
+  /** Moves the clock the retries and the group cache read. */
+  const later = (ms: number) => {
+    elapsed += ms;
+    jest.spyOn(Date, 'now').mockImplementation(() => realNow() + elapsed);
+  };
   afterEach(async () => {
+    for (const stop of stops.splice(0)) await stop();
+    elapsed = 0;
     jest.restoreAllMocks();
     await db.drop();
   });
@@ -89,8 +113,50 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
         .sort();
     const text = (event: string, email: string) =>
       mail.state.sent.find(m => m.event === event && m.to[0] === email)?.text;
-    return { ...plugin, google, groups, mail, directory, to, text };
+    stops.push(plugin.stop);
+    // E-mails leave after the answer: each call here waits for them.
+    const post = (path: string, email?: string) => ({
+      send: async (body?: object) => {
+        const res = await plugin.post(path, email).send(body);
+        await plugin.settled();
+        return res;
+      },
+    });
+    const run = async (job: string) => {
+      const res = await plugin.run(job);
+      await plugin.settled();
+      return res;
+    };
+    return {
+      ...plugin,
+      post,
+      run,
+      raw: plugin,
+      google,
+      groups,
+      mail,
+      directory,
+      to,
+      text,
+    };
   }
+
+  /** The simulated groups, `down` ones refusing their read. */
+  const refusing = (
+    groups: ReturnType<typeof createSimulatedCloudIdentityGroupsClient>,
+    ...down: string[]
+  ) => {
+    const real = createSimulatedCloudIdentityGroupsClient({
+      [GROUP]: [],
+      [ADMINS]: [ALICE, NESTED, ROOT],
+      [NESTED]: [BOB],
+      [SUPERS]: [ROOT],
+    });
+    return jest.spyOn(groups, 'listMembers').mockImplementation(async g => {
+      if (down.includes(g)) throw new Error(`cannot read ${g}`);
+      return real.listMembers(g);
+    });
+  };
 
   const insert = async (table: string, row: Record<string, unknown>) =>
     Number((await db.knex(table).insert(row).returning('id'))[0].id);
@@ -235,6 +301,123 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       expect(read).not.toHaveBeenCalled();
     });
 
+    it('tells those it can read when a nested group cannot be read, the others later, each once', async () => {
+      const { post, run, groups, to } = await start();
+      const read = refusing(groups, NESTED);
+      await escalate(post);
+      expect(to('adminNewEscalation')).toEqual([ALICE]);
+      read.mockRestore();
+      later(6 * MINUTE);
+      await run('queue');
+      expect(to('adminNewEscalation')).toEqual([ALICE, BOB]);
+    });
+
+    it('still tells the administrators when the super admin group was never read', async () => {
+      const { post, groups, to } = await start();
+      refusing(groups, SUPERS);
+      await escalate(post);
+      // Nobody's exclusion can be checked: the escalation is not left unseen.
+      expect(to('adminNewEscalation')).toEqual([ALICE, BOB, ROOT]);
+    });
+
+    it('keeps excluding the super admins it read last when their group cannot be read', async () => {
+      const { post, groups, to } = await start();
+      await escalate(post);
+      await db.knex('license_requests').update({ status: 'ABANDONED' });
+      refusing(groups, SUPERS);
+      later(20 * MINUTE);
+      await escalate(post);
+      expect(to('adminNewEscalation')).toEqual([ALICE, ALICE, BOB, BOB]);
+    });
+
+    it('answers without waiting for the group read', async () => {
+      const { raw, groups, to } = await start();
+      const slow = hang();
+      jest.spyOn(groups, 'listMembers').mockImplementation(async () => {
+        await slow.promise;
+        return [];
+      });
+      const id = await insert('license_requests', {
+        user_email: ME,
+        status: 'DIRECTORY_KO',
+        duration_code: '1M',
+      });
+      const res = await raw
+        .post(`/me/requests/${id}/escalate`)
+        .send(ESCALATION)
+        .timeout(3000);
+      expect(res.body.outcome).toBe('PENDING_ADMIN');
+      expect(to('adminNewEscalation')).toEqual([]);
+      slow.release();
+    });
+
+    it('is not lost when the process stops before it is sent', async () => {
+      const first = await start();
+      const slow = hang();
+      jest.spyOn(first.groups, 'listMembers').mockImplementation(async () => {
+        await slow.promise;
+        throw new Error('stopped');
+      });
+      const id = await insert('license_requests', {
+        user_email: ME,
+        status: 'DIRECTORY_KO',
+        duration_code: '1M',
+      });
+      await first.raw.post(`/me/requests/${id}/escalate`).send(ESCALATION);
+      slow.release();
+      await first.raw.stop();
+      stops.splice(0);
+      const second = await start();
+      later(6 * MINUTE);
+      await second.run('queue');
+      expect(second.to('adminNewEscalation')).toEqual([ALICE, BOB]);
+    });
+
+    it('is sent later when the mail server is down', async () => {
+      const { post, run, mail, to } = await start();
+      mail.state.down = true;
+      await escalate(post);
+      mail.state.down = false;
+      later(6 * MINUTE);
+      await run('queue');
+      expect(to('adminNewEscalation')).toEqual([ALICE, BOB]);
+    });
+
+    it('is not tried again for someone removed from the group since', async () => {
+      const { post, run, groups, mail, to } = await start();
+      mail.state.refused.add(BOB);
+      await escalate(post);
+      groups.state.get(NESTED)!.delete(BOB);
+      mail.state.refused.clear();
+      later(20 * MINUTE);
+      await run('queue');
+      expect(to('adminNewEscalation')).toEqual([ALICE]);
+    });
+
+    it('compares addresses whatever their case', async () => {
+      const { post, to } = await start({
+        config: {
+          roles: {
+            adminGroups: ['group:default/gca-admins'],
+            superAdminGroups: [SUPERS],
+          },
+        },
+        entities: ['Root.Super@Example.com', 'Carol.Admin@Example.com'].map(
+          (email, i) => ({
+            apiVersion: 'backstage.io/v1alpha1',
+            kind: 'User',
+            metadata: { name: `admin-${i}`, namespace: 'default' },
+            spec: { profile: { email } },
+            relations: [
+              { type: 'memberOf', targetRef: 'group:default/gca-admins' },
+            ],
+          }),
+        ),
+      });
+      await escalate(post);
+      expect(to('adminNewEscalation')).toEqual([CAROL]);
+    });
+
     it('sends each administrator at most 10 alerts an hour, the last one saying so', async () => {
       const { post, mail } = await start();
       for (let i = 0; i < 12; i++) {
@@ -325,6 +508,81 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
     });
 
+    it('never makes a job wait for the mail server', async () => {
+      const { raw, google, mail } = await start();
+      await current();
+      const id = await queued();
+      google.assignStatus = 400;
+      const slow = hang();
+      mail.state.hung = slow.promise;
+      await raw.run('queue');
+      expect((await row(id)).status).toBe('FAILED');
+      slow.release();
+    }, 20_000);
+
+    it('tries a mail server down again later and later, not at every pass', async () => {
+      const { run, google, mail } = await start();
+      await current();
+      await queued();
+      google.assignStatus = 400;
+      mail.state.down = true;
+      const passes = async () => {
+        await run('queue');
+        await run('buffer-retry');
+        await run('queue');
+        return (await journal('requestFailed')).length;
+      };
+      expect(await passes()).toBe(3);
+      later(6 * MINUTE);
+      expect(await passes()).toBe(6);
+      later(6 * MINUTE);
+      expect(await passes()).toBe(6);
+    });
+
+    it('tells the administrators missed by a partial read later, each once', async () => {
+      const { run, google, groups, to } = await start();
+      await current();
+      await queued();
+      google.assignStatus = 400;
+      const read = refusing(groups, NESTED);
+      await run('queue');
+      expect(to('requestFailed')).toEqual([ALICE, ME]);
+      read.mockRestore();
+      later(6 * MINUTE);
+      await run('buffer-retry');
+      expect(to('requestFailed')).toEqual([ALICE, BOB, ME]);
+    });
+
+    const failed = (over: Record<string, unknown>) =>
+      insert('license_requests', {
+        user_email: ME,
+        status: 'FAILED',
+        duration_code: '1M',
+        ...over,
+      });
+    const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * MINUTE);
+
+    it('covers an approved request that never waited', async () => {
+      const { run, to } = await start();
+      await failed({
+        decision: 'APPROVED',
+        escalated_at: daysAgo(1),
+        completed_at: new Date(),
+      });
+      await run('buffer-retry');
+      expect(to('requestFailed')).toEqual([ALICE, BOB, ME]);
+    });
+
+    it.each([
+      [6, [ALICE, BOB, ME]],
+      [8, []],
+    ])('looks %i days back at most 7', async (days, told) => {
+      const { run, to } = await start();
+      await failed({ queued_at: daysAgo(days), completed_at: daysAgo(days) });
+      await run('buffer-retry');
+      expect(to('requestFailed')).toEqual(told);
+    });
+
     it('is sent later, once, when the mail server is down at that moment', async () => {
       const { run, google, mail, to } = await start();
       await current();
@@ -335,6 +593,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       expect((await row(id)).status).toBe('FAILED');
       expect(mail.state.sent).toEqual([]);
       mail.state.down = false;
+      later(6 * MINUTE);
       await run('buffer-retry');
       await run('buffer-retry');
       expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
@@ -351,8 +610,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       await run('queue');
       expect(to('requestFailed')).toEqual([ME]);
       read.mockRestore();
-      // The failed read is kept a short time only.
-      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60 * 1000);
+      later(6 * MINUTE);
       await run('buffer-retry');
       expect(to('requestFailed')).toEqual([ALICE, BOB, ME].sort());
     });

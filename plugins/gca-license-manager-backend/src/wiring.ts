@@ -14,7 +14,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { GcaExtensions } from './extensions';
-import { AdminAlerts, RoleCatalog } from './service/adminAlerts';
+import { AdminRoster, RoleCatalog } from './service/adminRoster';
 import { LiveProcurementClient, ProcurementClient } from './procurement/client';
 import {
   SIMULATED_ORDER_PREFIX,
@@ -34,8 +34,8 @@ import {
   createSimulatedDirectory,
   fromGcpCoreDirectory,
 } from './service/directory';
-import { FailureNotices } from './service/failureNotices';
 import { FulfilmentService } from './service/fulfilment';
+import { NoticeOutbox } from './service/noticeOutbox';
 import {
   Notifier,
   sendThroughExtension,
@@ -55,8 +55,8 @@ export interface GcaServices {
   removal: LicenseRemoval;
   notifier: Notifier;
   requests: RequestService;
-  adminAlerts: AdminAlerts;
-  failureNotices: FailureNotices;
+  /** E-mails sent after the fact; `alert` tells the administrators. */
+  adminAlerts: NoticeOutbox;
   recordCall: ApiCallRecorder;
 }
 
@@ -212,26 +212,21 @@ export function createGcaServices(opts: {
             status:
               config.policy.eligibility.allowedAccountStatuses[0] ?? 'ACTIVE',
           });
-  const adminAlerts = new AdminAlerts({
-    knex,
-    notifier,
+  const roster = new AdminRoster({
     groups: gcpCore.clients.cloudIdentityGroups,
     groupsSimulated: gcpCore.settings?.clientsMode === 'simulated',
     catalog: opts.catalog,
     roles: config.roles,
-    events: config.notifications.events,
-    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
     logger,
-    now: opts.now,
   });
-  const failureNotices = new FailureNotices({
+  const adminAlerts = new NoticeOutbox({
     knex,
     notifier,
-    adminAlerts,
-    enabled: config.notifications.events.requestFailed,
+    roster,
+    events: config.notifications.events,
+    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
     retentionDays: config.retention.notificationsDays,
     logger,
-    now: opts.now,
   });
   const requests = new RequestService({
     knex,
@@ -258,7 +253,6 @@ export function createGcaServices(opts: {
     notifier,
     requests,
     adminAlerts,
-    failureNotices,
     recordCall,
   };
 }

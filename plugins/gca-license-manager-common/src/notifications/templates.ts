@@ -258,7 +258,7 @@ export function renderNotification(
   const [subject, lines] = body(event, vars);
   if (vars.lastAlert)
     lines.push(
-      'This is the last such alert of the hour: further ones are not e-mailed until the rate drops. Look at the pending requests in the license manager.',
+      'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',
     );
   const [label, url] = !vars.toAdmin
     ? ['User guide', links.userGuide.trim()]

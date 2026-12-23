@@ -46,14 +46,16 @@ export function registerGcaJobs(opts: {
       .finally(() => kicks.delete(p));
     kicks.add(p);
   };
-  // The two jobs that can end a request FAILED then tell about it (issue #43); each also sends what an earlier run
-  // could not.
+  // The two jobs that can end a request FAILED start the notices about it (issue #43) and what is due for a retry,
+  // and do not wait for them.
   const thenTellFailures =
     (job: JobFn): JobFn =>
     async ctx => {
-      const summary = await job(ctx);
-      await services.failureNotices.send();
-      return summary;
+      try {
+        return await job(ctx);
+      } finally {
+        void services.adminAlerts.kick();
+      }
     };
   runner.register(
     'queue',

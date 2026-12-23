@@ -26,6 +26,9 @@ export function createHousekeepingJob(opts: {
     const notifications = await knex('notifications')
       .where('created_at', '<', before(retention.notificationsDays))
       .delete();
-    return { apiCalls, jobRuns, notifications };
+    const notices = await knex('notification_outbox')
+      .where('created_at', '<', before(retention.notificationsDays))
+      .delete();
+    return { apiCalls, jobRuns, notifications, notices };
   };
 }
