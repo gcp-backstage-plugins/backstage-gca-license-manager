@@ -32,6 +32,9 @@ function run(args, cwd) {
   }
 }
 
+// Yarn does not enforce `engines`: without this, an unsupported Node builds packages that nobody tested.
+run([path.join(__dirname, 'check-node-version.cjs')], root);
+
 const stamp = path.join(root, 'dist-types', '.prepack-stamp');
 if (!fs.existsSync(stamp)) {
   run([bin('typescript/bin/tsc'), '-p', root], root);

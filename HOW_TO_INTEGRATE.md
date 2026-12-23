@@ -147,8 +147,8 @@ root `package.json` at the new commit, run `yarn install`; database migrations r
 | What you see | What to do |
 | --- | --- |
 | `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
-| `yarn install`: `Node … does not satisfy …` | Install and build with a Node of the range above |
-| `yarn install`: `prepack-git: the build of … failed`, or `Packing … failed` | Read the log file Yarn names; check the commit you pinned passed CI |
+| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
+| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
 **To try it without cloud access**: use PostgreSQL (`backend.database.client: pg`; a new application comes with
 SQLite, which the plugin refuses) and copy the `gcaLicenseManager` block of Phase 2 as it is: everything is simulated,
