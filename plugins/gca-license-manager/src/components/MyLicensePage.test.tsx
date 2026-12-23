@@ -266,7 +266,7 @@ describe('MyLicensePage', () => {
     [
       'MISSING',
       'Missing',
-      /tries to grant it again by itself.*contact support/,
+      /does not have all the access.*Contact support to have it granted\./,
     ],
     ['UNKNOWN', 'Unknown', /could not be checked.*try again later/],
   ] as const)(
@@ -284,6 +284,77 @@ describe('MyLicensePage', () => {
       expect(screen.getByText(sentence)).toBeInTheDocument();
     },
   );
+
+  it('project access not managed by the portal: claims nothing about the access', async () => {
+    await render(
+      api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: {
+            ...LICENSE,
+            credentials: 'OK',
+            credentialsManaged: false,
+          },
+        }),
+      ),
+    );
+    expect(screen.getByText('Not checked')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /This portal does not manage the project access.*contact support\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Present')).not.toBeInTheDocument();
+    expect(screen.queryByText(/has the access/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['CREDENTIALS', 'Project access'],
+    ['NOTIFICATION', 'Confirmation notification'],
+    ['SOMETHING_NEW', 'SOMETHING_NEW'],
+  ])('BUFFERED: the failing stage %s reads %s', async (stage, label) => {
+    await render(
+      api(
+        status({
+          state: 'BUFFERED',
+          buffer: {
+            stage,
+            attempts: 1,
+            createdAt: '2030-03-10T08:00:00Z',
+            position: 1,
+            total: 1,
+          },
+        }),
+      ),
+    );
+    const frame = within(
+      screen.getByRole('region', { name: 'Your request is being completed' }),
+    );
+    expect(frame.getByText(label)).toBeInTheDocument();
+  });
+
+  it('a duration no longer offered keeps its code', async () => {
+    await render(
+      api(
+        status({
+          state: 'PENDING_ADMIN',
+          request: {
+            id: 1,
+            status: 'PENDING_ADMIN',
+            createdAt: '2030-03-09T08:00:00Z',
+            durationCode: '2Y',
+            answers: {},
+            trainingAck: true,
+            dirReasonCode: null,
+            dirReason: null,
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    expect(screen.getByText('2Y')).toBeInTheDocument();
+  });
 
   it('shows the labels of durations and questions, never their raw codes', async () => {
     await render(

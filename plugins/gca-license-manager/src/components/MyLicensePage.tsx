@@ -76,7 +76,7 @@ const ACCESS: Record<string, [RagStatus, string, string]> = {
   MISSING: [
     'red',
     'Missing',
-    'Your account does not have the access the license needs. The portal tries to grant it again by itself; if it is still missing tomorrow, contact support.',
+    'Your account does not have all the access the license needs. Contact support to have it granted.',
   ],
   UNKNOWN: [
     'grey',
@@ -84,6 +84,12 @@ const ACCESS: Record<string, [RagStatus, string, string]> = {
     'The access could not be checked. If Gemini Code Assist works in your IDE, there is nothing to do; otherwise try again later, then contact support.',
   ],
 };
+
+const ACCESS_UNMANAGED: [RagStatus, string, string] = [
+  'grey',
+  'Not checked',
+  'This portal does not manage the project access. If Gemini Code Assist does not work in your IDE, contact support.',
+];
 
 const STAGES: Record<string, string> = {
   CREDENTIALS: 'Project access',
@@ -235,7 +241,9 @@ function ActiveFrame(props: {
   const [duration, setDuration] = useState(l.durationCode);
   const left = Math.ceil((Date.parse(l.expiresAt) - now.getTime()) / DAY_MS);
   const [accessRag, accessLabel, accessText] =
-    ACCESS[l.credentials] ?? ACCESS.UNKNOWN;
+    l.credentialsManaged === false
+      ? ACCESS_UNMANAGED
+      : ACCESS[l.credentials] ?? ACCESS.UNKNOWN;
   return (
     <FrameSection title="Your license is active">
       <Facts
