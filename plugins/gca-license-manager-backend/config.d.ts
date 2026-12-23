@@ -80,7 +80,10 @@ export interface Config {
       bufferMaxAttempts?: number;
       /** External accounts, never approved automatically: one match is enough (HOW_TO_INTEGRATE.md). */
       accounts?: {
-        /** Suffix of the local part of an external address; empty = no suffix rule. */
+        /**
+         * Suffix of the local part of an external address; empty = no suffix rule. One that can end no name (`*`,
+         * `@`, quotes, spaces inside): the start stops.
+         */
         externalEmailSuffix?: string;
         /**
          * Patterns on the whole address, any case: `*` any characters, all else literal; `...@*` keeps a pattern on

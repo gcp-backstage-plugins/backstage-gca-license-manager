@@ -394,6 +394,15 @@ describe('external accounts (issue #117)', () => {
     });
   });
 
+  it.each([' .ext ', '.ext', '-ext', '_x', "o'brien"])(
+    'accepts the suffix %j, without its spaces',
+    suffix => {
+      const r = read({ externalEmailSuffix: suffix });
+      expect(r.issues).toEqual([]);
+      expect(r.config.policy.accounts.externalEmailSuffix).toBe(suffix.trim());
+    },
+  );
+
   it.each<[string, unknown, string]>([
     [
       'a pattern that matches no address',
@@ -451,6 +460,41 @@ describe('external accounts (issue #117)', () => {
     [
       'a suffix that is not a text',
       { externalEmailSuffix: ['secretpattern'] },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (1)',
+      { externalEmailSuffix: '*.secretpattern' },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (2)',
+      { externalEmailSuffix: '.secretpattern@example.com' },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (3)',
+      { externalEmailSuffix: 'secret pattern' },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (4)',
+      { externalEmailSuffix: 'secretpattern.' },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (5)',
+      { externalEmailSuffix: '"secretpattern"' },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (6)',
+      { externalEmailSuffix: 'secretpattern;' },
+      'externalEmailSuffix',
+    ],
+    [
+      'a suffix that ends no name (7)',
+      { externalEmailSuffix: '..secretpattern' },
       'externalEmailSuffix',
     ],
   ])('stops the start on %s, naming the key', (_name, accounts, key) => {

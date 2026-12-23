@@ -59,16 +59,12 @@ describe('e-mail patterns', () => {
     expect(Date.now() - started).toBeLessThan(500);
   });
 
-  it.each([
-    '',
-    '   ',
-    '.ext',
-    'john ext*',
-    '*@*@*',
-    `*${'a'.repeat(300)}`,
-  ])('refuses %j', pattern => {
-    expect(emailPatternProblem(pattern)).toEqual(expect.any(String));
-  });
+  it.each(['', '   ', '.ext', 'john ext*', '*@*@*', `*${'a'.repeat(300)}`])(
+    'refuses %j',
+    pattern => {
+      expect(emailPatternProblem(pattern)).toEqual(expect.any(String));
+    },
+  );
 
   it.each([
     'regex:.*\\.ext@.*',
@@ -302,5 +298,89 @@ describe('recogniseExternal', () => {
       account({ [FLAG]: 'n' }, { isExternal: false }),
     );
     expect(r).toMatchObject({ status: 'internal', unrecognised: [] });
+  });
+});
+
+/** A real address: dot-atoms before the `@` (RFC 5322 §3.2.3), host labels after it. */
+const ADDRESS =
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~\u0080-\uffff-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~\u0080-\uffff-]+)*@[\p{L}\p{N}\p{M}_]([\p{L}\p{N}\p{M}_-]*[\p{L}\p{N}\p{M}_])?(\.[\p{L}\p{N}\p{M}_]([\p{L}\p{N}\p{M}_-]*[\p{L}\p{N}\p{M}_])?)*$/u;
+
+describe('patterns and suffixes that can match nobody', () => {
+  it.each([
+    '@partner.example.com',
+    '*.ext@',
+    '*@.partner.example.com',
+    '*@*.partner.example.com.',
+    '*@partner..example.com',
+    '*@-partner.example.com',
+    '.ext@*',
+    '*.ext.@*',
+    '*..ext@*',
+    '"*.ext@*"',
+    "'*.ext@*'",
+    '*.ext@*;',
+    '*.ext@*;*.x@*',
+    '<*.ext@*>',
+    'mailto:*.ext@*',
+    '*.ext;',
+    '"*.ext*"',
+    '*.ext.',
+    '.ext*',
+    '*.@*',
+  ])('refuses %j, showing the right form', pattern => {
+    expect(emailPatternProblem(pattern)).toMatch(
+      /can match no address.*\*@partner\.example\.com/,
+    );
+  });
+
+  // One real address for each accepted pattern.
+  it.each<[string, string]>([
+    ['*', 'john@example.com'],
+    ['*.test', 'john@example.test'],
+    ['*.ext*', 'john.ext@example.com'],
+    ['*.ext@*', 'john.ext@example.com'],
+    ['*@partner.example.com', 'john@partner.example.com'],
+    ['*@*.partner.example.com', 'john@a.partner.example.com'],
+    ['*@partner.*', 'john@partner.test'],
+    ['*@*', 'john@example.com'],
+    ['john*', 'john@example.com'],
+    ["*o'brien@*", "o'brien@example.com"],
+    ["'*@example.com", "'john@example.com"],
+    ['*+ext@*', 'john+ext@example.com'],
+    ['*-ext@*', 'john-ext@example.com'],
+    ['*.intérim@*', 'jane.intérim@example.com'],
+    ['*@société.example', 'jane@société.example'],
+    ['*@*_ad.example.com', 'jane@corp_ad.example.com'],
+    ['jane.*@*', 'jane.doe@example.com'],
+    ['*.ext*@*.example.com', 'john.ext@a.example.com'],
+  ])('%j against %j', (pattern, address) => {
+    expect(emailPatternProblem(pattern)).toBeUndefined();
+    expect(address).toMatch(ADDRESS);
+    expect(matchesEmailPattern(pattern, address)).toBe(true);
+  });
+
+  it('refuses a short pattern exactly when no address matches it', () => {
+    const words = (letters: string[], max: number) => {
+      const out = [''];
+      for (let from = 0, n = 0; n < max; n++) {
+        const to = out.length;
+        for (let i = from; i < to; i++)
+          for (const l of letters) out.push(out[i] + l);
+        from = to;
+      }
+      return out;
+    };
+    const letters = ['a', '.', '-', '@', ';', "'"];
+    const addresses = words(letters, 7).filter(a => ADDRESS.test(a));
+    const wrong = words([...letters, '*'], 4).filter(pattern => {
+      const problem = emailPatternProblem(pattern);
+      // Refused for another reason: neither * nor @.
+      if (problem && !problem.startsWith('can match no address')) return false;
+      const glob = new RegExp(
+        `^${pattern.replace(/\./g, '\\.').replace(/\*/g, '.*')}$`,
+      );
+      return !!problem === addresses.some(a => glob.test(a));
+    });
+    expect(wrong).toEqual([]);
   });
 });

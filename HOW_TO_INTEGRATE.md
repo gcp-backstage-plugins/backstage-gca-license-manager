@@ -387,7 +387,10 @@ starting it with `*@` keeps it on the domain:
 
 Only `*` is special. **Regular expressions are not supported**: a pattern written as one (`regex:`, `\`, `(`, `)`,
 `[`, `]`, `{`, `}`, `|`, `,`, a leading `^`, `/`, `.*` or `.+`, a trailing `$` or `/`) stops the start with the
-wildcard form to write instead, as does a pattern with neither `*` nor `@`, which could match no address. A tag in the
+wildcard form to write instead. So does a pattern that could match no address: neither `*` nor `@`, nothing on one side
+of the `@` (`@partner.example.com`: write `*@partner.example.com`), a domain or a name that starts or ends with a dot
+(`*@.partner.example.com`: write `*@*.partner.example.com`), quotes or `;` around or between patterns. The suffix is
+the same: the end of the part before the `@` only, without `*`, `@`, quotes or spaces inside. A tag in the
 address escapes a pattern that ends on the suffix: `john.ext+x@example.com` does not match `*.ext@*`; add `*.ext+*@*`
 if your mail system allows such tags. Accents match whatever their Unicode composition.
 
@@ -403,12 +406,14 @@ external.
 - with `internalValues` (`docs/DECISIONS.md` › `accounts.internal-values`), the account is not
   approved automatically (`EXTERNAL_STATUS_UNKNOWN`) and goes to an administrator if its user escalates, with the same
   kind of warning. The simulated directory returns no attribute, so every simulated account is then unknown;
+  To send an unknown value of the `isExternal` flag to an administrator, add a rule on that attribute with
+  `values` and `internalValues`;
 - a value of the `isExternal` flag other than `true`, `yes`, `1`, `false`, `no` or `0` is warned about the same way.
 
 **What people see**: the requester reads a plain message. Administrators get the setting that matched
 (`policy.accounts.externalDirectoryRules[0] (employeeType)`) in the escalation e-mail and in the reason of the monthly
 directory re-check, never the directory value. The account type of an escalated request (shown and filtered by the
-approvals API) is what its check found; a request that no check judged is read from `externalEmailSuffix` alone.
+approvals API) is what its check found; a request that no check judged is read from its address, by the suffix and the patterns.
 
 **After a change of these settings**, requests already waiting are served as they were checked, like a removed
 eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is

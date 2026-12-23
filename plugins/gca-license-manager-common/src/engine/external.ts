@@ -57,6 +57,54 @@ const REGEX_REFUSED =
 const normalize = (v: unknown) =>
   String(v).trim().toLowerCase().normalize('NFC');
 
+/** Where a reader of an address stands; `atom` and `name` are the only places it may stop before `@` or at the end. */
+type At = 'local' | 'atom' | 'label' | 'name' | 'hyphen';
+
+// Deliberately wide, so that nothing a real address holds is refused: RFC 5322 §3.2.3 `atext` and any non-ASCII
+// (RFC 6531) before the `@`; letters, digits and `_` of any script in the labels of the domain.
+const ATEXT = /[a-z0-9!#$%&'*+/=?^_`{|}~\-]|[^\p{ASCII}]/u;
+const NAME = /[\p{L}\p{N}\p{M}_]/u;
+const DOT = /\./;
+const STEPS: ReadonlyArray<[At, RegExp, At]> = [
+  ['local', ATEXT, 'atom'],
+  ['atom', ATEXT, 'atom'],
+  ['atom', DOT, 'local'],
+  ['atom', /@/, 'label'],
+  ['label', NAME, 'name'],
+  ['name', NAME, 'name'],
+  ['name', DOT, 'label'],
+  ['name', /-/, 'hyphen'],
+  ['hyphen', NAME, 'name'],
+  ['hyphen', /-/, 'hyphen'],
+];
+
+/** The places after one literal character. */
+const step = (places: Set<At>, c: string) =>
+  new Set(
+    STEPS.filter(([a, on]) => places.has(a) && on.test(c)).map(s => s[2]),
+  );
+
+/**
+ * Whether some address matches: every place a reader of an address can be at, after each character of the pattern.
+ * `*` leads to every place reachable from there.
+ */
+function canMatch(pattern: string, from: At[], end: At): boolean {
+  let places = new Set(from);
+  for (const c of pattern) {
+    if (c === '*') {
+      // A set visits what is added to it while it is walked.
+      for (const place of places)
+        for (const [a, , b] of STEPS) if (a === place) places.add(b);
+    } else {
+      places = step(places, c);
+    }
+  }
+  return places.has(end);
+}
+
+const NOBODY =
+  'can match no address: one pattern per list item, without quotes, ; or spaces, for example *.ext@* (end of the name), *@partner.example.com (a domain) or *@*.partner.example.com (its subdomains)';
+
 /** Why a pattern is refused, or `undefined`. The message never holds the pattern. */
 export function emailPatternProblem(pattern: string): string | undefined {
   const p = pattern.trim();
@@ -64,9 +112,19 @@ export function emailPatternProblem(pattern: string): string | undefined {
   if (p.length > PATTERN_MAX) return `longer than ${PATTERN_MAX} characters`;
   if (REGEX_SYNTAX.test(p)) return REGEX_REFUSED;
   if (/\s/.test(p)) return 'holds a space';
-  if (p.split('@').length > 2) return 'holds more than one @';
   if (!p.includes('*') && !p.includes('@'))
     return 'can match no address: the pattern covers the whole address, add *';
+  if (!canMatch(normalize(p), ['local'], 'name')) return NOBODY;
+  return undefined;
+}
+
+/** Why a suffix of the local part is refused, or `undefined`. The message never holds the suffix. */
+export function emailSuffixProblem(suffix: string): string | undefined {
+  const s = normalize(suffix);
+  if (s === '') return undefined;
+  // Any name may come before it: it starts anywhere before the `@`, and ends where a name may.
+  if (/[*@]/.test(s) || !canMatch(s, ['local', 'atom'], 'atom'))
+    return 'ends no name: give only the end of the part before the @, without *, @, quotes or spaces, for example .ext; for an address or a domain use externalEmailPatterns';
   return undefined;
 }
 
@@ -109,8 +167,8 @@ function matchedByEmail(
   email: string,
 ): string[] {
   const out: string[] = [];
-  const suffix = (policy.externalEmailSuffix ?? '').toLowerCase();
-  const local = email.trim().toLowerCase().split('@')[0];
+  const suffix = normalize(policy.externalEmailSuffix ?? '');
+  const local = normalize(email).split('@')[0];
   // oracle: internal/policy/policy.go:158-162
   if (suffix !== '' && local.endsWith(suffix))
     out.push('policy.accounts.externalEmailSuffix');

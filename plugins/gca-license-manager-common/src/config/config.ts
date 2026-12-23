@@ -10,7 +10,7 @@ import {
   configNumber,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { z } from 'zod';
-import { emailPatternProblem } from '../engine/external';
+import { emailPatternProblem, emailSuffixProblem } from '../engine/external';
 import { GCA_EVENTS, GcaEvent } from '../notifications/templates';
 
 const ROOT = 'gcaLicenseManager';
@@ -100,6 +100,13 @@ const emailPatternsSchema = z
       if (problem)
         ctx.addIssue({ code: 'custom', message: `item ${i + 1}: ${problem}` });
     });
+  });
+const emailSuffixSchema = z
+  .string()
+  .trim()
+  .superRefine((suffix, ctx) => {
+    const problem = emailSuffixProblem(suffix);
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
   });
 const attributeValues = z
   .array(
@@ -213,7 +220,7 @@ const schema = z.object({
       // Strict: a misspelt key would leave contractors read as internal.
       accounts: z
         .strictObject({
-          externalEmailSuffix: z.string().default(''),
+          externalEmailSuffix: emailSuffixSchema.default(''),
           externalEmailPatterns: emailPatternsSchema.default([]),
           externalDirectoryRules: z.array(externalRuleSchema).default([]),
         })
@@ -375,9 +382,7 @@ export function readGcaConfig(
   let fatal =
     !parsed.success ||
     malformedBoolean ||
-    issues.some(i =>
-      /\.policy\.accounts(\..*)?$/.test(i.path),
-    );
+    issues.some(i => /\.policy\.accounts(\..*)?$/.test(i.path));
 
   if (
     !config.policy.durations.some(d => d.code === config.policy.defaultDuration)

@@ -430,6 +430,16 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
       /externalEmailPatterns/,
     ],
     [
+      'a domain written without *',
+      accounts({ externalEmailPatterns: ['@partner.example.com'] }),
+      /externalEmailPatterns/,
+    ],
+    [
+      'a suffix written as a pattern',
+      accounts({ externalEmailSuffix: '*.ext' }),
+      /externalEmailSuffix/,
+    ],
+    [
       'a rule with a misspelt key',
       byRule({ internalValue: ['employee'] }),
       /externalDirectoryRules/,
