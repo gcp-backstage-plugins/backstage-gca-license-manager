@@ -515,8 +515,9 @@ export class FulfilmentService {
   }
 
   /**
-   * A request that a re-check keeps holds no seat (a retry takes one again), unless an earlier, interrupted
-   * assignment went through: Google is asked first, and the seat stays when it cannot answer.
+   * A request that a re-check keeps holds no seat: a retry takes one again. A buffered retry asks Google first
+   * (`isLicensed`) and records an assignment already made; a waiting one does not, so it keeps its seat when Google
+   * licenses the user or cannot answer.
    */
   async releaseReservation(requestId: number): Promise<void> {
     const req = await this.knex('license_requests')
@@ -528,7 +529,7 @@ export class FulfilmentService {
     const current = await this.knex('subscriptions')
       .where({ is_current: true })
       .first('id');
-    if (current) {
+    if (current && req.status !== 'BUFFERED') {
       try {
         if (await this.googleLicenses(current.id, req.user_email)) return;
       } catch (e) {

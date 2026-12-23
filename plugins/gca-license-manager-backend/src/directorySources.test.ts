@@ -758,33 +758,61 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       expect(await request(present)).toMatchObject({ status: 'ASSIGNED' });
     });
 
+    it('buffer: a seat Google already counts is not held a second time', async () => {
+      const plugin = await live([labelled('present', PRESENT)]);
+      consumer.seats = 2;
+      consumer.licensed.add(GONE);
+      const gone = await reserved(GONE);
+      const present = await waiting(PRESENT, 1);
+      await plugin.run('buffer-retry');
+      await plugin.run('queue');
+      expect(await request(gone)).toMatchObject({ reserved_at: null });
+      expect(await request(present)).toMatchObject({ status: 'ASSIGNED' });
+    });
+
+    it('buffer: the seat stays reserved while a worker holds the request', async () => {
+      const plugin = await live([]);
+      const gone = await reserved(GONE, new Date(Date.now() + DAY));
+      await plugin.run('buffer-retry');
+      expect(await request(gone)).toMatchObject({
+        reserved_at: expect.any(Date),
+      });
+    });
+
+    // A retry of a waiting request does not ask Google whether an earlier assignment went through.
     it.each([
-      [
-        'Google already licenses them',
-        () => void consumer.licensed.add(GONE),
-        undefined,
-      ],
+      ['Google already licenses them', () => void consumer.licensed.add(GONE)],
       [
         'Google cannot be asked',
         () => {
           consumer.down = true;
         },
-        undefined,
       ],
-      ['a worker holds the request', () => {}, new Date(Date.now() + DAY)],
-    ])(
-      'buffer: the seat stays reserved while %s',
-      async (_, arrange, until) => {
-        const plugin = await live([]);
-        const gone = await reserved(GONE, until);
-        arrange();
-        await plugin.run('buffer-retry');
-        expect(await request(gone)).toMatchObject({
-          status: 'BUFFERED',
-          reserved_at: expect.any(Date),
-        });
-      },
-    );
+    ])('queue: the seat stays reserved while %s', async (_, arrange) => {
+      const plugin = await live([]);
+      const gone = await waiting(GONE, 0);
+      await db
+        .knex('license_requests')
+        .where({ id: gone })
+        .update({ reserved_at: new Date(), reserved_order: ORDER });
+      arrange();
+      await plugin.run('queue');
+      expect(await request(gone)).toMatchObject({
+        status: 'QUEUED',
+        reserved_at: expect.any(Date),
+      });
+    });
+
+    it('buffer: a request kept for want of a code holds no seat', async () => {
+      const plugin = await live([]);
+      const gone = await reserved(GONE);
+      await db.knex('allowed_eligibility_codes').del();
+      await plugin.run('buffer-retry');
+      expect(await request(gone)).toMatchObject({
+        status: 'BUFFERED',
+        reserved_at: null,
+      });
+    });
 
     it('warns once, when the request is first flagged, in both jobs', async () => {
       const logger = mockServices.logger.mock();
