@@ -31,7 +31,7 @@ describe('e-mail patterns', () => {
     ['*.external*@*', 'jane.external2@example.com', true],
     ['*.external*@*', 'jane@mail.external.example.com', false],
     ['*.ext', 'john.ext@example.com', false],
-    ['*.ext', 'john@example.ext', true],
+    ['*.test', 'john@example.test', true],
     // `*@` on the domain.
     ['*@*.external.example.com', 'john@a.external.example.com', true],
     ['*@*.external.example.com', 'john@external.example.com', false],

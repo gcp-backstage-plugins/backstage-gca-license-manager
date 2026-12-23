@@ -63,7 +63,7 @@ export function emailPatternProblem(pattern: string): string | undefined {
     if (source === '') return 'empty regular expression';
     try {
       // Alone first: `a)|(?:b` compiles only inside the anchoring group, which it would leave.
-      new RegExp(source);
+      RegExp(source);
       anchored(source);
     } catch {
       return 'not a valid regular expression';
