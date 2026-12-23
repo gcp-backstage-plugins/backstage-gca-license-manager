@@ -101,9 +101,8 @@ for (const name of packages) {
     problems.push(`HOW_TO_INTEGRATE.md gives no git line for ${name}`);
   }
 }
-for (const [name, spec] of Object.entries(
-  JSON.parse(read('package.json')).resolutions,
-)) {
+const { resolutions } = JSON.parse(read('package.json'));
+for (const [name, spec] of Object.entries(resolutions)) {
   if (name.startsWith('@gcp-backstage/') && !playbook.includes(spec)) {
     problems.push(
       `HOW_TO_INTEGRATE.md does not give the pinned line of ${name} (as in package.json › resolutions)`,
