@@ -79,7 +79,8 @@ gcaLicenseManager:
     # already sent does not send it again.
     expiryReminderDays: [30, 7]
     # A waiting escalation nobody decides on expires after this many days (0 = never). The days count from the
-    # escalation, and never from before the expiry started to run live (HOW_TO_INTEGRATE.md › Escalated requests).
+    # escalation, and never from before the expiry started to run live or the delay was shortened
+    # (HOW_TO_INTEGRATE.md › Escalated requests).
     escalationTimeoutDays: 15
     bufferMaxAttempts: 30
     accounts:

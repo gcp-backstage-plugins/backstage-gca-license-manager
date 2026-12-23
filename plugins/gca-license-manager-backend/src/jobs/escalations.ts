@@ -4,9 +4,12 @@
  * told (issue #41, spec §5.1).
  *
  * The delay counts from the escalation, and never from before the expiry itself started to run (`escalation_expiry`):
- * going live, installing this version, or setting a delay again gives every waiting request the full delay, during
- * which administrators can decide. In shadow mode nothing expires, since nothing can be approved
- * (docs/DECISIONS.md › approvals.shadow-mode).
+ * going live, installing this version, setting a delay again from 0 or shortening it gives every waiting request the
+ * full delay; lengthening it keeps the count, so that nobody's gets shorter (docs/DECISIONS.md ›
+ * approvals.expiry-delay). In shadow mode nothing expires, since nothing can be approved (approvals.shadow-mode).
+ *
+ * Replicas holding different delays during a rolling change restart the count each time the shorter one runs: a request
+ * only expires later, never sooner than the new delay after the last such restart.
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { DAY_MS } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
@@ -42,9 +45,14 @@ export function createEscalationStep(opts: EscalationStepOptions) {
       return undefined;
     }
     await knex('escalation_expiry')
-      .insert({ id: 1, active_since: at })
+      .insert({ id: 1, active_since: at, timeout_days: timeoutDays })
       .onConflict('id')
       .ignore();
+    // Shortened since the last run: the count starts again.
+    await knex('escalation_expiry')
+      .where('timeout_days', '>', timeoutDays)
+      .update({ active_since: at });
+    await knex('escalation_expiry').update({ timeout_days: timeoutDays });
     const state = await knex('escalation_expiry').first('active_since');
     const before = new Date(at.getTime() - timeoutDays * DAY_MS);
     return new Date(state.active_since) < before ? before : undefined;

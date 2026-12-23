@@ -36,10 +36,10 @@ describeWithDatabase('expiry of escalations (PostgreSQL 16)', () => {
   const escalatedAt = (id: number, at: Date) =>
     db.knex('license_requests').where({ id }).update({ escalated_at: at });
   /** The expiry has been running since then. */
-  const activeSince = (at: Date) =>
+  const activeSince = (at: Date, days = 15) =>
     db
       .knex('escalation_expiry')
-      .insert({ id: 1, active_since: at })
+      .insert({ id: 1, active_since: at, timeout_days: days })
       .onConflict('id')
       .merge();
   const run = async (plugin: Plugin) => {
@@ -185,5 +185,53 @@ describeWithDatabase('expiry of escalations (PostgreSQL 16)', () => {
     await plugin.settled();
     expect(await row(id)).toMatchObject({ status: 'PENDING_ADMIN' });
     expect(plugin.mails('requestExpired')).toEqual([]);
+  });
+
+  const delay = (days: number) =>
+    start({ policy: { escalationTimeoutDays: days } });
+  const marker = async () => (await db.knex('escalation_expiry'))[0];
+
+  it('gives a shortened delay in full from the change', async () => {
+    const plugin = await delay(5);
+    const id = await plugin.escalate(OTHER);
+    await escalatedAt(id, ago(10));
+    await activeSince(ago(100), 30);
+    expect(await run(plugin)).toMatchObject({ expired: 0 });
+    expect(await run(plugin)).toMatchObject({ expired: 0 });
+    const state = await marker();
+    expect(state.timeout_days).toBe(5);
+    expect(Date.now() - state.active_since.getTime()).toBeLessThan(60_000);
+
+    await activeSince(ago(4), 5);
+    expect(await run(plugin)).toMatchObject({ expired: 0 });
+    await activeSince(ago(6), 5);
+    expect(await run(plugin)).toMatchObject({ expired: 1 });
+  });
+
+  it('keeps counting when the delay is lengthened', async () => {
+    const plugin = await delay(30);
+    const id = await plugin.escalate(OTHER);
+    await escalatedAt(id, ago(20));
+    const since = ago(100);
+    await activeSince(since, 5);
+    expect(await run(plugin)).toMatchObject({ expired: 0 });
+    expect(await marker()).toMatchObject({
+      active_since: since,
+      timeout_days: 30,
+    });
+    await escalatedAt(id, ago(31));
+    expect(await run(plugin)).toMatchObject({ expired: 1 });
+  });
+
+  it('expires nothing early while replicas hold both delays', async () => {
+    const before = await delay(30);
+    const after = await delay(5);
+    const id = await before.escalate(OTHER);
+    await escalatedAt(id, ago(10));
+    await activeSince(ago(100), 30);
+    for (const replica of [after, before, after, before, after])
+      expect(await run(replica)).toMatchObject({ expired: 0 });
+    expect(await row(id)).toMatchObject({ status: 'PENDING_ADMIN' });
+    expect(await marker()).toMatchObject({ timeout_days: 5 });
   });
 });

@@ -216,6 +216,13 @@ codes are there.
 A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
 with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
 
+**Who cannot ask**: a person a real directory (HTTP API, LDAP, Google Workspace, or a directory module of your own)
+does not find or names inactive. `POST .../v1/me/requests/<id>/escalate` answers `409`, no administrator is told, and
+_My License_ asks them to have their directory record corrected, then check again. `GET .../v1/me/status` says it in
+`request.canEscalate`. In gcp-core's `catalog` mode absence proves nothing: they can escalate. A directory that cannot
+answer, or an account without a status, is never read as inactive. An address with the external suffix is not looked
+up, so this rule does not reach it.
+
 - `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
   `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
   `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
@@ -223,7 +230,8 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
-- Both show what the directory answered when the request was checked; the directory is not asked again. The account
+- Both show what the directory answered when the request was checked; only the detail asks it again, to say whether
+  the account became external. The account
   values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
   could not answer, the last answer stays. A `null` field was not provided (`accountType` too, when the directory gives
   no external flag and the e-mail has no external suffix). Requests checked before this version have no division, no
@@ -234,7 +242,7 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   again from the first page after deciding.
 
 - `POST .../v1/admin/approvals/<id>/approve` approves a waiting request: `{}` keeps the duration asked,
-  `{"duration": "<code>"}` gives another of `policy.durations` (an unknown one answers `400`, as does any other key).
+  `{"duration": "<code>"}` gives another of `policy.durations` (an unknown one answers `400`, as does any key other than these and `acknowledgeExternal`, below).
   The answer is the request with `outcome`: `ASSIGNED`; `QUEUED` (no seat: waiting list, behind those already
   waiting); `BUFFERED` (Google did not answer: retried); `FAILED`; or `PROCESSING` (_Approved, being processed_: the
   decision is recorded and the next `buffer-retry` run grants the license, so keep that job enabled). The requester
@@ -242,9 +250,12 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   request is not checked against the eligibility rules again.
 - The approval replaces the eligibility check, not the existence of the account: the directory is asked once. It answers
   `409` for an account the directory does not know or names inactive (not for an absent account in gcp-core's `catalog`
-  mode, where absence proves nothing), `503` while the directory is unavailable, and `409` once for an account that
-  became external since its check, so that you read the request again. An address with the external suffix is not
-  looked up.
+  mode, where absence proves nothing), and `503` while the directory is unavailable: the request keeps waiting, try again later. An address that was
+  external when the request was made is not looked up.
+- An account that is external now, by the directory or by your address patterns, and was not when the request was made:
+  each approval of it must say `"acknowledgeExternal": true`, else `409` (`error.details.reason:
+external-since-request`); the audit entry records it. `GET .../v1/admin/approvals/<id>` says so beforehand in
+  `externalSinceRequest` (`true`, `false`, or `null` when the directory cannot answer or the request is not waiting).
 - While [Google refuses the plugin](#when-google-refuses-the-plugin), an approval is recorded and the request joins
   the waiting list; the answer says so. `buffer-retry` takes up one unprocessed approval per run then, and is reported
   `FAILED`.
@@ -260,8 +271,10 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   `buffer-retry` job: its user reads it on _My License_, gets a `requestExpired` e-mail and may ask again. Keep that
   job enabled. In shadow mode nothing expires. The days count from the escalation, and never from before the expiry
   started to run live: after going live, after upgrading to this version, or after setting the delay again from 0, every
-  waiting request has the full delay. Shortening the delay gives no such margin: at the next run, the requests already
-  older than the new delay expire. A request checked before going live does not send its alert again: read the
+  waiting request has the full delay. Shortening the delay also gives every waiting request the new delay in full,
+  counted from the first run that reads it; lengthening it never shortens anybody's. While replicas with different
+  delays run side by side (a rolling change), the count can restart several times: requests only expire later.
+  Replicas that keep different delays for good would never expire anything: give them all the same. A request checked before going live does not send its alert again: read the
   waiting list when you go live.
 
 ### Start checks of a live plugin

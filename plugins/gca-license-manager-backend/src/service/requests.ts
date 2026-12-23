@@ -39,7 +39,12 @@ import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import type { AccessHealth } from './accessHealth';
-import { needsNewCheck } from './checkSource';
+import {
+  CATALOG_SOURCE,
+  isRealSource,
+  needsNewCheck,
+  recordedSource,
+} from './checkSource';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -64,6 +69,8 @@ const TECHNICAL_FAILURE_MESSAGE =
   'A technical error prevented the assignment. Please contact an administrator.';
 export const EXPIRED_MESSAGE =
   'Your last request expired: no administrator decided on it in time. You can submit a new one.';
+const CORRECT_RECORD =
+  'Have your directory record corrected, then check your eligibility again.';
 /** The outcome of the new check a job makes before it serves a request. */
 export interface Recheck {
   /**
@@ -380,6 +387,7 @@ export class RequestService {
                 DIRECTORY_CHECK_VALIDITY_MS,
             ).toISOString()
           : null,
+      canEscalate: this.canEscalate(r),
       escalation: r.escalated_at
         ? {
             orgUnit: r.escalation_org_unit ?? null,
@@ -515,8 +523,16 @@ export class RequestService {
       return {
         requestId: id,
         outcome: 'DIRECTORY_KO',
-        message:
+        message: [
           decision.message ?? 'You are not eligible for automatic approval.',
+          ...(this.departed(
+            decision.reasonCode,
+            checked.account?.status,
+            this.directorySource,
+          )
+            ? [CORRECT_RECORD]
+            : []),
+        ].join(' '),
       };
     return {
       requestId: id,
@@ -562,12 +578,25 @@ export class RequestService {
         );
         throw new DirectoryUnavailableError('account status unknown');
       }
-      const decision = await this.eligibility(
+      let decision = await this.eligibility(
         email,
         account,
         answers,
         trainingCompleted,
       );
+      // The external rule speaks first: an inactive account is told that, since it decides what comes next.
+      if (
+        account &&
+        decision.reasonCode === 'EXTERNAL_ACCOUNT' &&
+        this.departed(undefined, account.status, this.directorySource)
+      )
+        decision = {
+          eligible: false,
+          reasonCode: 'ACCOUNT_STATUS',
+          message: `Your directory account status is ${JSON.stringify(
+            account.status,
+          )}.`,
+        };
       return {
         outcome: decision.eligible ? 'OK' : 'FUNCTIONAL_KO',
         decision,
@@ -583,6 +612,38 @@ export class RequestService {
         unknownStatus: e.message === 'account status unknown',
       };
     }
+  }
+
+  /**
+   * Whether a real directory says this person has left or is inactive (decisions approvals.inactive-account and
+   * directory.confirmed-leaver): no administrator can give them a license, so there is nothing to escalate. A catalog
+   * or a simulator proves neither; an outage or a missing status never gets here.
+   */
+  private departed(
+    reasonCode: string | undefined,
+    status: string | undefined,
+    source: string,
+  ): boolean {
+    if (source === CATALOG_SOURCE || !isRealSource(source)) return false;
+    return (
+      reasonCode === 'ACCOUNT_NOT_FOUND' ||
+      directoryActivity(
+        status,
+        this.policy.eligibility.allowedAccountStatuses,
+      ) === 'inactive'
+    );
+  }
+
+  /** Whether the user may send this request to the administrators, on what its check found. */
+  private canEscalate(r: Row): boolean {
+    return (
+      r.status === 'DIRECTORY_KO' &&
+      !this.departed(
+        r.dir_reason_code ?? undefined,
+        r.dir_snapshot_json?.status,
+        recordedSource(r) ?? this.directorySource,
+      )
+    );
   }
 
   /** The columns of a check, with the directory that answered it. */
@@ -806,6 +867,12 @@ export class RequestService {
     await this.owned(email, id);
     const now = this.now();
     const n = await inPool(this.knex, async trx => {
+      // Read and written under the row lock: a check made meanwhile is the one that counts.
+      const r = await trx('license_requests').where({ id }).forUpdate().first();
+      if (r.status === 'DIRECTORY_KO' && !this.canEscalate(r))
+        throw conflict(
+          `This request cannot be sent to an administrator. ${CORRECT_RECORD}`,
+        );
       const changed = await trx('license_requests')
         .where({ id, status: 'DIRECTORY_KO' })
         .update({

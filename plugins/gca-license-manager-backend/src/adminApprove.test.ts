@@ -322,21 +322,6 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
       expect((await plugin.approve(id)).status).toBe(200);
     });
 
-    it('asks to read again an account that became external, then approves it', async () => {
-      const plugin = await start();
-      const id = await plugin.escalate();
-      plugin.directory.attributes = { isExternal: 'true' };
-      const res = await plugin.approve(id);
-      expect(res.status).toBe(409);
-      expect(res.body.error.message).toMatch(/external/);
-      expect(
-        (await plugin.get(`/admin/approvals/${id}`)).body.directory,
-      ).toMatchObject({ accountType: 'external' });
-      expect((await plugin.approve(id)).body).toMatchObject({
-        outcome: 'ASSIGNED',
-      });
-    });
-
     it('does not ask the directory about an external address', async () => {
       const plugin = await start({
         policy: { accounts: { externalEmailSuffix: 'roe' } },
@@ -393,7 +378,7 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
       const left = await stored('left@example.com', approved());
       await db
         .knex('escalation_expiry')
-        .insert({ id: 1, active_since: new Date(0) });
+        .insert({ id: 1, active_since: new Date(0), timeout_days: 15 });
       plugin.google.assignStatus = 401;
 
       const res = await plugin.run('buffer-retry');
@@ -453,7 +438,7 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
     });
     await db
       .knex('escalation_expiry')
-      .insert({ id: 1, active_since: new Date(0) });
+      .insert({ id: 1, active_since: new Date(0), timeout_days: 15 });
     expect(await run(plugin)).toMatchObject({ expired: 0 });
     expect(await row(id)).toMatchObject({ status: 'PENDING_ADMIN' });
   });
@@ -465,7 +450,7 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
     });
     await db
       .knex('escalation_expiry')
-      .insert({ id: 1, active_since: new Date(0) });
+      .insert({ id: 1, active_since: new Date(0), timeout_days: 15 });
     // The job reads the request as undecided, then waits on its row while the decision commits.
     const decision = await db.knex.transaction();
     await decision('license_requests').where({ id }).update(approved());

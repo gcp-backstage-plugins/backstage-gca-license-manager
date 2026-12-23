@@ -705,6 +705,36 @@ describe('MyLicensePage', () => {
     await waitFor(() => expect(alert).toHaveFocus());
   });
 
+  it('DIRECTORY_KO: no escalation when the server rules it out, a new check instead', async () => {
+    await render(
+      api(
+        status({
+          state: 'DIRECTORY_KO',
+          request: {
+            id: 5,
+            status: 'DIRECTORY_KO',
+            createdAt: '2030-03-10T08:00:00Z',
+            durationCode: '1M',
+            answers: {},
+            trainingAck: false,
+            dirReasonCode: 'CODE_NOT_ALLOWED',
+            dirReason: 'Your account status is inactive.',
+            canEscalate: false,
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    expect(
+      screen.getByText(/Have your directory record corrected/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Escalate' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Withdraw' }),
+    ).toBeInTheDocument();
+  });
+
   it('DIRECTORY_KO: escalates with the organizational unit, the project and the justification', async () => {
     const escalate = jest.fn(async () => ({
       requestId: 5,

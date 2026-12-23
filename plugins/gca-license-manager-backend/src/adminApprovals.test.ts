@@ -37,9 +37,11 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     await db.drop();
   });
 
-  async function start(options: Partial<StartOptions> = {}) {
+  async function start(
+    options: Partial<StartOptions> & { directoryId?: string } = {},
+  ) {
     fakeGoogle();
-    const directory = fakeDirectory();
+    const directory = fakeDirectory(options.directoryId);
     const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
     const plugin = await startPlugin(
       { knex: db.knex, ...options },
@@ -134,13 +136,20 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
       previousRejections: 0,
     };
     expect(list.body.items).toEqual([item]);
-    const detail = await plugin.get(`/admin/approvals/${id}`);
-    expect(detail.body).toEqual({ ...item, history: [] });
     expect(plugin.directory.lookups).toHaveLength(lookups);
+    // The detail alone asks the directory, to say whether the account became external.
+    const detail = await plugin.get(`/admin/approvals/${id}`);
+    expect(detail.body).toEqual({
+      ...item,
+      history: [],
+      externalSinceRequest: false,
+    });
+    expect(plugin.directory.lookups).toHaveLength(lookups + 1);
   });
 
   it('shows nothing old once a check finds no account', async () => {
-    const plugin = await start();
+    // Absence in a catalog leaves the escalation open.
+    const plugin = await start({ directoryId: 'catalog' });
     plugin.directory.attributes = { site: 'Site 1', division: 'Division D' };
     plugin.directory.noCode.add(OTHER);
     await plugin.post('/me/requests', OTHER).send(CHECK);

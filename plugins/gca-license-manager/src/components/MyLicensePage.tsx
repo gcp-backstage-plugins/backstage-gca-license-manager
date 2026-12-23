@@ -486,7 +486,23 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
               <p>
                 Reason code: <code>{s.request.dirReasonCode}</code>
               </p>
-              <EscalationForm requestId={s.request.id} act={act} api={api} />
+              {s.request.canEscalate === false ? (
+                <>
+                  <p>
+                    This request cannot be sent to an administrator. Have your
+                    directory record corrected, then check your eligibility
+                    again.
+                  </p>
+                  <RequestWizard
+                    status={s}
+                    act={act}
+                    api={api}
+                    from={s.request}
+                  />
+                </>
+              ) : (
+                <EscalationForm requestId={s.request.id} act={act} api={api} />
+              )}
               <button
                 type="button"
                 onClick={() => act(() => api.withdraw(s.request!.id))}

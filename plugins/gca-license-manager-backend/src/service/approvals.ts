@@ -1,6 +1,7 @@
 /**
- * The escalated requests an administrator decides on (spec §5.1). Everything comes from what the request stored: the
- * directory is never asked when a request is read, so a user who has left it is shown like anyone else.
+ * The escalated requests an administrator decides on (spec §5.1). What is shown comes from what the request stored, so
+ * that a user who has left the directory is shown like anyone else; one request read by itself also asks the directory
+ * whether the account became external.
  */
 import { isExternalEmail } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
@@ -22,6 +23,7 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
 import type { LoggerService } from '@backstage/backend-plugin-api';
+import { CATALOG_SOURCE } from './checkSource';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -39,8 +41,6 @@ const TABLE = 'license_requests';
 const HISTORY_MAX = 20;
 /** Approved requests resumed per run at most; the next run takes the others. */
 const RESUME_BATCH = 500;
-/** gcp-core's degraded directory, where an absent account is no proof of anything (decision directory.sources). */
-const CATALOG_SOURCE = 'gcp-core:catalog';
 const SHADOW_MESSAGE =
   'the license manager runs in shadow mode: nothing can be approved until it assigns licenses. The request keeps waiting, and can be rejected';
 const OUTCOMES: Record<ApprovalResult['outcome'], string> = {
@@ -144,6 +144,10 @@ export class ApprovalsService {
       .limit(HISTORY_MAX);
     return {
       ...this.toRequest(actor, row),
+      externalSinceRequest:
+        row.status === 'PENDING_ADMIN' && !row.decision
+          ? await this.externalSince(row)
+          : null,
       history: history.map(h => ({
         id: Number(h.id),
         status: h.status,
@@ -243,7 +247,15 @@ export class ApprovalsService {
       throw conflict(
         'this person already holds a license: reject the request instead',
       );
-    const directory = await this.accountStillThere(waiting);
+    const { directory, external } = await this.accountStillThere(waiting);
+    const becameExternal = external && !this.externalAtRequest(waiting);
+    // Every administrator confirms it for themselves (decision approvals.external-since-request).
+    if (becameExternal && body.acknowledgeExternal !== true)
+      throw new GcpCoreError(
+        'CONFLICT',
+        'this account became external since its request: approve it with acknowledgeExternal to confirm',
+        { reason: 'external-since-request' },
+      );
 
     const at = this.options.now?.() ?? new Date();
     const userEmail = await knex.transaction(async trx => {
@@ -270,6 +282,7 @@ export class ApprovalsService {
           duration,
           requestedDuration: waiting.duration_code,
           directory,
+          ...(becameExternal ? { externalAcknowledged: true } : {}),
         },
       });
       return row.user_email as string;
@@ -352,20 +365,24 @@ export class ApprovalsService {
   /**
    * A look at the directory before an approval: an account it does not know or names inactive is a confirmed leaver
    * (decision directory.confirmed-leaver), and no approval gives it a license; in catalog mode absence proves nothing.
-   * An external address is not looked up, as at the request. An account that became external since the check is shown
-   * before it can be approved. Returns what the audit entry records.
+   * An address that was external at the request was not looked up then, and is not now. Returns what the audit entry
+   * records, and whether the account is external today.
    */
-  private async accountStillThere(request: Row): Promise<string> {
-    const { config, directory, directorySource, knex } = this.options;
+  private async accountStillThere(
+    request: Row,
+  ): Promise<{ directory: string; external: boolean }> {
+    const { config, directorySource } = this.options;
     const email: string = request.user_email;
-    if (this.isExternalAccount(email)) return 'not-asked';
+    const byAddress = this.isExternalAccount(email);
+    if (
+      byAddress &&
+      request.dir_reason_code === 'EXTERNAL_ACCOUNT' &&
+      !request.dir_snapshot_json
+    )
+      return { directory: 'not-asked', external: true };
     let account;
     try {
-      account = await lookupWithTimeout(
-        directory,
-        email,
-        config.directory.timeoutMs,
-      );
+      account = await this.lookup(email);
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
       throw new GcpCoreError(
@@ -374,7 +391,8 @@ export class ApprovalsService {
       );
     }
     if (!account) {
-      if (directorySource === CATALOG_SOURCE) return 'absent';
+      if (directorySource === CATALOG_SOURCE)
+        return { directory: 'absent', external: byAddress };
       throw conflict(
         'the directory does not know this account: it cannot be approved, reject the request instead',
       );
@@ -387,23 +405,36 @@ export class ApprovalsService {
       throw conflict(
         'the directory says this account is not active: it cannot be approved, reject the request instead',
       );
-    if (
-      this.isExternalAccount(email, account) &&
-      request.dir_snapshot_json?.isExternal !== true
-    ) {
-      await knex(TABLE)
-        .where({ id: request.id, status: 'PENDING_ADMIN' })
-        .whereNull('decision')
-        .update({
-          dir_snapshot_json: knex.raw(
-            `coalesce(dir_snapshot_json, '{}'::jsonb) || '{"isExternal": true}'::jsonb`,
-          ),
-        });
-      throw conflict(
-        'the directory now says this account is external: read the request again before approving it',
-      );
+    return {
+      directory: activity,
+      external: this.isExternalAccount(email, account),
+    };
+  }
+
+  /** For the screen, before anyone clicks: external today and not at the request; `null` when it cannot be told. */
+  private async externalSince(request: Row): Promise<boolean | null> {
+    if (this.externalAtRequest(request)) return false;
+    const email: string = request.user_email;
+    if (this.isExternalAccount(email)) return true;
+    try {
+      const account = await this.lookup(email);
+      return this.isExternalAccount(email, account ?? undefined);
+    } catch (e) {
+      if (!(e instanceof DirectoryUnavailableError)) throw e;
+      return null;
     }
-    return activity;
+  }
+
+  private externalAtRequest(request: Row): boolean {
+    return (
+      request.dir_reason_code === 'EXTERNAL_ACCOUNT' ||
+      request.dir_snapshot_json?.isExternal === true
+    );
+  }
+
+  private lookup(email: string) {
+    const { directory, config } = this.options;
+    return lookupWithTimeout(directory, email, config.directory.timeoutMs);
   }
 
   /** The one place where an approval says an account is external: by its address, or by what the directory says. */

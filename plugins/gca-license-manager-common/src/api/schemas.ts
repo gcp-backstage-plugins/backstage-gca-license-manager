@@ -155,6 +155,8 @@ export interface MeStatus {
     dirOutcome?: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO' | null;
     /** Until when a draft validated by the directory can be submitted; `null` when it is not validated. */
     dirValidUntil?: string | null;
+    /** Whether the user may escalate this request: the server's answer, not to be derived from the reason. */
+    canEscalate?: boolean;
     escalation: {
       orgUnit: string | null;
       project: string | null;

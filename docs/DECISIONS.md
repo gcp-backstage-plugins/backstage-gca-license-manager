@@ -13,6 +13,10 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-23 | `approvals.inactive-account` | A person a real directory (HTTP API, LDAP, Google Workspace) does not find or names inactive is blocked from the request on: no escalation, no administrator alert, *My License* asks them to have their record corrected and check again, and whether an escalation is possible is computed by the server; one who becomes so afterwards cannot be approved (the request can be rejected or expire); in `catalog` mode absence does not block; an outage or an ambiguous answer is never read as inactive (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `approvals.directory-outage` | While the directory is unavailable an approval is refused with "try again later" (503) and the request keeps waiting (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `approvals.external-since-request` | An account external at the time of the approval and not when the request was made (by the directory or by the address patterns) takes an explicit confirmation from each administrator, recorded in the audit, and the request detail shows the change beforehand (#26, #93). | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `approvals.expiry-delay` | A shortened escalation delay gives every waiting request the new delay in full from the change; going live, upgrading and setting it again from 0 give the full delay; a lengthened delay never shortens anybody's (#41). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `approvals.shadow-mode` | While shadow mode is on, a waiting escalation can be rejected, but neither approved nor expired (#26, #41, #92). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `lot003.order` | LOT-003 delivers the authorised eligibility codes first (#87, #88, #89, #90; from #31), then the approval of escalations (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `approvals.self-approval` | An administrator may approve their own request; it is allowed and recorded in the audit log as such (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
@@ -46,8 +50,3 @@ answers that are not standing rules.
 Not asked to the operator.
 
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
-- `approvals.directory-check`: an approval replaces the eligibility check, not the existence of the account: it is
-  refused for an account a real directory does not know or names inactive, and while the directory is unavailable;
-  an external-suffix address is not looked up (#26).
-- `approvals.expiry-start`: the delay of an escalation never counts from before the expiry started to run live, so
-  that going live expires nothing at once (#41).

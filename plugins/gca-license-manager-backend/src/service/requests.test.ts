@@ -261,24 +261,24 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
 
   it('directory KO, then escalation with its reason, then PENDING_ADMIN', async () => {
     const { service, outbox, hooks } = await setup();
-    const ko = await service.directoryCheck('john.ko@example.com', body);
+    const ko = await service.directoryCheck('john.nocode@example.com', body);
     expect(ko.outcome).toBe('DIRECTORY_KO');
-    let s = await service.status('john.ko@example.com', { isAdmin: false });
+    let s = await service.status('john.nocode@example.com', { isAdmin: false });
     expect(s.state).toBe('DIRECTORY_KO');
     expect(s.request?.dirReason).toBeTruthy();
     const esc = await service.escalate(
-      'john.ko@example.com',
+      'john.nocode@example.com',
       ko.requestId,
       escalation,
     );
     expect(esc.outcome).toBe('PENDING_ADMIN');
-    s = await service.status('john.ko@example.com', { isAdmin: false });
+    s = await service.status('john.nocode@example.com', { isAdmin: false });
     expect(s.state).toBe('PENDING_ADMIN');
     expect(s.request?.escalation).toEqual(escalation);
     expect(outbox.outbox.map(m => m.topic)).toEqual(['gca.requestEscalated']);
     expect(hooks.onEscalated).toHaveBeenCalledTimes(1);
     await expect(
-      service.escalate('john.ko@example.com', ko.requestId, escalation),
+      service.escalate('john.nocode@example.com', ko.requestId, escalation),
     ).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
@@ -497,8 +497,8 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
 
   it('a rejected request shows REJECTED with the history; a new request is possible', async () => {
     const { service } = await setup();
-    const ko = await service.directoryCheck('john.ko@example.com', body);
-    await service.escalate('john.ko@example.com', ko.requestId, escalation);
+    const ko = await service.directoryCheck('john.nocode@example.com', body);
+    await service.escalate('john.nocode@example.com', ko.requestId, escalation);
     await db
       .knex('license_requests')
       .where({ id: ko.requestId })
@@ -509,12 +509,14 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
         decision_reason: 'not now',
         decided_at: new Date('2030-03-10T10:00:00Z'),
       });
-    const s = await service.status('john.ko@example.com', { isAdmin: false });
+    const s = await service.status('john.nocode@example.com', {
+      isAdmin: false,
+    });
     expect(s.state).toBe('REJECTED');
     expect(s.counts).toEqual({ requests: 1, rejections: 1 });
     expect(s.rejections[0]).toMatchObject({ reason: 'not now' });
     expect(
-      (await service.directoryCheck('john.ko@example.com', body)).outcome,
+      (await service.directoryCheck('john.nocode@example.com', body)).outcome,
     ).toBe('DIRECTORY_KO');
   });
 
