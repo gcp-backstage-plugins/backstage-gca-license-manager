@@ -351,7 +351,7 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
   describe('catalog mode', () => {
     const warnings = async (opts: Omit<StartOptions, 'knex'>) => {
       const logger = mockServices.logger.mock();
-      await start({ ...opts, logger: logger.factory });
+      await start({ ...opts, logger });
       return logger.warn.mock.calls
         .map(c => String(c[0]))
         .filter(m => m.includes('gcpCore.directory.mode is catalog'));

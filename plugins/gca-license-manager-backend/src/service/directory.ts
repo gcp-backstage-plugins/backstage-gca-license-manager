@@ -123,9 +123,13 @@ export function fromGcpCoreDirectory(
       const out: DirectoryAccount = {
         email,
         status: str(a[mapping.status]) ?? gcpCoreStatus(account),
-        isExternal: ['true', 'yes', '1'].includes(
-          String(a[mapping.isExternal] ?? '').toLowerCase(),
-        ),
+        // Absent is not said: never read as internal.
+        isExternal:
+          str(a[mapping.isExternal]) === undefined
+            ? undefined
+            : ['true', 'yes', '1'].includes(
+                String(a[mapping.isExternal]).toLowerCase(),
+              ),
         eligibilityCode: str(a[mapping.eligibilityCode]),
         businessUnit: str(a[mapping.businessUnit]),
         division: str(a[mapping.division]),
