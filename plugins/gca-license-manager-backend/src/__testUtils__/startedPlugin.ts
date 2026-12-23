@@ -94,12 +94,17 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** E-mails the directory does not know. */
+    gone: new Set<string>(),
+    /** Attributes added to every account. */
+    attributes: {} as Record<string, string>,
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
-    const attributes: Record<string, string> = {};
+    if (state.gone.has(email)) return undefined;
+    const attributes: Record<string, string> = { ...state.attributes };
     if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
     return { email, activity: activity as 'active' | 'unknown', attributes };
@@ -118,6 +123,8 @@ export interface StartOptions {
   /** Permissions the policy refuses; every other one is allowed. */
   denied?: string[];
   logger?: LoggerService;
+  /** `gcaLicenseManager.policy`. */
+  policy?: any;
 }
 
 export async function startPlugin(
@@ -196,6 +203,7 @@ export async function startPlugin(
             gcp: { mode: 'live', billingAccountId: 'BA' },
             credentials: { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
+            ...(opts.policy ? { policy: opts.policy } : {}),
           },
         },
       }),

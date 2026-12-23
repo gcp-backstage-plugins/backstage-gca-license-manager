@@ -580,6 +580,8 @@ export class RequestService {
               site: a.account.site,
               businessUnit: a.account.businessUnit,
               eligibilityCode: a.account.eligibilityCode,
+              division: a.account.division,
+              isExternal: Boolean(a.account.isExternal),
             }),
           }
         : {}),

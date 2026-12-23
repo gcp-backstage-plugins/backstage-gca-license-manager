@@ -282,6 +282,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         router.use(
           createAdminRouter({
             allowlist: services.allowlist,
+            approvals: services.approvals,
             httpAuth,
             permissions,
             identity,

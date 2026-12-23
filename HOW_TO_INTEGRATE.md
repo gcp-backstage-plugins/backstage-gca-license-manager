@@ -173,6 +173,22 @@ as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode
 still answered as usual: *Directory KO*, with the escalation to the administrators; its user can check again once the
 codes are there.
 
+### Escalated requests
+
+A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
+with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
+
+- `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
+  `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
+  `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
+  `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
+  `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
+  unknown parameter or value answers `400`.
+- `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
+- Both show what the directory answered when the request was checked; the directory is not asked again. A `null`
+  field was not provided; requests checked before this version have no division, and no account type unless the
+  e-mail has the external suffix.
+
 ### Start checks of a live plugin
 
 With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured

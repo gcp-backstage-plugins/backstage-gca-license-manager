@@ -52,9 +52,20 @@ export function parse<T extends z.ZodType>(
   const r = schema.safeParse(body ?? {});
   if (r.success) return r.data;
   const issue = r.error.issues[0];
+  const path =
+    issue.code === 'unrecognized_keys' ? issue.keys.slice(0, 1) : issue.path;
   throw new GcpCoreError('INVALID_REQUEST', issue.message, {
-    field: issue.path.map(String).join('.') || undefined,
+    field: path.map(String).join('.') || undefined,
   });
+}
+
+export function requestId(raw: string): number {
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id) || id <= 0)
+    throw new GcpCoreError('INVALID_REQUEST', 'invalid request id', {
+      field: 'id',
+    });
+  return id;
 }
 
 export function fail(res: Response, error: GcpCoreError) {

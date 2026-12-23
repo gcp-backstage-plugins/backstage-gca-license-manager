@@ -24,7 +24,7 @@ import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { UserIdentityResolver } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Request } from 'express';
 import Router from 'express-promise-router';
-import { handle, jsonBody, parse } from './http';
+import { handle, jsonBody, parse, requestId } from './http';
 import type { RequestService } from './requests';
 
 type Service = Pick<
@@ -37,15 +37,6 @@ type Service = Pick<
   | 'renew'
   | 'leaveQueue'
 >;
-
-function requestId(raw: string): number {
-  const id = Number(raw);
-  if (!Number.isSafeInteger(id) || id <= 0)
-    throw new GcpCoreError('INVALID_REQUEST', 'invalid request id', {
-      field: 'id',
-    });
-  return id;
-}
 
 export function createMeRouter(opts: {
   service: Service;
