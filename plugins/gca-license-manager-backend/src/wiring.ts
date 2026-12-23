@@ -15,7 +15,10 @@ import {
 import { Knex } from 'knex';
 import { GcaExtensions } from './extensions';
 import { LiveProcurementClient, ProcurementClient } from './procurement/client';
-import { SimulatedProcurement } from './procurement/simulator';
+import {
+  SIMULATED_ORDER_PREFIX,
+  SimulatedProcurement,
+} from './procurement/simulator';
 import {
   ApiCallRecorder,
   createApiCallRecorder,
@@ -38,11 +41,9 @@ import {
 } from './service/notifier';
 import { LicenseRemoval } from './service/removal';
 import { RequestService } from './service/requests';
-import { AUDIT_TABLE } from './service/writes';
+import { AUDIT_TABLE, SIMULATOR_ACTOR } from './service/writes';
 
-export { AUDIT_TABLE };
-
-export const SIMULATOR_ACTOR = 'system:simulator';
+export { AUDIT_TABLE, SIMULATOR_ACTOR };
 
 export interface GcaServices {
   procurement: ProcurementClient;
@@ -99,13 +100,16 @@ export function selectCredentials(
   }
 }
 
-/** In simulated mode the simulated accounts' code is allowed, and the simulated order is the current one. */
+/**
+ * In simulated mode the simulated accounts' code is allowed (never by a live plugin), and the simulated order is the
+ * current one.
+ */
 export async function seedSimulation(
   knex: Knex,
   config: GcaConfig,
   procurement: ProcurementClient,
 ): Promise<void> {
-  if (config.directory.mode === 'simulated') {
+  if (config.directory.mode === 'simulated' && config.shadowMode) {
     await knex('allowed_eligibility_codes')
       .insert({
         code: config.directory.simulatedCode.trim().toLowerCase(),
@@ -114,7 +118,12 @@ export async function seedSimulation(
       .onConflict('code')
       .ignore();
   }
-  if (config.gcp.mode === 'simulated') {
+  if (config.gcp.mode === 'live') {
+    // An order of the simulator, left by an earlier run, is never current once Google is real.
+    await knex('subscriptions')
+      .where('id', 'like', `%/orders/${SIMULATED_ORDER_PREFIX}%`)
+      .update({ is_current: false, state: 'INACTIVE' });
+  } else {
     if (await knex('subscriptions').where({ is_current: true }).first()) return;
     const [order] = await procurement.listOrders('JOB');
     if (!order) return;
@@ -198,6 +207,9 @@ export function createGcaServices(opts: {
     config,
     fulfilment,
     directory,
+    directorySource: extensions.directory
+      ? `module:${directory.id}`
+      : directory.id,
     rules: extensions.orderedRules(),
     hooks: extensions.hooks,
     notifier,

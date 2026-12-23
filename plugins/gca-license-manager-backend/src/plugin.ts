@@ -35,18 +35,21 @@ import { createMeRouter } from './service/meRouter';
 import { createGcaServices, seedSimulation } from './wiring';
 
 /**
- * A live plugin never runs on simulated Google access, nor on a gcp-core that refuses its writes. Returns what stops
- * the start, with every key to change and no configured value.
+ * A live plugin runs on real access and real providers only, and on a gcp-core that sends its writes. Returns what
+ * stops the start, with every key to change and no configured value.
  *
- * Simulated authentication makes every call to Google fail, so the queue ends waiting requests as `FAILED`. With the
- * built-in `cloud-identity-groups`, a simulated groups client records an access that nobody gets, and gcp-core's own
- * shadow mode refuses every group write. gcp-core does not tell whether a client is overridden, so the groups check
- * reads its settings only; an adopter's credentials module is checked for the authentication only.
+ * The effective values count: gcp-core's authentication mode and provider ids (overrides included), its settings with
+ * their defaults, and the plugin's adopter modules. gcp-core does not tell whether a client or the authentication is
+ * overridden, so the groups check reads its settings only; an adopter's credentials module is checked for the
+ * authentication only.
  */
-function liveOnGcpCoreProblem(
+function liveStartProblem(
   config: GcaConfig,
   extensions: GcaExtensions,
-  gcpCore: Pick<GcpCoreService, 'auth' | 'settings'>,
+  gcpCore: Pick<
+    GcpCoreService,
+    'auth' | 'settings' | 'directory' | 'notifications'
+  >,
 ): string | undefined {
   if (config.shadowMode) return undefined;
   // `simulated` credentials already stop a live start: their replacement may well be the groups.
@@ -66,22 +69,44 @@ function liveOnGcpCoreProblem(
       'the gcp-core groups client is simulated (no user would get access)',
     );
   }
-  if (simulatedClients && (groups || simulatedAuth)) {
+  if (simulatedAuth && simulatedClients) {
+    // Which of the two simulates the authentication is not exposed: both are named.
     changes.push(
-      groups
-        ? 'set gcpCore.clients.mode: google'
-        : 'set gcpCore.clients.mode: google (or supply a real authentication override)',
+      `set gcpCore.clients.mode: google and remove any simulated authentication override${
+        groups ? '' : ' (or supply a real authentication override instead)'
+      }`,
     );
   } else if (simulatedAuth) {
     changes.push(
       'replace the simulated authentication override by a real authentication override, or remove it',
     );
+  } else if (groups && simulatedClients) {
+    changes.push('set gcpCore.clients.mode: google');
   }
   if (groups && gcpCore.settings.shadowMode) {
     reasons.push(
       'gcpCore.shadowMode is true, its default (every group write would be refused)',
     );
     changes.push('set gcpCore.shadowMode: false');
+  }
+  if (!extensions.directory) {
+    const simulatedProvider = config.directory.mode === 'simulated';
+    const simulatedCore = gcpCore.directory.id === 'simulated';
+    if (simulatedProvider || simulatedCore) {
+      reasons.push('the directory is simulated');
+      if (simulatedProvider)
+        changes.push('set gcaLicenseManager.directory.mode: gcp-core');
+      if (simulatedCore)
+        changes.push(
+          'set gcpCore.directory.mode: catalog or http and remove any simulated directory override',
+        );
+    }
+  }
+  if (!extensions.notifications && gcpCore.notifications.id === 'simulated') {
+    reasons.push('notifications are simulated');
+    changes.push(
+      'set gcpCore.notifications.mode: smtp, backstage-notifications or log and remove any simulated notification override',
+    );
   }
   if (reasons.length === 0) return undefined;
   return `gcaLicenseManager.shadowMode is false while ${reasons.join(
@@ -169,7 +194,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         const problems = settings.fatal
           ? [settings.issues.map(i => i.path).join(', ')]
           : [];
-        const live = liveOnGcpCoreProblem(settings.config, extensions, gcpCore);
+        const live = liveStartProblem(settings.config, extensions, gcpCore);
         if (live) problems.push(live);
         if (problems.length > 0) {
           throw new Error(

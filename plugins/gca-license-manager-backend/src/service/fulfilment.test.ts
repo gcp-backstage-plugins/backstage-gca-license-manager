@@ -18,7 +18,11 @@ import {
   createGroupsCredentials,
   createSimulatedCredentials,
 } from './credentials';
-import { FulfilmentService, SHADOW_FAILURE_MESSAGE } from './fulfilment';
+import {
+  FulfilmentService,
+  SHADOW_FAILURE_MESSAGE,
+  UncheckedRequestError,
+} from './fulfilment';
 
 const now = new Date('2030-03-10T09:00:00Z');
 const GROUP = 'gca-users@example.com';
@@ -85,6 +89,7 @@ describeWithDatabase('FulfilmentService (PostgreSQL 16 + simulators)', () => {
           status: 'DRAFT',
           duration_code: '1M',
           dir_outcome: 'OK',
+          dir_provider: 'test',
         })
         .returning('id');
       return Number(id);
@@ -386,6 +391,35 @@ describeWithDatabase('FulfilmentService (PostgreSQL 16 + simulators)', () => {
     ]);
   });
 
+  it.each([[null], ['simulated'], ['gcp-core:simulated']])(
+    'grants nothing to a live request whose check was recorded as %s',
+    async source => {
+      const { service, procurement, order, groups, request } = await setup();
+      const [{ id }] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: 'jane.doe@example.com',
+          status: 'QUEUED',
+          duration_code: '1M',
+          dir_outcome: 'OK',
+          dir_provider: source,
+        })
+        .returning('id');
+      await expect(service.submit(Number(id), {})).rejects.toThrow(
+        UncheckedRequestError,
+      );
+      expect(await request(Number(id))).toMatchObject({
+        status: 'QUEUED',
+        reserved_at: null,
+        processing_until: null,
+      });
+      expect(await groups.isMember(GROUP, 'jane.doe@example.com')).toBe(false);
+      expect(
+        await procurement.enumerateLicensedUsers(order.name, 'JOB'),
+      ).toEqual([]);
+    },
+  );
+
   // Review LOT-001 finding 3
   it('fails an unknown duration before any seat, group or Google write', async () => {
     const { service, procurement, order, groups, request } = await setup();
@@ -396,6 +430,7 @@ describeWithDatabase('FulfilmentService (PostgreSQL 16 + simulators)', () => {
         status: 'DRAFT',
         duration_code: 'XX',
         dir_outcome: 'OK',
+        dir_provider: 'test',
       })
       .returning('id');
     const res = await service.submit(Number(id), {});

@@ -45,7 +45,8 @@ gcaLicenseManager:
   directory:
     # `gcp-core`: the directory of gcp-core (`gcpCore.directory.mode`: catalog | http | simulated, configured in the
     # gcpCore block, SUITE.md §4); `simulated`: built-in simulator (e-mail markers of spec §11.2). A module registered
-    # through the directory extension point wins over both.
+    # through the directory extension point wins over both. Going live (`shadowMode: false`) without such a module:
+    # set `gcp-core` here and `gcpCore.directory.mode: catalog` or `http`, else the backend refuses to start.
     mode: simulated
     timeoutMs: 5000 # lookup budget of a request (spec §4.5); a timeout is "directory unavailable", never a refusal
     # Names of the gcp-core account attributes for the spec §8.1 fields (default: the field name). An account without
@@ -98,9 +99,8 @@ gcaLicenseManager:
       - { id: justification, label: 'Business justification', type: textarea, required: true, minLength: 20, maxLength: 1000 }
 
   notifications:
-    # Provided by gcp-core: `smtp` | `log` | `backstage-notifications`.
-    mode: log
-    from: <sender-email>
+    # Sent by gcp-core: its channel and sender are set in the `gcpCore.notifications` block (`mode`: smtp |
+    # backstage-notifications | log | simulated; absent = log, nothing is sent). A live plugin refuses `simulated`.
     events:
       requestEscalated: true
       requestApproved: true

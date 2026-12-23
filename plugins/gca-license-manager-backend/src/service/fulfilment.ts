@@ -21,6 +21,7 @@ import { ProcurementClient, ProcurementError } from '../procurement/client';
 import { CredentialsError } from './credentials';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
 import { guardedShadowWrite } from './writes';
+import { needsNewCheck } from './checkSource';
 
 export { POOL_LOCK } from './pool';
 
@@ -92,6 +93,9 @@ interface RequestRow {
   dir_outcome: string | null;
   decision: string | null;
   decision_by: string | null;
+  dir_provider: string | null;
+  dir_provider_at: Date | null;
+  dir_checked_at: Date | null;
   admin_reservation: boolean;
   reserved_at: Date | null;
   credentials_at: Date | null;
@@ -102,6 +106,14 @@ interface RequestRow {
     businessUnit?: string;
     eligibilityCode?: string;
   } | null;
+}
+
+/** A live request whose check must be redone first (`needsNewCheck`); nothing was done. */
+export class UncheckedRequestError extends Error {
+  constructor(readonly requestId: number) {
+    super(`request ${requestId} needs a new directory check`);
+    this.name = 'UncheckedRequestError';
+  }
 }
 
 class ShadowSkipped extends Error {
@@ -190,6 +202,9 @@ export class FulfilmentService {
     if (!req) throw new RequestClaimError(requestId);
     try {
       this.checkTarget(req, opts.actor);
+      // The last barrier of every path that assigns: the callers check again before they get here.
+      if (!this.options.shadowMode && needsNewCheck(req))
+        throw new UncheckedRequestError(requestId);
       return await this.fulfil(req, opts);
     } finally {
       await this.knex('license_requests')
@@ -391,8 +406,10 @@ export class FulfilmentService {
         // Defect class 4: while anyone waits, a free seat goes to the head of the waiting list (served by the
         // queue job), never to a newcomer. A queued or buffered request is the one being served.
         if (req.status !== 'QUEUED' && req.status !== 'BUFFERED') {
+          // An entry that cannot be checked holds nobody back: it keeps its place for when it can.
           const waiting = await trx('queue_entries')
             .where({ status: 'WAITING' })
+            .whereNull('check_failed_at')
             .first('id');
           if (waiting) return true;
         }

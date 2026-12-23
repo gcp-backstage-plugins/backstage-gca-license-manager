@@ -1,3 +1,6 @@
+/** Every order of the simulator is named with this prefix. */
+export const SIMULATED_ORDER_PREFIX = 'simulated-gca-';
+
 /**
  * Deterministic in-memory Consumer Procurement simulator (`gcaLicenseManager.gcp.mode: simulated`, spec §11.2).
  * Markers on the local part of the e-mail: `.slow` makes an assignment time out (recovery buffer); `.idle` never
@@ -44,7 +47,7 @@ export class SimulatedProcurement implements ProcurementClient {
   /** Adds a newer order (a renewal) and returns its name. */
   renew(opts: { seats: number; start: Date }): string {
     this.counter++;
-    const name = `billingAccounts/${this.options.billingAccountId}/orders/simulated-gca-${this.counter}`;
+    const name = `billingAccounts/${this.options.billingAccountId}/orders/${SIMULATED_ORDER_PREFIX}${this.counter}`;
     this.orders.set(name, {
       seats: opts.seats,
       users: new Map(),

@@ -67,7 +67,7 @@ function app(
     permissions,
     identity: identity(caller.email, caller.catalogDown),
   });
-  const a = express().use(express.json()).use(router).use(mockErrorHandler());
+  const a = express().use(router).use(mockErrorHandler());
   return { a, runner, permissions };
 }
 

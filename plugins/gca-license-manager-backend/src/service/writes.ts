@@ -38,6 +38,9 @@ export async function guardedShadowWrite<T>(
   }
 }
 
+/** `added_by` of the eligibility codes seeded with the simulated directory. */
+export const SIMULATOR_ACTOR = 'system:simulator';
+
 /** The plugin's audit table (SUITE.md §5, ADR 0005). */
 export const AUDIT_TABLE = 'gca_audit_log';
 

@@ -110,10 +110,13 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 
 ## Phase 6. Leave shadow mode
 
+**Do, before going live: add your eligibility codes** ([Eligibility codes](#eligibility-codes)).
+
 **Do**, only on the operator's written decision: stop the previous tool's writes, set `shadowMode: false` (an absent key
 keeps shadow mode on; a value other than `true` / `false`, also as a string, stops the start; `false` with a simulated
 `gcp.mode` or `credentials.mode` stops the start too). In the same change, set `gcpCore.clients.mode: google` (absent =
-`simulated`) and `gcpCore.shadowMode: false`: the group
+`simulated`) and `gcpCore.shadowMode: false`, and use a real directory
+([Start checks of a live plugin](#start-checks-of-a-live-plugin)): the group
 writes of `cloud-identity-groups` go through gcp-core, which has its own switch (`true` by default, even without a
 `gcpCore` block; it also governs what gcp-core itself sends for every plugin of the suite, such as notifications).
 Then watch the next `purge` summary (`reclaimAborted` means more
@@ -128,17 +131,61 @@ recipient and notice until one gets through (an alert whose audit row could not 
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
 
+### Eligibility codes
+
+A request is approved automatically only if the directory gives its user a code listed in
+`allowed_eligibility_codes`. No screen or route manages that list yet (issue #87 will bring the admin API): until then
+an operator adds the codes in the plugin's database, after a first start (in shadow mode) has created the table. Codes
+are stored in lower case:
+
+```sql
+INSERT INTO allowed_eligibility_codes (code, description, added_by)
+VALUES ('<code-in-lower-case>', '<what it stands for>', '<who adds it>')
+ON CONFLICT (code) DO UPDATE SET description = excluded.description, added_by = excluded.added_by;
+```
+
+While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
+as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is
+still answered as usual: *Directory KO*, with the escalation to the administrators; its user can check again once the
+codes are there.
+
 ### Start checks of a live plugin
 
 With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured
-value, when gcp-core would not reach Google for real. It reads gcp-core's effective settings, defaults included (also
-without a `gcpCore` block):
+value, unless it has real access and real providers, on a gcp-core that sends its writes. It reads the effective
+values, defaults included (also without a `gcpCore` block):
 
-| gcp-core | Refused for | Change |
+| Setup | Refused for | Change |
 | --- | --- | --- |
-| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials), or a real authentication override |
+| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
 | `gcpCore.clients.mode` is `simulated` | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google` |
 | `gcpCore.shadowMode` is `true` (its default) | `credentials.mode: cloud-identity-groups`: every group write would be refused | `gcpCore.shadowMode: false` |
+| `gcaLicenseManager.directory.mode` is `simulated` (its default) | every setup without a directory module of your own | `gcaLicenseManager.directory.mode: gcp-core` |
+| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override) | every setup without a directory module of your own | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override |
+| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override) | every setup without a notification module of your own | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override |
+
+The eligibility codes added with the simulated directory (`added_by: system:simulator` in
+`allowed_eligibility_codes`) count only with it, in shadow mode; a live plugin adds none.
+
+#### Requests made before going live
+
+Requests checked before going live are checked again. The directory that answered each check is recorded
+(`license_requests.dir_provider`, added by a migration that runs at start; requests written before have none and are
+checked again too). Unless an administrator approved the request:
+
+- a draft is checked again when its user comes back to submit it;
+- a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
+  directory refuses it, it moves to the *Directory KO* state with the reason, leaves the list and the user is told; if the
+  directory does not answer, it keeps its place and is tried again.
+
+A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
+throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new
+requests included. It is served once its check succeeds. The `queue` run lists these request ids under `checkFailed`
+(`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is. A run retries
+five of the recorded ones at most, in turn.
+
+With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
+(*Run now*, or within three hours) selects the order of the billing account.
 
 A plugin in shadow mode always starts, fully simulated included (local demo).
 

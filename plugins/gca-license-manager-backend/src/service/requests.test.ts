@@ -50,7 +50,12 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
   });
 
   async function setup(
-    opts: { seats?: number; raw?: Record<string, unknown>; at?: Date } = {},
+    opts: {
+      seats?: number;
+      raw?: Record<string, unknown>;
+      at?: Date;
+      directorySource?: string;
+    } = {},
   ) {
     let clock = opts.at ?? new Date('2030-03-10T09:00:00Z');
     const now = () => clock;
@@ -107,6 +112,7 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
         eligibilityCode: 'SIM0001',
         status: 'ACTIVE',
       }),
+      directorySource: opts.directorySource ?? 'module:simulated',
       rules: [],
       hooks: [{ id: 'test', ...hooks }],
       notifier: new Notifier({
@@ -162,6 +168,26 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
       }),
     ).toMatchObject({ eligible: false });
   });
+
+  // Issue #85: the eligibility codes added by the simulator count only while the plugin is not live.
+  it.each([
+    ['live', 'DIRECTORY_KO', false, 'simulated'],
+    ['in shadow mode', 'DRAFT', true, 'simulated'],
+    ['in shadow mode on a real directory', 'DIRECTORY_KO', true, 'gcp-core:hr'],
+  ])(
+    'plugin %s, an eligibility code added by the simulator: %s',
+    async (_name, outcome, shadowMode, directorySource) => {
+      const { service } = await setup({
+        raw: { shadowMode },
+        directorySource,
+      });
+      await db
+        .knex('allowed_eligibility_codes')
+        .where({ code: 'sim0001' })
+        .update({ added_by: 'system:simulator' });
+      expect((await service.directoryCheck(ME, body)).outcome).toBe(outcome);
+    },
+  );
 
   it('directory OK then submit assigns the license and sends the confirmation', async () => {
     const { service, outbox, hooks } = await setup();

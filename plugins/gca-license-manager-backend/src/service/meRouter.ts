@@ -25,7 +25,7 @@ import {
   toErrorBody,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { UserIdentityResolver } from '@gcp-backstage/backstage-plugin-gcp-core-node';
-import type { Request, Response } from 'express';
+import { json, NextFunction, Request, Response } from 'express';
 import Router from 'express-promise-router';
 import type { z } from 'zod';
 import type { RequestService } from './requests';
@@ -50,6 +50,39 @@ function parse<T extends z.ZodType>(schema: T, body: unknown): z.output<T> {
   });
 }
 
+/** Largest JSON body accepted, as in the other plugins of the suite. */
+const BODY_LIMIT = '64kb';
+
+/**
+ * The errors of `express.json()` (their `type`: README of the body-parser package, section Errors) as
+ * the suite's envelope; any other client error of the parser keeps its status.
+ */
+function bodyError(
+  error: unknown,
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  const { type, status } = (error ?? {}) as { type?: string; status?: number };
+  if (!status || status >= 500) {
+    next(error);
+    return;
+  }
+  let [reason, message] = ['malformed-body', 'the body is not valid JSON'];
+  if (type === 'entity.too.large')
+    [reason, message] = ['body-too-large', 'the body is too large'];
+  else if (status === 415)
+    [reason, message] = [
+      'unsupported-encoding',
+      'the body charset or encoding is not supported',
+    ];
+  res
+    .status(status)
+    .json(
+      toErrorBody(new GcpCoreError('INVALID_REQUEST', message, { reason })),
+    );
+}
+
 function requestId(raw: string): number {
   const id = Number(raw);
   if (!Number.isSafeInteger(id) || id <= 0)
@@ -66,6 +99,8 @@ export function createMeRouter(opts: {
   identity: UserIdentityResolver;
 }) {
   const router = Router();
+  // Backstage's root HTTP router parses no body: each plugin parses its own.
+  router.use(json({ limit: BODY_LIMIT }), bodyError);
 
   async function caller(
     req: Request,
