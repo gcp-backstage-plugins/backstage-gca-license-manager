@@ -193,7 +193,27 @@ What the check cannot see: gcp-core does not tell whether one of its clients is 
 your own is checked for the authentication only. If you replace `clients.cloudIdentityGroups`, still set
 `gcpCore.clients.mode: google` (your client keeps priority; the other gcp-core clients you did not replace then call
 Google). In such a setup, a grant that gcp-core refuses at run time (for example `CONFIG_INVALID` from its shadow
-boundary) ends the waiting request as `FAILED`.
+boundary) keeps the request waiting, as any [refused access](#when-google-refuses-the-plugin).
+
+### When Google refuses the plugin
+
+A role removed from the backend identity, an expired or missing credential or a disabled API must not cost anyone
+their request. When the refusal is the plugin's own:
+
+- the `queue` or `buffer-retry` run stops, is recorded `FAILED` with the refused call in `job_runs`, and leaves
+  requests, places and attempts as they are, with no seat reserved;
+- a request submitted meanwhile is answered "kept": it joins the waiting list;
+- access already given to the user's group by that attempt is removed (a plain member only, never an owner or manager);
+  what cannot be removed is logged and left to the reconciliation of `subscription-refresh`;
+- administrators are alerted once per refused call, by an error log and an audit row `google.access.refused`, until a
+  license goes through again. No e-mail yet (issue #94).
+
+Certain cases: no access token, HTTP 401, a refused read of the order or of its users, an unknown order, a refused
+group lookup, and `CONFIG_INVALID` from gcp-core. A 403 (and a 404 on the membership) can also be about one person,
+for example a group policy that refuses that member. The run stops the first time; if the same request is refused
+again at a later run and another one then gets through, the refused one ends `FAILED`. Any other refusal (for example
+HTTP 400 for an address Google does not accept) ends that request only. An expired credential that gcp-core reports
+as "unavailable" on a group write alone cannot be told from an outage: it goes to the recovery buffer, as before.
 
 ### Upgrading to gcp-core 0.2.0
 

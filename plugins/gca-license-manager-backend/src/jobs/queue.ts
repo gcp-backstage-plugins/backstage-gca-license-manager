@@ -8,13 +8,16 @@ import { Knex } from 'knex';
 import type { FulfilmentService } from '../service/fulfilment';
 import { RequestClaimError } from '../service/fulfilment';
 import type { Recheck, RequestService } from '../service/requests';
-import type { JobFn } from './runner';
+import { JobFailure, JobFn } from './runner';
 
 export const QUEUE_BATCH = 50;
 /** Entries already recorded as impossible to check, retried per run, the least recently tried first. */
 export const QUEUE_FAILED_RETRIES = 5;
 /** Lookups failing in a row with no answer after which the directory is asked once about someone else, or given up. */
 export const QUEUE_SILENCE_LIMIT = 5;
+
+export const accessRefusedError = (cause: string) =>
+  `Google refused the license manager (${cause}): the requests are kept`;
 
 export const noCodeWarning = (kept: number) =>
   `${kept} request(s) kept waiting: no eligibility code is allowed yet (HOW_TO_INTEGRATE.md, Phase 6)`;
@@ -45,6 +48,7 @@ export function createQueueJob(opts: {
           'priority',
           'enqueued_at',
           'check_failed_at',
+          'write_refused_at',
         );
       return sortQueue(
         rows.map(r => ({
@@ -54,6 +58,7 @@ export function createQueueJob(opts: {
           priority: r.priority as number,
           enqueuedAt: new Date(r.enqueued_at),
           failedAt: r.check_failed_at ? new Date(r.check_failed_at) : null,
+          refusedAt: r.write_refused_at ? new Date(r.write_refused_at) : null,
         })),
       );
     };
@@ -76,6 +81,19 @@ export function createQueueJob(opts: {
     const failedNow = new Set<number>();
     const noCode = new Set<number>();
     const busy = new Set<number>();
+    /**
+     * A refusal that may be about one person (issue #101): the run stops at it. Refused again at a later run, one
+     * other entry is tried: if that one gets through, the refused request is about its person and ends.
+     */
+    const refusedBefore = new Set(
+      initial.filter(e => e.refusedAt).map(e => e.id),
+    );
+    const refusedNow = new Set<number>();
+    /** A license went through in this run. */
+    let proven = false;
+    /** The entry refused twice, until another one tells whether it is about its person. */
+    let suspect: number | undefined;
+    let refusedBy: string | undefined;
     /** Ready, but behind a broken one while nothing shows the directory answers. */
     const held = new Set<number>();
     let answered = false;
@@ -145,15 +163,28 @@ export function createQueueJob(opts: {
         if (!(await askSomeoneElse())) break;
       }
       const rows = await waiting();
-      const at = rows.findIndex(
+      const open = rows.filter(
         e =>
           !broken.has(e.id) &&
           !noCode.has(e.id) &&
           !busy.has(e.id) &&
-          !held.has(e.id),
+          !held.has(e.id) &&
+          !refusedNow.has(e.id),
       );
-      if (at < 0) break;
-      const head = rows[at];
+      let head = open[0];
+      const doubted = suspect;
+      if (doubted !== undefined) {
+        const other = [...open]
+          .sort(
+            (a, b) =>
+              (a.refusedAt?.getTime() ?? 0) - (b.refusedAt?.getTime() ?? 0),
+          )
+          .find(e => e.id !== doubted);
+        const back = rows.find(e => e.id === doubted);
+        head = proven && back ? back : other!;
+      }
+      if (!head) break;
+      const at = rows.findIndex(e => e.id === head.id);
       const req = await knex('license_requests')
         .where({ id: head.requestId })
         .first('status');
@@ -182,11 +213,34 @@ export function createQueueJob(opts: {
       try {
         outcome = await opts.fulfilment.submit(head.requestId, {
           priority: head.priority,
+          endIfAboutOne: proven && refusedBefore.has(head.id),
         });
       } catch (e) {
         // Being processed by another worker: the next run serves it.
         if (e instanceof RequestClaimError) break;
         throw e;
+      }
+      if (outcome.refusal) {
+        await knex('queue_entries')
+          .where({ id: head.id })
+          .update({ write_refused_at: new Date() });
+        refusedNow.add(head.id);
+        if (outcome.refusal.certain) {
+          refusedBy = outcome.refusal.cause;
+          break;
+        }
+        if (proven) continue;
+        refusedBy = outcome.refusal.cause;
+        // Refused for the first time, or a second entry refused: nothing tells it apart from the plugin's access.
+        if (suspect !== undefined || !refusedBefore.has(head.id)) break;
+        suspect = head.id;
+        continue;
+      }
+      if (suspect === head.id) suspect = undefined;
+      if (outcome.outcome === 'ASSIGNED') {
+        proven = true;
+        refusedBy = undefined;
+        if (suspect !== undefined) refusedNow.delete(suspect);
       }
       if (outcome.outcome === 'QUEUED') {
         // No seat left: stop here, the order is kept (oracle: jobs.go:54-56).
@@ -205,7 +259,7 @@ export function createQueueJob(opts: {
         .where({ status: 'WAITING' })
         .update({ check_failed_at: new Date() });
     if (noCode.size > 0) ctx.logger?.warn(noCodeWarning(noCode.size));
-    return {
+    const summary = {
       served,
       buffered,
       failed,
@@ -216,5 +270,11 @@ export function createQueueJob(opts: {
       ...(broken.size > 0 ? { checkFailed: [...broken.values()] } : {}),
       ...(noCode.size > 0 ? { keptNoEligibilityCode: noCode.size } : {}),
     };
+    if (refusedBy)
+      throw new JobFailure(accessRefusedError(refusedBy), {
+        ...summary,
+        accessRefused: refusedBy,
+      });
+    return summary;
   };
 }

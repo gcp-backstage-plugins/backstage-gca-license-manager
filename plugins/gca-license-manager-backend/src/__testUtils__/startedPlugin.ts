@@ -32,7 +32,18 @@ export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
 
 /** The Consumer Procurement REST API: one order, five seats unless changed. */
 export function fakeGoogle() {
-  const state = { licensed: new Set<string>(), seats: 5, down: false };
+  const state = {
+    licensed: new Set<string>(),
+    seats: 5,
+    down: false,
+    /** HTTP status refusing every assignment, or the pool read. */
+    refuseAssign: undefined as number | undefined,
+    refusePool: undefined as number | undefined,
+    /** HTTP status refusing the assignment of one e-mail. */
+    refuseFor: new Map<string, number>(),
+    /** Every e-mail an assignment was asked for. */
+    assignCalls: [] as string[],
+  };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
       headers: { 'content-type': 'application/json' },
@@ -57,6 +68,8 @@ export function fakeGoogle() {
           },
         ],
       });
+    if (url.endsWith(`${ORDER}/licensePool`) && state.refusePool)
+      return new Response('{}', { status: state.refusePool });
     if (url.endsWith(`${ORDER}/licensePool`))
       return json({
         licenseAssignmentProtocol: { manualAssignmentType: {} },
@@ -64,8 +77,13 @@ export function fakeGoogle() {
         totalLicenseCount: state.seats,
       });
     if (url.endsWith(`${ORDER}/licensePool:assign`)) {
-      for (const u of JSON.parse(String(init?.body)).usernames)
-        state.licensed.add(u);
+      const users: string[] = JSON.parse(String(init?.body)).usernames;
+      state.assignCalls.push(...users);
+      const status =
+        state.refuseAssign ??
+        users.map(u => state.refuseFor.get(u)).find(Boolean);
+      if (status) return new Response('{}', { status });
+      for (const u of users) state.licensed.add(u);
       return json({});
     }
     if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`))
@@ -107,6 +125,10 @@ export interface StartOptions {
   shadow?: boolean;
   /** `gcaLicenseManager.directory.mode`; `simulated` is the plugin's own simulator. */
   directory?: 'gcp-core' | 'simulated';
+  /** What obtaining a Google access token answers (default: a token). */
+  accessToken?: () => Promise<string>;
+  /** The root logger of the started backend. */
+  logger?: ReturnType<typeof mockServices.logger.mock>;
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
 }
@@ -120,7 +142,7 @@ export async function startPlugin(
 ) {
   const auth: GcpAuth = {
     mode: 'adc',
-    getAccessToken: async () => 'token',
+    getAccessToken: opts.accessToken ?? (async () => 'token'),
     getRequestHeaders: async () => ({}),
   };
   const user = (name: string, email: string) => ({
@@ -159,6 +181,7 @@ export async function startPlugin(
         migrations: { skip: false },
       }).factory,
       mockServices.scheduler.mock().factory,
+      ...(opts.logger ? [opts.logger.factory] : []),
       mockServices.rootConfig.factory({
         data: {
           gcpCore: {
