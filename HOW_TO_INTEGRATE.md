@@ -51,14 +51,14 @@ Rules for the agent, all phases:
 
 Read only. Record a source for each fact (file, command output, or "told by the operator on <date>").
 
-| Item                                            | How to find it                                                                                                                                | Stop and ask if                                                  |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy) | the backend still uses the legacy system                         |
-| Database                                        | `backend.database` in `app-config*.yaml`                                                                                                      | not PostgreSQL                                                   |
-| Directory source                                | the catalog `User` entities and their annotations, or an HTTP directory                                                                       | eligibility attributes (status, code, business unit) are unknown |
-| Billing account and GCA orders                  | `gcloud billing accounts list`; the operator                                                                                                  | several billing accounts hold GCA orders                         |
-| Target groups and projects                      | the IaC of the landing zone                                                                                                                   | no group is bound to `roles/cloudaicompanion.user`               |
-| Mail                                            | the company's SMTP relay or Backstage notifications                                                                                           | none is allowed                                                  |
+| Item                                            | How to find it                                                                                                                                                    | Stop and ask if                                                  |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy)                     | the backend still uses the legacy system                         |
+| Database                                        | `backend.database` in `app-config*.yaml`                                                                                                                          | not PostgreSQL                                                   |
+| Directory source                                | an HTTP directory API, LDAP or Google Workspace; else the catalog `User` entities and their `metadata.labels` (degraded, [Directory sources](#directory-sources)) | eligibility attributes (status, code, business unit) are unknown |
+| Billing account and GCA orders                  | `gcloud billing accounts list`; the operator                                                                                                                      | several billing accounts hold GCA orders                         |
+| Target groups and projects                      | the IaC of the landing zone                                                                                                                                       | no group is bound to `roles/cloudaicompanion.user`               |
+| Mail                                            | the company's SMTP relay or Backstage notifications                                                                                                               | none is allowed                                                  |
 
 ## Phase 2. Configure
 
@@ -72,6 +72,23 @@ do not suit (every job runs once at a time across replicas; _Run now_ needs `gca
 is commented in the template.
 
 **Stop and ask the operator if**: an eligibility rule, a duration list or a link is not known.
+
+### Directory sources
+
+Eligibility and the detection of departed people need the enterprise directory, read through gcp-core
+(`gcpCore.directory.mode`). Each source must supply the eligibility code.
+
+| Source             | Departed people                                     | Use it                              |
+| ------------------ | --------------------------------------------------- | ----------------------------------- |
+| `http`             | an inactive status, or an account not found         | your HR or IdP has an API           |
+| `ldap`             | an inactive status, a departed branch, or not found | your directory speaks LDAP          |
+| `google-workspace` | suspended, deleted, or not found                    | your accounts are Google Workspace  |
+| `catalog`          | **none**: it never names an account inactive        | degraded, when nothing else is open |
+
+**`catalog` is a degraded mode.** A user missing from the catalog is only "not found", which does not prove a
+departure. The plugin only flags and an administrator decides: do not expect it to confirm departures or revoke licenses
+on its own. A live plugin on it starts, with a warning. Automatic revocation of leavers needs a real directory, and is
+not built yet (#44). A directory provider of your own module of the extension point is also accepted.
 
 ### Setting up a directory source
 
