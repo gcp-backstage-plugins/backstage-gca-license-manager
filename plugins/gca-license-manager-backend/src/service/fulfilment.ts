@@ -41,9 +41,12 @@ export interface SubmitOptions {
   actor?: string;
   priority?: number;
   /**
-   * The request was refused before and someone else got through since: a refusal that may be about one person ends it.
+   * The request was refused while others got through, earlier and again now: a refusal that may be about one person
+   * ends it.
    */
   endIfAboutOne?: boolean;
+  /** The refusal of this request was already reported: no new alert for it. */
+  knownRefusal?: boolean;
 }
 
 /** How long a worker's claim on a request lasts (a crashed worker frees it after this). */
@@ -88,6 +91,11 @@ export interface FulfilResult {
    * attempt counted and no seat reserved (issue #101).
    */
   refusal?: AccessRefusal;
+  /**
+   * This attempt made both the group write and the license assignment, and both went through: the only proof that a
+   * refusal of another request is about its person.
+   */
+  provesAccess?: boolean;
 }
 
 export interface FulfilmentOptions {
@@ -311,6 +319,7 @@ export class FulfilmentService {
       req.reserved_at = this.now();
     }
 
+    const provesAccess = !req.credentials_at && !alreadyLicensed;
     try {
       if (!req.credentials_at) {
         await this.write(
@@ -345,7 +354,7 @@ export class FulfilmentService {
         };
       return this.failed(req, stage, err, opts);
     }
-    return this.persist(req, current.id, opts.actor);
+    return this.persist(req, current.id, provesAccess, opts.actor);
   }
 
   /** Where a failed call leaves the request: kept, buffered for a retry, or ended. */
@@ -358,15 +367,18 @@ export class FulfilmentService {
     const refusal = accessRefusal(err);
     if (refusal && (refusal.certain || !opts.endIfAboutOne))
       return this.keep(req, refusal, opts);
-    if (isRetryable(err)) return this.toBuffer(req, stage, err);
-    // Ended after the group write: nobody keeps the access without a license.
-    if (req.credentials_at) await this.withdrawAccess(req.user_email);
-    return this.fail(req, stage, err);
+    return isRetryable(err)
+      ? this.toBuffer(req, stage, err)
+      : this.fail(req, stage, err);
   }
 
   /**
    * Google refused the plugin (issue #101): the person waits, nothing is counted against the request, no seat stays
    * reserved. A new request joins the waiting list; a queued or buffered one stays where it is.
+   *
+   * Access already given to the group is not taken back here: the user may hold a license the database does not know.
+   * The reconciliation of `subscription-refresh` spares such holders and removes the access of the others. The next
+   * attempt grants it again (`credentials_at` is cleared).
    */
   private async keep(
     req: RequestRow,
@@ -374,10 +386,8 @@ export class FulfilmentService {
     opts: SubmitOptions,
   ): Promise<FulfilResult> {
     const id = Number(req.id);
-    // The group write may have gone through: nobody keeps the access without a license.
-    if (req.credentials_at) await this.withdrawAccess(req.user_email);
     req.credentials_at = null;
-    await this.recordRefusal(refusal, id);
+    if (!opts.knownRefusal) await this.recordRefusal(refusal, id);
     const waits = req.status === 'QUEUED' || req.status === 'BUFFERED';
     const result: FulfilResult = waits
       ? {
@@ -394,30 +404,6 @@ export class FulfilmentService {
       }),
     );
     return { ...result, message: ACCESS_REFUSED_MESSAGE, refusal };
-  }
-
-  /**
-   * Best effort, a plain member only (an owner or manager of a group is never removed, as in the reconciliation). What
-   * stays is removed by the reconciliation of `subscription-refresh`, or by the next refused retry.
-   */
-  private async withdrawAccess(email: string) {
-    try {
-      const principals = await this.options.credentials.listPrincipals();
-      if (principals.find(p => p.email === email)?.role !== 'MEMBER') return;
-      await this.write(
-        'gca.credentials.revoke',
-        email,
-        undefined,
-        'CREDENTIALS',
-        () => this.options.credentials.revokeAccess(email),
-      );
-    } catch (e) {
-      this.options.logger.error(
-        `access given before a refused assignment was not removed: ${errorText(
-          e,
-        )}`,
-      );
-    }
   }
 
   /** Records an open refusal; the administrators are alerted by the first one of its call only. */
@@ -548,6 +534,7 @@ export class FulfilmentService {
   private async persist(
     req: RequestRow,
     subscriptionId: string,
+    provesAccess: boolean,
     actor?: string,
   ): Promise<FulfilResult> {
     const id = Number(req.id);
@@ -604,18 +591,21 @@ export class FulfilmentService {
       await trx('queue_entries')
         .where({ request_id: id, status: 'WAITING' })
         .update({ status: 'SERVED', left_at: now });
-      // A license went through: a later refusal is a new one.
-      await trx('access_refusals').del();
-      for (const table of ['queue_entries', 'buffer_entries'])
-        await trx(table)
-          .whereNotNull('write_refused_at')
-          .update({ write_refused_at: null });
+      // Both writes went through: access works, a later refusal is a new incident.
+      if (provesAccess) {
+        await trx('access_refusals').del();
+        for (const table of ['queue_entries', 'buffer_entries'])
+          await trx(table)
+            .whereNotNull('write_refused_at')
+            .update({ write_refused_at: null });
+      }
       return aid;
     });
     return {
       outcome: 'ASSIGNED',
       requestId: id,
       assignmentId,
+      provesAccess,
       message: 'Your Gemini Code Assist license is active.',
     };
   }

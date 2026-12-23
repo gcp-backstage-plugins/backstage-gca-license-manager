@@ -197,7 +197,7 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
   });
 
   it.each([403, 404, 401])(
-    'assignment refused with HTTP %s: kept, and nobody left with access',
+    'assignment refused with HTTP %s: kept, then served with access',
     async status => {
       const plugin = await live();
       for (let n = 0; n < 2; n++) await request(user(n), 'QUEUED');
@@ -205,7 +205,6 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
       for (let i = 0; i < 2; i++)
         expect(await plugin.run('queue')).toMatchObject({ status: 'FAILED' });
       expect(await statuses()).toEqual(['QUEUED', 'QUEUED']);
-      expect(await members()).toEqual([]);
       expect(await reserved()).toBe(0);
       expect(
         await db.knex('license_requests').whereNotNull('credentials_at'),
@@ -217,16 +216,62 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
     },
   );
 
-  it('keeps an owner of the group when the assignment is refused', async () => {
-    groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [user(0)] });
-    const list = groups.listMembers.bind(groups);
-    groups.listMembers = async group =>
-      (await list(group)).map(m => ({ ...m, roles: ['OWNER'] }));
+  /** `subscription-refresh`, once the queue run it starts is over. */
+  async function refresh(plugin: Awaited<ReturnType<typeof live>>) {
+    const queueRuns = async () =>
+      (
+        await db
+          .knex('job_runs')
+          .where({ job_name: 'queue' })
+          .whereNotNull('finished_at')
+      ).length;
+    const before = await queueRuns();
+    await plugin.run('subscription-refresh');
+    for (let i = 0; i < 500 && (await queueRuns()) === before; i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+  }
+
+  it.each([403, 400])(
+    'leaves the group alone for a licence holder the database does not know (HTTP %s)',
+    async status => {
+      const plugin = await live();
+      google.licensed.add(ME);
+      await groups.addMember(GROUP, ME);
+      await request(ME, 'QUEUED');
+      google.refuseFor.set(ME, status);
+      await plugin.run('queue');
+      expect(await members()).toEqual([ME]);
+      await refresh(plugin);
+      expect(await members()).toEqual([ME]);
+    },
+  );
+
+  it.each(['QUEUED', 'BUFFERED'] as const)(
+    'access left by a refused assignment (%s) is removed by subscription-refresh',
+    async kind => {
+      const plugin = await live();
+      await request(ME, kind);
+      google.refuseAssign = 403;
+      await plugin.run(kind === 'QUEUED' ? 'queue' : 'buffer-retry');
+      expect(await members()).toEqual([ME]);
+      // No free seat: the queue run started by the refresh gives nothing back.
+      google.licensed.add('other@example.com');
+      google.seats = 1;
+      await refresh(plugin);
+      expect(await members()).toEqual([]);
+      expect(await statuses()).toEqual([kind]);
+    },
+  );
+
+  it('access left by an ended request is removed by subscription-refresh', async () => {
     const plugin = await live();
-    await request(user(0), 'QUEUED');
-    google.refuseAssign = 403;
+    await request(ME, 'QUEUED');
+    google.refuseFor.set(ME, 400);
     await plugin.run('queue');
-    expect(await members()).toEqual([user(0)]);
+    expect(await statuses()).toEqual(['FAILED']);
+    expect(await members()).toEqual([ME]);
+    await refresh(plugin);
+    expect(await members()).toEqual([]);
   });
 
   it('keeps everyone when the pool cannot be read', async () => {
@@ -270,19 +315,26 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
     expect(await alerts()).toEqual([]);
   });
 
-  it.each(['assignment', 'group'])(
-    'a 403 about one person on the %s ends it once someone else gets through',
-    async where => {
+  it.each([
+    ['assignment', 403],
+    ['assignment', 404],
+    ['group', 403],
+  ] as const)(
+    'a refusal about one person (%s, %s) ends it at a later run than the first proof',
+    async (where, status) => {
       const plugin = await live();
       await request(ME, 'QUEUED');
       await request(OTHER, 'QUEUED');
       if (where === 'group') refuse.for.set(ME, forbidden());
-      else google.refuseFor.set(ME, 403);
+      else google.refuseFor.set(ME, status);
       expect(await plugin.run('queue')).toMatchObject({ status: 'FAILED' });
       expect(await statuses()).toEqual(['QUEUED', 'QUEUED']);
+      // Someone else gets through: proof, but a role may still be propagating.
       expect(await plugin.run('queue')).toMatchObject({ status: 'OK' });
-      expect(await statuses()).toEqual(['FAILED', 'ASSIGNED']);
-      expect(await members()).toEqual([OTHER]);
+      expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED']);
+      await request(user(1), 'QUEUED');
+      expect(await plugin.run('queue')).toMatchObject({ status: 'OK' });
+      expect(await statuses()).toEqual(['FAILED', 'ASSIGNED', 'ASSIGNED']);
       expect(await alerts()).toHaveLength(1);
     },
   );
@@ -299,29 +351,57 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
       await plugin.run('queue');
       expect(refuse.calls.length).toBeLessThanOrEqual(7);
     }
-    expect(await statuses()).toEqual([
-      'FAILED',
-      'FAILED',
-      'FAILED',
-      'FAILED',
-      'ASSIGNED',
-    ]);
+    expect((await statuses())[4]).toBe('ASSIGNED');
   });
 
-  it('with one seat at a time, still serves the others past the one refused', async () => {
+  it('with one seat at a time, serves the others and alerts once for the one refused', async () => {
     google.seats = 1;
     const plugin = await live();
     await request(ME, 'QUEUED');
-    await request(OTHER, 'QUEUED');
-    await request(user(1), 'QUEUED');
+    for (let n = 0; n < 5; n++) await request(user(n), 'QUEUED');
     google.refuseFor.set(ME, 403);
-    await plugin.run('queue');
-    await plugin.run('queue');
-    expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED', 'QUEUED']);
-    google.seats = 2;
-    // Already refused once: the next one is tried in the same run.
-    await plugin.run('queue');
-    expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED', 'ASSIGNED']);
+    for (let seats = 1; seats <= 5; seats++) {
+      google.seats = seats;
+      for (let i = 0; i < 3; i++) await plugin.run('queue');
+    }
+    expect(await statuses()).toEqual(['QUEUED', ...Array(5).fill('ASSIGNED')]);
+    expect(await alerts()).toHaveLength(1);
+  });
+
+  it('a retry that did not make the refused call proves nothing', async () => {
+    const plugin = await live();
+    await request(user(0), 'BUFFERED');
+    await request(user(1), 'BUFFERED');
+    const late = await request(user(2), 'BUFFERED');
+    // The group write of this one went through before the role was removed.
+    await db
+      .knex('license_requests')
+      .where({ id: late })
+      .update({ credentials_at: new Date() });
+    google.seats = 10;
+    refuse.all = forbidden();
+    refuse.for.clear();
+    for (let i = 0; i < 5; i++)
+      expect(await plugin.run('buffer-retry')).toMatchObject({
+        status: 'FAILED',
+      });
+    expect((await statuses()).slice(0, 2)).toEqual(['BUFFERED', 'BUFFERED']);
+    expect(await alerts()).toHaveLength(1);
+  });
+
+  it('a timed-out assignment found done proves nothing about assigning', async () => {
+    const plugin = await live();
+    google.licensed.add(user(0));
+    await request(user(0), 'BUFFERED');
+    await request(user(1), 'BUFFERED');
+    await request(user(2), 'BUFFERED');
+    google.refuseAssign = 403;
+    for (let i = 0; i < 5; i++)
+      expect(await plugin.run('buffer-retry')).toMatchObject({
+        status: 'FAILED',
+      });
+    expect((await statuses()).slice(1)).toEqual(['BUFFERED', 'BUFFERED']);
+    expect(await alerts()).toHaveLength(1);
   });
 
   it('logs no address, whatever Google or the database answer', async () => {
@@ -395,7 +475,7 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
     expect(await statuses()).toEqual(['ASSIGNED', 'ASSIGNED', 'ASSIGNED']);
   });
 
-  it('one refused buffered request does not hold the others', async () => {
+  it('one refused buffered request does not hold the others, and ends later', async () => {
     const plugin = await live();
     await request(ME, 'BUFFERED');
     await request(OTHER, 'BUFFERED');
@@ -404,7 +484,10 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
       status: 'FAILED',
     });
     expect(await plugin.run('buffer-retry')).toMatchObject({ status: 'OK' });
-    expect(await statuses()).toEqual(['FAILED', 'ASSIGNED']);
+    expect(await statuses()).toEqual(['BUFFERED', 'ASSIGNED']);
+    await request(user(1), 'BUFFERED');
+    expect(await plugin.run('buffer-retry')).toMatchObject({ status: 'OK' });
+    expect(await statuses()).toEqual(['FAILED', 'ASSIGNED', 'ASSIGNED']);
   });
 
   it('two replicas alert once, and a submission meanwhile is kept', async () => {

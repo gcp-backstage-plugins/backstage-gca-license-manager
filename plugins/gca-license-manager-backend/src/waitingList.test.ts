@@ -202,7 +202,8 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
       status: 'OK',
       summary: { served: 0 },
     });
-    expect(directory.state.lookups.length).toBeLessThanOrEqual(6);
+    // Five at the head, then five others asked.
+    expect(directory.state.lookups.length).toBeLessThanOrEqual(10);
     expect(await Promise.all(ids.map(entry))).toEqual(before);
     expect([...google.licensed]).toEqual([]);
   });
@@ -353,7 +354,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
   });
 
   it('counts the training as attested for a holder moved to a new order', async () => {
-    const plugin = await live();
+    const plugin = await live({ training: true });
     const jane = await waiting(ME, {
       row: { origin: 'MIGRATION', training_ack: false },
     });

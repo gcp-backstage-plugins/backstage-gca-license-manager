@@ -17,6 +17,8 @@ export const QUEUE_FAILED_RETRIES = 5;
 export const QUEUE_RETRY_BOUND = 200;
 /** Lookups failing in a row with no answer after which the directory is asked about someone else, or given up. */
 export const QUEUE_SILENCE_LIMIT = 5;
+/** Others asked in turn, one after the other until one answers. */
+export const QUEUE_PROBES = 5;
 
 export const accessRefusedError = (cause: string) =>
   `Google refused the license manager (${cause}): the requests are kept`;
@@ -27,8 +29,9 @@ export const noCodeWarning = (kept: number) =>
 /**
  * A waiting request whose check fails is passed over once the directory answers for someone else in the run, and
  * recorded (`queue_entries.check_failed_at`): it keeps its entry and place and holds nobody back. While the directory
- * answers for nobody, the list is left as it is, and each run asks about someone else in turn
- * (`queue_entries.check_tried_at`), so that failing accounts never hold the list for good (issue #104).
+ * answers for nobody, the list is left as it is, and each run asks about a few others, license holders and waiting
+ * people, those asked the longest ago first (`check_tried_at`), so that failing accounts never hold the list for good
+ * (issue #104).
  */
 export function createQueueJob(opts: {
   knex: Knex;
@@ -53,6 +56,7 @@ export function createQueueJob(opts: {
           'check_failed_at',
           'check_tried_at',
           'write_refused_at',
+          'refusal_proven_at',
         );
       return sortQueue(
         rows.map(r => ({
@@ -64,6 +68,7 @@ export function createQueueJob(opts: {
           failedAt: r.check_failed_at ? new Date(r.check_failed_at) : null,
           triedAt: r.check_tried_at ? new Date(r.check_tried_at) : null,
           refusedAt: r.write_refused_at ? new Date(r.write_refused_at) : null,
+          provenAt: r.refusal_proven_at ? new Date(r.refusal_proven_at) : null,
         })),
       );
     };
@@ -88,11 +93,21 @@ export function createQueueJob(opts: {
     const busy = new Set<number>();
     /**
      * A refusal that may be about one person (issue #101): the run stops at it. Refused again at a later run, one
-     * other entry is tried: if that one gets through, the refused request is about its person and ends.
+     * other entry is tried: if both writes go through for that one, it is noted on the refused one
+     * (`refusal_proven_at`), which ends only when a still later run proves it again. A role that is propagating never
+     * ends a request in the run that gave the first proof.
      */
-    const refusedBefore = new Set(
-      initial.filter(e => e.refusedAt).map(e => e.id),
+    const provenBefore = new Set(
+      initial.filter(e => e.provenAt).map(e => e.id),
     );
+    const refusedBefore = new Set([
+      ...initial.filter(e => e.refusedAt).map(e => e.id),
+      ...provenBefore,
+    ]);
+    const note = (id: number, column: string) =>
+      knex('queue_entries')
+        .where({ id })
+        .update({ [column]: new Date() });
     const refusedNow = new Set<number>();
     /** A license went through in this run. */
     let proven = false;
@@ -141,8 +156,8 @@ export function createQueueJob(opts: {
     };
 
     /**
-     * Once per run: does the directory answer for someone else? The latest holder when no waiting one was tried yet,
-     * else the waiting one tried the longest ago, the last in the list first.
+     * Once per run: does the directory answer for someone else? License holders and waiting people take turns: those
+     * never asked first (the latest holder, then the last in the list, and so on), then the one asked the longest ago.
      */
     const askSomeoneElse = async () => {
       if (asked || answered) return answered;
@@ -155,23 +170,41 @@ export function createQueueJob(opts: {
         .whereNull('ended_at')
         .orderBy('assigned_at', 'desc')
         .limit(QUEUE_BATCH)
-        .pluck('user_email');
-      const next = rows
-        .filter(e => !failing.has(e.userEmail))
-        .reverse()
+        .select('id', 'user_email', 'check_tried_at');
+      const people = [
+        holders.map(h => ({
+          table: 'license_assignments',
+          id: Number(h.id),
+          email: h.user_email as string,
+          triedAt: h.check_tried_at ? new Date(h.check_tried_at) : null,
+        })),
+        rows.reverse().map(e => ({
+          table: 'queue_entries',
+          id: e.id,
+          email: e.userEmail,
+          triedAt: e.triedAt,
+        })),
+      ];
+      const next = Array.from(
+        { length: Math.max(people[0].length, people[1].length) },
+        (_, i) => [people[0][i], people[1][i]],
+      )
+        .flat()
+        .filter(p => p && !failing.has(p.email))
         .sort(
           (a, b) => (a.triedAt?.getTime() ?? 0) - (b.triedAt?.getTime() ?? 0),
-        )[0];
-      const holder = rows.some(e => e.triedAt && !failing.has(e.userEmail))
-        ? undefined
-        : holders.find(email => !failing.has(email));
-      const other = holder ?? next?.userEmail;
-      if (other && (await opts.requests.directoryAnswers(other))) {
-        answered = true;
-        held.clear();
-      } else {
-        // The next run asks another one.
-        if (!holder && next) await tried(next.id, new Date());
+        )
+        .slice(0, QUEUE_PROBES);
+      for (const p of next) {
+        const ok = await opts.requests.directoryAnswers(p.email);
+        await knex(p.table)
+          .where({ id: p.id })
+          .update({ check_tried_at: ok ? null : new Date() });
+        if (ok) {
+          answered = true;
+          held.clear();
+          break;
+        }
       }
       return answered;
     };
@@ -213,9 +246,11 @@ export function createQueueJob(opts: {
       let head = open[0];
       const doubted = suspect;
       if (doubted !== undefined) {
+        // Those never proven to be refused for themselves first, then the least recently refused.
         const other = [...open]
           .sort(
             (a, b) =>
+              Number(!!a.provenAt) - Number(!!b.provenAt) ||
               (a.refusedAt?.getTime() ?? 0) - (b.refusedAt?.getTime() ?? 0),
           )
           .find(e => e.id !== doubted);
@@ -252,7 +287,8 @@ export function createQueueJob(opts: {
       try {
         outcome = await opts.fulfilment.submit(head.requestId, {
           priority: head.priority,
-          endIfAboutOne: proven && refusedBefore.has(head.id),
+          endIfAboutOne: proven && provenBefore.has(head.id),
+          knownRefusal: refusedBefore.has(head.id),
         });
       } catch (e) {
         // Being processed by another worker: the next run serves it.
@@ -260,15 +296,17 @@ export function createQueueJob(opts: {
         throw e;
       }
       if (outcome.refusal) {
-        await knex('queue_entries')
-          .where({ id: head.id })
-          .update({ write_refused_at: new Date() });
+        await note(head.id, 'write_refused_at');
         refusedNow.add(head.id);
         if (outcome.refusal.certain) {
           refusedBy = outcome.refusal.cause;
           break;
         }
-        if (proven) continue;
+        if (proven) {
+          if (refusedBefore.has(head.id))
+            await note(head.id, 'refusal_proven_at');
+          continue;
+        }
         refusedBy = outcome.refusal.cause;
         // Refused for the first time, or a second entry refused: nothing tells it apart from the plugin's access.
         if (suspect !== undefined || !refusedBefore.has(head.id)) break;
@@ -276,15 +314,15 @@ export function createQueueJob(opts: {
         continue;
       }
       if (suspect === head.id) suspect = undefined;
-      if (outcome.outcome === 'ASSIGNED') {
+      if (outcome.provesAccess) {
         proven = true;
         refusedBy = undefined;
         if (suspect !== undefined) {
-          refusedNow.delete(suspect);
-          // The license that went through cleared the marks: kept, the pool may be full before it is tried again.
-          await knex('queue_entries')
-            .where({ id: suspect })
-            .update({ write_refused_at: new Date() });
+          // The proof cleared the marks: kept, the pool may be full before this one is tried again.
+          await note(suspect, 'write_refused_at');
+          if (provenBefore.has(suspect)) refusedNow.delete(suspect);
+          else await note(suspect, 'refusal_proven_at');
+          suspect = undefined;
         }
       }
       if (outcome.outcome === 'QUEUED') {

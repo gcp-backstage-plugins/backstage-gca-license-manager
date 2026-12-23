@@ -5,8 +5,9 @@
  * FAILED and release its seat (FulfilmentService). Shadow mode keeps every entry (`shadowKept`).
  *
  * A refusal of the plugin's own access stops the retries, entries and attempts unchanged (issue #101). The entries
- * refused before come last, the least recently refused first, so that none holds the others; once one got through, a
- * refusal that may be about one person ends the request that was already refused.
+ * refused before come last, the least recently refused first, so that none holds the others. Only a retry that made
+ * both writes proves that access works; a request refused again after such a proof is noted (`refusal_proven_at`) and
+ * ends when a later run proves it again.
  *
  * oracle: internal/service/jobs.go:69-147 (RetryBuffer, retryEntry), internal/service/notify.go:298-320
  * (RetryEmails) at 1cb8855.
@@ -46,7 +47,13 @@ export function createBufferRetryJob(opts: {
         { column: 'created_at' },
         { column: 'id' },
       ])
-      .select('id', 'request_id', 'user_email', 'write_refused_at');
+      .select(
+        'id',
+        'request_id',
+        'user_email',
+        'write_refused_at',
+        'refusal_proven_at',
+      );
     let proven = false;
     let refusedBy: string | undefined;
     const counts: Record<string, number> = {};
@@ -69,18 +76,24 @@ export function createBufferRetryJob(opts: {
         }
         const res = await opts.fulfilment.submit(Number(e.request_id), {
           priority: PRIORITY_BUFFERED,
-          endIfAboutOne: proven && !!e.write_refused_at,
+          endIfAboutOne: proven && !!e.refusal_proven_at,
+          knownRefusal: !!(e.write_refused_at || e.refusal_proven_at),
         });
         if (res.refusal) {
           await knex('buffer_entries')
             .where({ id: e.id })
-            .update({ write_refused_at: new Date() });
+            .update({
+              write_refused_at: new Date(),
+              ...(proven && e.write_refused_at
+                ? { refusal_proven_at: new Date() }
+                : {}),
+            });
           add('accessRefused');
           if (proven && !res.refusal.certain) continue;
           refusedBy = res.refusal.cause;
           break;
         }
-        if (res.outcome === 'ASSIGNED') proven = true;
+        if (res.provesAccess) proven = true;
         await opts.requests.afterFulfilment(e.user_email, res, {});
         add(res.outcome);
       } catch (err) {

@@ -182,10 +182,11 @@ A waiting request that cannot be checked (the lookup of that account errors, it 
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new
 requests included. It is served once its check succeeds. The `queue` run lists these request ids under `checkFailed`
 (`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is, and each run
-asks about one other person in turn, so that accounts that always fail never hold the list for good (it can take
-several runs). A run retries the recorded ones, the least recently tried first, 200 at most, and stops after five
-failures while nothing answers. After an outage they are served in their order from the next `queue` run; a request
-submitted between the end of the outage and that run can still pass those recorded.
+asks about a few others in turn (five at most, license holders and waiting people), so that accounts that always fail
+never hold the list for good (it can take several runs). A run retries the recorded ones, the least recently tried
+first, 200 at most, and stops after five failures while nothing answers. After an outage they are served in their
+order from the next `queue` run; a request submitted between the end of the outage and that run can still pass those
+recorded.
 
 With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
 (*Run now*, or within three hours) selects the order of the billing account.
@@ -206,17 +207,22 @@ their request. When the refusal is the plugin's own:
 - the `queue` or `buffer-retry` run stops, is recorded `FAILED` with the refused call in `job_runs`, and leaves
   requests, places and attempts as they are, with no seat reserved;
 - a request submitted meanwhile is answered "kept": it joins the waiting list;
-- access already given to the user's group by that attempt is removed (a plain member only, never an owner or manager);
-  what cannot be removed is logged and left to the reconciliation of `subscription-refresh`;
-- administrators are alerted once per refused call, by an error log and an audit row `google.access.refused`, until a
-  license goes through again. No e-mail yet (issue #94).
+- access already given to the user's group by that attempt is not taken back at once, since its user may hold a
+  license the plugin does not know. The next `subscription-refresh` (every three hours by default) removes the group
+  access of anyone without a license, plain members only, `reconcileMaxChangesPerRun` changes at most; a request
+  tried again meanwhile is given the access again until the refusal ends. It removes nothing while it finds no active
+  order, nor in the `none` credentials mode;
+- administrators are alerted once per refused call, by an error log and an audit row `google.access.refused`, until
+  both the group write and an assignment go through again. No e-mail yet (issue #94).
 
-Certain cases: no access token, HTTP 401, a refused read of the order or of its users, an unknown order, a refused
-group lookup, and `CONFIG_INVALID` from gcp-core. A 403 (and a 404 on the membership) can also be about one person,
-for example a group policy that refuses that member. The run stops the first time; if the same request is refused
-again at a later run and another one then gets through, the refused one ends `FAILED`. Any other refusal (for example
-HTTP 400 for an address Google does not accept) ends that request only. An expired credential that gcp-core reports
-as "unavailable" on a group write alone cannot be told from an outage: it goes to the recovery buffer, as before.
+Certain cases: no access token, HTTP 401, a refused read of the order or of its users, a refused group lookup, and
+`CONFIG_INVALID` from gcp-core. A 403 or a 404, on the membership or on the assignment, can also be about one person,
+for example a group policy that refuses that member. The run stops the first time. If the same request is refused
+again at a later run, one other request is tried: only a group write and an assignment that both go through prove
+that access works. The refused one ends `FAILED` when a still later run proves it again, so it stays while nobody
+else is served. Any other refusal (for example HTTP 400 for an address Google does not accept) ends that request
+only. An expired credential that gcp-core reports as "unavailable" on a group write alone cannot be told from an
+outage: it goes to the recovery buffer, as before.
 
 ### Upgrading to gcp-core 0.2.0
 

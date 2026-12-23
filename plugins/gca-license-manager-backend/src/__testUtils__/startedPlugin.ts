@@ -127,6 +127,8 @@ export interface StartOptions {
   directory?: 'gcp-core' | 'simulated';
   /** What obtaining a Google access token answers (default: a token). */
   accessToken?: () => Promise<string>;
+  /** `policy.eligibility.requireTrainingAttestation`. */
+  training?: boolean;
   /** The root logger of the started backend. */
   logger?: ReturnType<typeof mockServices.logger.mock>;
   /** Adopter eligibility rules, installed as a module would. */
@@ -193,6 +195,11 @@ export async function startPlugin(
             gcp: { mode: 'live', billingAccountId: 'BA' },
             credentials: { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
+            policy: {
+              eligibility: {
+                requireTrainingAttestation: Boolean(opts.training),
+              },
+            },
           },
         },
       }),

@@ -84,13 +84,14 @@ describeWithDatabase('served order of the waiting list (PostgreSQL 16)', () => {
       });
     }
   }
-  const holder = () =>
+  /** A licence holder, the latest one first in the order they are given. */
+  const holder = (email = 'holder@example.com', age = 0) =>
     db.knex('license_assignments').insert({
-      user_email: 'holder@example.com',
+      user_email: email,
       subscription_id: ORDER,
       source: 'AUTO',
       duration_code: '1M',
-      assigned_at: new Date(),
+      assigned_at: new Date(Date.now() - age * 60_000),
       expires_at: new Date(Date.now() + 86_400_000),
     });
   /** Runs the queue job `times`, with a bounded number of lookups and no failure. */
@@ -108,6 +109,38 @@ describeWithDatabase('served order of the waiting list (PostgreSQL 16)', () => {
     for (const n of [0, 1, 2, 3, 4, 7]) directory.state.broken.add(user(n));
     await runs(8);
     expect(google.assignCalls).toEqual([5, 6].map(user));
+  });
+
+  it.each([1, 6])(
+    'serves someone when the latest holder always fails (and %s more)',
+    async others => {
+      for (let h = 0; h < others; h++) {
+        await holder(`gone${h}@example.com`, h);
+        directory.state.broken.add(`gone${h}@example.com`);
+        google.licensed.add(`gone${h}@example.com`);
+      }
+      await holder('holder@example.com', 100);
+      google.licensed.add('holder@example.com');
+      google.seats = google.licensed.size + 1;
+      await waiting(7);
+      for (let n = 0; n < 6; n++) directory.state.broken.add(user(n));
+      await runs(6);
+      expect(google.assignCalls).toEqual([user(6)]);
+    },
+  );
+
+  it('asks the holders in turn when nobody waiting answers', async () => {
+    // Everyone waiting fails: only the second holder shows that the directory answers.
+    await holder('gone@example.com');
+    await holder('holder@example.com', 100);
+    directory.state.broken.add('gone@example.com');
+    await waiting(6);
+    for (let n = 0; n < 6; n++) directory.state.broken.add(user(n));
+    await runs(3);
+    const marked = await db
+      .knex('queue_entries')
+      .whereNotNull('check_failed_at');
+    expect(marked.length).toBeGreaterThan(0);
   });
 
   it('after a fault, serves in order, before a newcomer', async () => {
@@ -145,13 +178,21 @@ describeWithDatabase('served order of the waiting list (PostgreSQL 16)', () => {
       const laterSeats = firstSeats + 1 + next(count);
       await waiting(count);
       if (next(2) === 0) {
-        await holder();
+        // Some with a holder whose lookup always fails, asked first.
+        const gone = next(3);
+        for (let h = 0; h < gone; h++) {
+          await holder(`gone${h}@example.com`, h);
+          google.licensed.add(`gone${h}@example.com`);
+        }
+        await holder('holder@example.com', 100);
         google.licensed.add('holder@example.com');
       }
       const base = google.licensed.size;
 
       for (const n of [...always, ...fault])
         directory.state.broken.add(user(n));
+      for (const email of google.licensed)
+        if (email.startsWith('gone')) directory.state.broken.add(email);
       google.seats = base + firstSeats;
       await runs(count + 2);
       const duringFault = all
@@ -160,6 +201,8 @@ describeWithDatabase('served order of the waiting list (PostgreSQL 16)', () => {
       expect(google.assignCalls).toEqual(duringFault.map(user));
 
       directory.state.broken.clear();
+      for (const email of google.licensed)
+        if (email.startsWith('gone')) directory.state.broken.add(email);
       for (const n of always) directory.state.broken.add(user(n));
       google.seats = base + laterSeats;
       await runs(count + 2);
