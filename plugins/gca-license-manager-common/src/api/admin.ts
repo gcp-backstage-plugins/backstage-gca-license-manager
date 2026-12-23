@@ -157,6 +157,8 @@ export interface ApprovalRequest {
     reasonCode: string | null;
     reason: string | null;
     checkedAt: string | null;
+    /** When the account values below were answered; older than `checkedAt` after an outage. */
+    answeredAt: string | null;
     status: string | null;
     accountType: 'internal' | 'external' | null;
     businessUnit: string | null;

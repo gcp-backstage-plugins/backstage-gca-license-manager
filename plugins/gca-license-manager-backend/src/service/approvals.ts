@@ -298,6 +298,7 @@ export class ApprovalsService {
         reasonCode: r.dir_reason_code,
         reason: r.dir_reason,
         checkedAt: iso(r.dir_checked_at),
+        answeredAt: text(snapshot?.at),
         status: text(snapshot?.status),
         accountType,
         businessUnit: text(snapshot?.businessUnit),

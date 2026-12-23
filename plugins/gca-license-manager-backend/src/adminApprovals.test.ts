@@ -88,6 +88,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     plugin.directory.attributes = {
       division: 'Division D',
       businessUnit: 'BU 1',
+      isExternal: 'false',
       site: 'Site 1',
     };
     plugin.directory.noCode.add(OTHER);
@@ -120,6 +121,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
         reasonCode: 'CODE_MISSING',
         reason: 'No eligibility code is set on your directory profile.',
         checkedAt: expect.any(String),
+        answeredAt: expect.any(String),
         status: 'ACTIVE',
         accountType: 'internal',
         businessUnit: 'BU 1',
@@ -135,6 +137,76 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     const detail = await plugin.get(`/admin/approvals/${id}`);
     expect(detail.body).toEqual({ ...item, history: [] });
     expect(plugin.directory.lookups).toHaveLength(lookups);
+  });
+
+  it('shows nothing old once a check finds no account', async () => {
+    const plugin = await start();
+    plugin.directory.attributes = { site: 'Site 1', division: 'Division D' };
+    plugin.directory.noCode.add(OTHER);
+    await plugin.post('/me/requests', OTHER).send(CHECK);
+    plugin.directory.gone.add(OTHER);
+    const id = await escalate(plugin);
+
+    const res = await plugin.get(`/admin/approvals/${id}`);
+    expect(res.body.directory).toMatchObject({
+      reasonCode: 'ACCOUNT_NOT_FOUND',
+      answeredAt: null,
+      status: null,
+      accountType: null,
+      businessUnit: null,
+      division: null,
+      site: null,
+      eligibilityCode: null,
+    });
+    const filtered = await plugin.get('/admin/approvals?site=Site%201');
+    expect(filtered.body.total).toBe(0);
+  });
+
+  it('keeps the last answer through an outage, with its own date', async () => {
+    const plugin = await start();
+    plugin.directory.attributes = { site: 'Site 1' };
+    plugin.directory.noCode.add(OTHER);
+    const check = await plugin.post('/me/requests', OTHER).send(CHECK);
+    const id = check.body.requestId;
+    plugin.directory.down = true;
+    await plugin.post('/me/requests', OTHER).send(CHECK);
+    await db
+      .knex('license_requests')
+      .where({ id })
+      .update({ status: 'PENDING_ADMIN', escalated_at: new Date() });
+
+    const { directory } = (await plugin.get(`/admin/approvals/${id}`)).body;
+    expect(directory).toMatchObject({
+      outcome: 'TECHNICAL_KO',
+      site: 'Site 1',
+    });
+    expect(Date.parse(directory.answeredAt)).toBeLessThan(
+      Date.parse(directory.checkedAt),
+    );
+  });
+
+  it('keeps ties in id order, and gives the latest 20 earlier requests', async () => {
+    const { get } = await start();
+    const at = new Date('2026-03-01');
+    const first = await request({
+      user_email: 'zed@example.com',
+      escalated_at: at,
+    });
+    await request({ user_email: 'bob@example.com', escalated_at: at });
+    // Rewritten last: without a tie-break it would be read after the second.
+    await db
+      .knex('license_requests')
+      .where({ id: first })
+      .update({ user_email: 'ann@example.com' });
+    const list = await get('/admin/approvals');
+    expect(list.body.items[0].id).toBe(first);
+
+    for (let i = 0; i < 21; i++)
+      await request({ user_email: 'cat@example.com', status: 'ABANDONED' });
+    const id = await request({ user_email: 'cat@example.com' });
+    const res = await get(`/admin/approvals/${id}`);
+    expect(res.body.previousRequests).toBe(21);
+    expect(res.body.history).toHaveLength(20);
   });
 
   it('gives the history of the user, and marks an imported or own request', async () => {
@@ -349,6 +421,9 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
         text: expect.stringContaining(`Reason: ${REASON}`),
       }),
     ]);
+    expect(
+      await db.knex('license_requests').where({ id }).first(),
+    ).toMatchObject({ completed_at: expect.any(Date) });
     expect(spy.rejected).toEqual([
       {
         requestId: id,
@@ -399,6 +474,37 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
         details_json: { requestId: id, ownRequest: true },
       }),
     ]);
+  });
+
+  it('leaves a request that already has a decision', async () => {
+    const plugin = await start();
+    const id = await escalate(plugin);
+    // Approved and still being processed, as an approval will leave it.
+    await db.knex('license_requests').where({ id }).update({
+      decision: 'APPROVED',
+      decided_at: new Date(),
+      decision_by: OTHER,
+    });
+    const res = await reject(plugin, id);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe(
+      `this request was already approved by ${OTHER}`,
+    );
+    expect(await audit()).toEqual([]);
+  });
+
+  it('writes no audit entry for a decision that does not commit', async () => {
+    const plugin = await start();
+    const id = await escalate(plugin);
+    await db.knex.raw(`
+      create function gca_test_fail_commit() returns trigger as $$
+      begin raise exception 'commit refused (test)'; end $$ language plpgsql;
+      create constraint trigger gca_test_fail_commit after update on license_requests
+        deferrable initially deferred for each row execute function gca_test_fail_commit();
+    `);
+    expect((await reject(plugin, id)).status).toBe(500);
+    expect(await audit()).toEqual([]);
+    expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
   });
 
   it.each(['EXPIRED', 'ABANDONED'])(

@@ -189,11 +189,17 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
   `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
-  unknown parameter or value answers `400`.
+  unknown parameter or value answers `400` (`duration` aside, below).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
-- Both show what the directory answered when the request was checked; the directory is not asked again. A `null`
-  field was not provided; requests checked before this version have no division, and no account type unless the
-  e-mail has the external suffix.
+- Both show what the directory answered when the request was checked; the directory is not asked again. The account
+  values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
+  could not answer, the last answer stays. A `null` field was not provided (`accountType` too, when the directory gives
+  no external flag and the e-mail has no external suffix). Requests checked before this version have no division, no
+  `answeredAt`, and no account type unless the e-mail has that suffix.
+- A `duration` that is no longer configured is not refused: waiting requests may still hold it. It answers an empty list
+  when none does.
+- Pages are by offset: a request decided between two calls moves the following ones up, so one can be missed. Read
+  again from the first page after deciding.
 
 - `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
   waiting request. The requester reads the reason on *My License* and in the `requestRejected` e-mail. `404` for an

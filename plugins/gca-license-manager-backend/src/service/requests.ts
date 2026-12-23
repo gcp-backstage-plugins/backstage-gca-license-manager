@@ -120,6 +120,23 @@ export function stepRequest(r: Row): StepRequest {
   };
 }
 
+/** No account: nothing old stays as current. An outage keeps the last answer, with its date. */
+function snapshotColumn(a: Assessment, now: Date) {
+  if (a.account)
+    return {
+      dir_snapshot_json: JSON.stringify({
+        status: a.account.status,
+        site: a.account.site,
+        businessUnit: a.account.businessUnit,
+        eligibilityCode: a.account.eligibilityCode,
+        division: a.account.division,
+        isExternal: a.account.isExternal,
+        at: now,
+      }),
+    };
+  return a.outcome === 'TECHNICAL_KO' ? {} : { dir_snapshot_json: null };
+}
+
 export class RequestService {
   private readonly knex: Knex;
   private readonly now: () => Date;
@@ -573,18 +590,7 @@ export class RequestService {
         a.outcome === 'TECHNICAL_KO'
           ? DIRECTORY_UNAVAILABLE_MESSAGE
           : a.decision.message ?? null,
-      ...(a.account
-        ? {
-            dir_snapshot_json: JSON.stringify({
-              status: a.account.status,
-              site: a.account.site,
-              businessUnit: a.account.businessUnit,
-              eligibilityCode: a.account.eligibilityCode,
-              division: a.account.division,
-              isExternal: Boolean(a.account.isExternal),
-            }),
-          }
-        : {}),
+      ...snapshotColumn(a, now),
     };
   }
 
