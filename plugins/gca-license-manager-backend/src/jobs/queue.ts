@@ -288,7 +288,6 @@ export function createQueueJob(opts: {
         outcome = await opts.fulfilment.submit(head.requestId, {
           priority: head.priority,
           endIfAboutOne: proven && provenBefore.has(head.id),
-          knownRefusal: refusedBefore.has(head.id),
         });
       } catch (e) {
         // Being processed by another worker: the next run serves it.

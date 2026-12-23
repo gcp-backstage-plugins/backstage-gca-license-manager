@@ -508,4 +508,132 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
     expect([...google.licensed]).toEqual([]);
     expect(await db.knex('subscriptions').where({ id: ORDER })).toHaveLength(1);
   });
+
+  /** `ME` refused for itself (the group write), then skipped while the others are served. */
+  async function onePersonRefused(plugin: Awaited<ReturnType<typeof live>>) {
+    await request(ME, 'QUEUED');
+    refuse.for.set(ME, forbidden());
+    await plugin.run('queue');
+    await request(OTHER, 'QUEUED');
+    await db
+      .knex('queue_entries')
+      .where({ user_email: OTHER })
+      .update({ priority: 1 });
+    await plugin.run('queue');
+    expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED']);
+    expect(await alerts()).toHaveLength(1);
+    refuse.for.clear();
+  }
+
+  it.each([
+    [
+      'no access token',
+      (broken: { token: boolean }) => (broken.token = true),
+      'no Google access token',
+    ],
+    [
+      'HTTP 401 on the group',
+      () => (refuse.all = forbidden('memberships.create', 401)),
+      'memberships.create: FORBIDDEN (HTTP 401)',
+    ],
+    [
+      'a refused read of the pool',
+      () => (google.refusePool = 403),
+      'orders.getLicensePool: HTTP 403',
+    ],
+    [
+      'a refused group lookup',
+      () => (refuse.all = forbidden('groups.lookup')),
+      'groups.lookup: FORBIDDEN (HTTP 403)',
+    ],
+    [
+      'another refused call, which may be about one person',
+      () => (google.refuseAssign = 403),
+      'licensePool.assign: HTTP 403',
+    ],
+  ])(
+    'alerts a new failure on a request already reported (%s)',
+    async (_name, breaks, cause) => {
+      const broken = { token: false };
+      const plugin = await live({
+        accessToken: async () => {
+          if (broken.token) throw new Error('metadata server unreachable');
+          return 'token';
+        },
+      });
+      await onePersonRefused(plugin);
+      breaks(broken);
+      for (let i = 0; i < 3; i++)
+        expect(await plugin.run('queue')).toMatchObject({ status: 'FAILED' });
+      expect((await alerts()).map(a => a.target)).toEqual([
+        'memberships.create: FORBIDDEN (HTTP 403)',
+        cause,
+      ]);
+    },
+  );
+
+  it('alerts a certain refusal again after a recovery, also on the same request', async () => {
+    const plugin = await live();
+    await request(ME, 'QUEUED');
+    refuse.for.set(ME, forbidden('groups.lookup'));
+    await plugin.run('queue');
+    await request(OTHER, 'QUEUED');
+    await db
+      .knex('queue_entries')
+      .where({ user_email: OTHER })
+      .update({ priority: 1 });
+    await plugin.run('queue');
+    expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED']);
+    expect(await alerts()).toHaveLength(2);
+  });
+
+  it('a retry whose group step had passed before proves the access works', async () => {
+    const plugin = await live();
+    const id = await request(user(0), 'BUFFERED');
+    await db
+      .knex('license_requests')
+      .where({ id })
+      .update({ credentials_at: new Date() });
+    await db.knex('access_refusals').insert({ cause: 'an earlier refusal' });
+    await plugin.run('buffer-retry');
+    expect(await statuses()).toEqual(['ASSIGNED']);
+    expect(await db.knex('access_refusals')).toEqual([]);
+  });
+
+  it('ends a refused request only when a run after the first proof proves it again', async () => {
+    const plugin = await live();
+    await request(ME, 'QUEUED');
+    google.refuseFor.set(ME, 403);
+    await plugin.run('queue');
+    // Someone ahead gets through before the refused one is tried again: a first proof only.
+    for (const email of [OTHER, user(1)]) {
+      await request(email, 'QUEUED');
+      await db
+        .knex('queue_entries')
+        .where({ user_email: email })
+        .update({ priority: 1 });
+      await plugin.run('queue');
+      expect((await statuses())[0]).toBe(email === OTHER ? 'QUEUED' : 'FAILED');
+    }
+  });
+
+  it('tries first somebody never proven refused for themselves', async () => {
+    const plugin = await live();
+    await request(user(0), 'QUEUED');
+    const proven = await request(user(1), 'QUEUED');
+    await request(user(2), 'QUEUED');
+    const now = new Date();
+    await db
+      .knex('queue_entries')
+      .whereNot({ request_id: proven })
+      .whereNot({ user_email: user(2) })
+      .update({ write_refused_at: now });
+    await db
+      .knex('queue_entries')
+      .where({ request_id: proven })
+      .update({ refusal_proven_at: now });
+    for (const n of [0, 1]) google.refuseFor.set(user(n), 403);
+    await plugin.run('queue');
+    expect((await statuses())[2]).toBe('ASSIGNED');
+  });
 });

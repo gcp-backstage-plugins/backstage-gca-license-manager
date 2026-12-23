@@ -77,7 +77,6 @@ export function createBufferRetryJob(opts: {
         const res = await opts.fulfilment.submit(Number(e.request_id), {
           priority: PRIORITY_BUFFERED,
           endIfAboutOne: proven && !!e.refusal_proven_at,
-          knownRefusal: !!(e.write_refused_at || e.refusal_proven_at),
         });
         if (res.refusal) {
           await knex('buffer_entries')

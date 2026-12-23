@@ -29,6 +29,8 @@ interface Order {
   gone?: boolean;
   /** Answers 503 to the list of its licensed users. */
   unreadable?: boolean;
+  /** Answers 403 to every call on its pool. */
+  forbidden?: boolean;
   /** Answers 503 to assignments. */
   refusing?: boolean;
   licensed: Map<string, Date | undefined>;
@@ -75,6 +77,7 @@ function fakeOrders() {
       /\/(billingAccounts\/[^?]*)\/licensePool(?::(\w+))?/.exec(url) ?? [];
     const o = orders.get(name);
     if (!o || o.gone) return json({}, 404);
+    if (o.forbidden) return json({}, 403);
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (verb === 'assign') {
       if (o.refusing) return json({}, 503);
@@ -302,6 +305,69 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     g.open();
     expect(await answer).toMatchObject({ outcome: 'ASSIGNED' });
     await expectLicensedOnNext(s);
+  });
+
+  /** Nothing refused: a replaced order says nothing about the access of the plugin. */
+  async function expectNoRefusal() {
+    expect(await db.knex('access_refusals')).toEqual([]);
+    expect(
+      await db.knex('gca_audit_log').where({ action: 'google.access.refused' }),
+    ).toEqual([]);
+  }
+
+  it('the old order answers 403 to the assignment once replaced: assigned on the new one', async () => {
+    const s = await setup();
+    const id = await s.request();
+    const g = s.holdCall(`${ORDER}/licensePool:assign`);
+    const answer = s.submit(id);
+    await g.reached;
+    s.newOrder();
+    await s.run('subscription-refresh');
+    s.google.orders.get(ORDER)!.forbidden = true;
+    g.open();
+    expect(await answer).toMatchObject({ outcome: 'ASSIGNED' });
+    await expectNoRefusal();
+    await expectLicensedOnNext(s);
+  });
+
+  it('the old order answers 403 to the list of its users once replaced: the retry is served', async () => {
+    const s = await setup();
+    const id = await s.request();
+    s.google.orders.get(ORDER)!.refusing = true;
+    expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+    const g = s.holdCall(`${ORDER}/licensePool:enumerateLicensedUsers`);
+    const retry = s.run('buffer-retry');
+    await g.reached;
+    s.newOrder();
+    await s.run('subscription-refresh');
+    s.google.orders.get(ORDER)!.forbidden = true;
+    g.open();
+    expect(await retry).toMatchObject({ status: 'OK' });
+    await expectNoRefusal();
+    await expectLicensedOnNext(s);
+  });
+
+  it('the old order answers 403 to the read of its pool, replaced meanwhile: assigned on the new one', async () => {
+    const s = await setup();
+    const id = await s.request();
+    let once = false;
+    // The read runs under the pool lock, which a switch needs: the current order is moved directly.
+    s.google.before = async url => {
+      if (once || !url.endsWith(`${ORDER}/licensePool`)) return;
+      once = true;
+      s.newOrder();
+      s.google.orders.get(ORDER)!.forbidden = true;
+      await db
+        .knex('subscriptions')
+        .where({ id: ORDER })
+        .update({ is_current: false, state: 'INACTIVE' });
+      await db
+        .knex('subscriptions')
+        .insert({ id: NEXT, state: 'ACTIVE', is_current: true });
+    };
+    expect(await s.submit(id)).toMatchObject({ outcome: 'ASSIGNED' });
+    await expectNoRefusal();
+    expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
   });
 
   it.each([

@@ -233,6 +233,31 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     expect(directory.state.lookups).toContain(OTHER);
   });
 
+  it('asks other people at each run, so that failing accounts do not hide one who answers', async () => {
+    const plugin = await live();
+    for (let n = 0; n < 8; n++) {
+      const email = `holder${n}@example.com`;
+      await db.knex('license_assignments').insert({
+        user_email: email,
+        subscription_id: ORDER,
+        source: 'AUTO',
+        duration_code: '1M',
+        assigned_at: new Date(Date.UTC(2030, 0, 8 - n)),
+        expires_at: new Date(Date.UTC(2031, 0, 1)),
+      });
+      // The one assigned first answers; it is asked last.
+      if (n < 7) directory.state.broken.add(email);
+    }
+    const ids: number[] = [];
+    for (let n = 0; n < 3; n++) {
+      ids.push(await waiting(user(n)));
+      directory.state.broken.add(user(n));
+    }
+    for (let i = 0; i < 3; i++) await plugin.run('queue');
+    for (const id of ids)
+      expect((await entry(id)).check_failed_at).not.toBeNull();
+  });
+
   it.each([true, false])(
     'many broken accounts at the head do not hold the next one (a holder to ask: %s)',
     async withHolder => {

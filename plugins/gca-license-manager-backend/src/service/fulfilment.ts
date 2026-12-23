@@ -21,6 +21,7 @@ import { ProcurementClient, ProcurementError } from '../procurement/client';
 import { AccessRefusal, accessRefusal } from './accessRefusal';
 import { CredentialsError } from './credentials';
 import { errorText } from './logText';
+import type { NoticeOutbox } from './noticeOutbox';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
 import { auditIn, guardedShadowWrite } from './writes';
 import { needsNewCheck } from './checkSource';
@@ -45,8 +46,6 @@ export interface SubmitOptions {
    * ends it.
    */
   endIfAboutOne?: boolean;
-  /** The refusal of this request was already reported: no new alert for it. */
-  knownRefusal?: boolean;
 }
 
 /** How long a worker's claim on a request lasts (a crashed worker frees it after this). */
@@ -115,6 +114,8 @@ export interface FulfilmentOptions {
   now?: () => Date;
   /** How long the seat reservation waits for the pool lock (default `POOL_LOCK_WAIT_MS`); then `PoolLockTimeoutError`. */
   lockWaitMs?: number;
+  /** Where the administrators are told of a refused access; without it, only the error log. */
+  adminAlerts?: Pick<NoticeOutbox, 'alert'>;
   /** Whether Google already licenses the user on the order (pool snapshot); unknown = false. */
   isLicensed?: (subscriptionId: string, email: string) => Promise<boolean>;
 }
@@ -412,8 +413,8 @@ export class FulfilmentService {
    * reserved. A new request joins the waiting list; a queued or buffered one stays where it is.
    *
    * Access already given to the group is not taken back here: the user may hold a license the database does not know.
-   * The reconciliation of `subscription-refresh` spares such holders and removes the access of the others. The next
-   * attempt grants it again (`credentials_at` is cleared).
+   * The reconciliation of `subscription-refresh` spares such holders and removes the access of the others. Every
+   * attempt grants it again; `credentials_at` is cleared so that nothing counts the step as standing.
    */
   private async keep(
     req: RequestRow,
@@ -422,7 +423,7 @@ export class FulfilmentService {
   ): Promise<FulfilResult> {
     const id = Number(req.id);
     req.credentials_at = null;
-    if (!opts.knownRefusal) await this.recordRefusal(refusal, id);
+    await this.recordRefusal(refusal, id);
     const waits = req.status === 'QUEUED' || req.status === 'BUFFERED';
     const result: FulfilResult = waits
       ? {
@@ -441,9 +442,19 @@ export class FulfilmentService {
     return { ...result, message: ACCESS_REFUSED_MESSAGE, refusal };
   }
 
-  /** Records an open refusal; the administrators are alerted by the first one of its call only. */
+  /**
+   * Records an open refusal. The administrators are alerted by the first one of its call. A request that was already
+   * reported for that same call opens none again, so that one person Google refuses does not alert at every run once
+   * others got through; unless the refusal is certainly the plugin's own.
+   */
   private async recordRefusal(refusal: AccessRefusal, requestId: number) {
     const first = await this.knex.transaction(async trx => {
+      const newForRequest = await trx('request_refusals')
+        .insert({ request_id: requestId, cause: refusal.cause })
+        .onConflict(['request_id', 'cause'])
+        .ignore()
+        .returning('cause');
+      if (newForRequest.length === 0 && !refusal.certain) return false;
       const inserted = await trx('access_refusals')
         .insert({ cause: refusal.cause, since: this.now() })
         .onConflict('cause')
@@ -458,17 +469,23 @@ export class FulfilmentService {
       });
       return true;
     });
-    if (first) this.alertAdministrators(refusal, requestId);
+    if (first) await this.alertAdministrators(refusal, requestId);
   }
 
   /**
-   * The one place where the administrators are alerted of a refused access, once per refused call. Today an error log
-   * (the jobs also report every refused run in `job_runs`); no e-mail reaches them yet (#94).
+   * The one place where the administrators are alerted of a refused access, once per refused call: an error log and an
+   * e-mail (the jobs also report every refused run in `job_runs`). The request is not given to the outbox as its key:
+   * two calls refused at the same request are two alerts.
    */
-  private alertAdministrators(refusal: AccessRefusal, requestId: number) {
+  private async alertAdministrators(refusal: AccessRefusal, requestId: number) {
     this.options.logger.error(
       `Google refused the license manager (${refusal.cause}) at request ${requestId}: requests are kept waiting; check the permissions of its identity (docs/iam-permissions.md)`,
     );
+    await this.options.adminAlerts?.alert('adminAccessRefused', {
+      at: this.now(),
+      refusedCall: refusal.cause,
+      requestId,
+    });
   }
 
   /**
