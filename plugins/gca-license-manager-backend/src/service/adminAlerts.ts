@@ -195,12 +195,12 @@ export class AdminAlerts {
   }
 
   /**
-   * E-mails the administrators, one message each. `requester` is whom it is about. Returns whether there was anyone to
-   * tell (or nothing to say: the event is off). Never throws.
+   * E-mails the administrators, one message each. `requester`, when the alert is about someone. Returns whether there
+   * was anyone to tell (or nothing to say: the event is off). Never throws.
    */
   async alert(
     event: GcaEvent,
-    vars: Omit<NotificationVars, 'email'> & { requester: string },
+    vars: Omit<NotificationVars, 'email' | 'toAdmin'>,
     requestId?: number,
     /** Only these, among the administrators or not (a retry). */
     only?: string[],
@@ -216,7 +216,9 @@ export class AdminAlerts {
         await Promise.all(
           emails
             .slice(i, i + SENDS_AT_ONCE)
-            .map(email => this.send(event, { ...vars, email }, requestId)),
+            .map(email =>
+              this.send(event, { ...vars, email, toAdmin: true }, requestId),
+            ),
         );
       }
       return true;

@@ -40,7 +40,9 @@ export interface NotificationVars {
   idleRemovalAt?: Date;
   queuePosition?: number;
   stage?: string;
-  /** In an e-mail to an administrator (`email` is theirs): who asked, and what they typed to escalate. */
+  /** The message goes to an administrator (`email` is theirs): it ends with the administrator guide link. */
+  toAdmin?: boolean;
+  /** Whom an administrator alert is about, and what they typed to escalate. */
   requester?: string;
   external?: boolean;
   checkReason?: string;
@@ -258,10 +260,9 @@ export function renderNotification(
     lines.push(
       'This is the last such alert of the hour: further ones are not e-mailed until the rate drops. Look at the pending requests in the license manager.',
     );
-  const [label, url] =
-    vars.requester === undefined
-      ? ['User guide', links.userGuide.trim()]
-      : ['Administrator guide', (links.adminGuide ?? '').trim()];
+  const [label, url] = !vars.toAdmin
+    ? ['User guide', links.userGuide.trim()]
+    : ['Administrator guide', (links.adminGuide ?? '').trim()];
   const text = [`Hello,`, '', ...lines.filter(l => l !== ''), '']
     .concat(url !== '' ? ['--', `${label}: ${url}`] : [])
     .join('\n');
