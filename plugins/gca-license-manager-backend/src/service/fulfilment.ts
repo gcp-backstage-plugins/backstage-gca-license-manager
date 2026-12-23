@@ -316,8 +316,12 @@ export class FulfilmentService {
       req.reserved_order = current.id;
     }
 
+    let stage: BufferStage = 'CREDENTIALS';
     try {
-      if (!req.credentials_at) {
+      // Always granted, also after an earlier attempt did (the grant is idempotent): the member may have been removed
+      // since, by the reconciliation while the request waited or by hand.
+      // Shadow mode writes nothing: a grant recorded before it is left as it is.
+      if (!req.credentials_at || !this.options.shadowMode) {
         await this.write(
           'gca.credentials.grant',
           email,
@@ -325,6 +329,9 @@ export class FulfilmentService {
           'CREDENTIALS',
           () => this.options.credentials.grantAccess(email),
         );
+      }
+      stage = 'LICENSE';
+      if (!req.credentials_at) {
         req.credentials_at = this.now();
         await this.knex('license_requests').where({ id }).update({
           credentials_at: req.credentials_at,
@@ -341,8 +348,7 @@ export class FulfilmentService {
         );
       }
     } catch (err) {
-      const stage: BufferStage =
-        err instanceof ShadowSkipped ? err.stage : this.firstPendingStage(req);
+      if (err instanceof ShadowSkipped) stage = err.stage;
       if (err instanceof ShadowSkipped)
         return {
           ...(await this.fail(req, stage, err)),
@@ -563,6 +569,8 @@ export class FulfilmentService {
       await this.transition(trx, id, {
         status: 'QUEUED',
         reserved_at: null,
+        // Nothing keeps a waiting person in the group: the step is to be done again.
+        credentials_at: null,
         queued_at: trx.raw('coalesce(queued_at, ?)', [now]),
         updated_at: now,
       });

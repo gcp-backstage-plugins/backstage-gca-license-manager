@@ -442,6 +442,69 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     );
   });
 
+  /** Every grant of the group goes through one place: whatever removed the member since, being served puts them back. */
+  describe('the group, after a first attempt had granted it', () => {
+    it('queued by a switch, removed by the refresh, then served from the queue', async () => {
+      const s = await setup();
+      await s.holder(OTHER, ORDER);
+      const id = await s.request();
+      const g = s.holdCall(`${ORDER}/licensePool:assign`);
+      const answer = s.submit(id);
+      await g.reached;
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      g.open();
+      expect(await answer).toMatchObject({ outcome: 'QUEUED' });
+      expect(
+        await db.knex('license_requests').where({ id }).first(),
+      ).toMatchObject({ credentials_at: null });
+      await s.run('subscription-refresh');
+      expect(await s.members()).not.toContain(ME);
+      s.google.orders.get(NEXT)!.seats = 2;
+      await s.run('queue');
+      expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('buffered, removed meanwhile, then served by the retry', async () => {
+      const s = await setup();
+      const id = await s.request();
+      s.google.orders.get(ORDER)!.refusing = true;
+      expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+      await s.groups.removeMember(GROUP, ME);
+      s.google.orders.get(ORDER)!.refusing = false;
+      await s.run('buffer-retry');
+      expect(await s.records()).toHaveLength(1);
+      expect(await s.members()).toContain(ME);
+    });
+
+    it('crashed before the record, removed meanwhile, then submitted again', async () => {
+      const s = await setup();
+      const id = await s.request();
+      await db.knex.raw(`
+        CREATE FUNCTION crash() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'crash'; END $$;
+        CREATE TRIGGER crash BEFORE INSERT ON license_assignments FOR EACH ROW EXECUTE FUNCTION crash()`);
+      await s.submit(id);
+      await db.knex.raw('DROP TRIGGER crash ON license_assignments');
+      await s.groups.removeMember(GROUP, ME);
+      expect(await s.submit(id)).toMatchObject({ outcome: 'ASSIGNED' });
+      expect(await s.members()).toContain(ME);
+    });
+  });
+
+  it('keeps the member whose request a worker holds', async () => {
+    const s = await setup();
+    await s.groups.addMember(GROUP, ME);
+    await db.knex('license_requests').insert({
+      user_email: ME,
+      status: 'DRAFT',
+      duration_code: '3M',
+      processing_until: new Date(Date.now() + 60_000),
+    });
+    await s.run('subscription-refresh');
+    expect(await s.members()).toContain(ME);
+  });
+
   describe('a record already left on the previous order', () => {
     /** `NEXT` current, one record still on `ORDER`, its holder dropped from the group as before the fix. */
     async function stranded(
@@ -523,6 +586,22 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
         await expectLicensedOnNext(s);
       },
     );
+
+    it('a requeue leaves an owner of the group in it', async () => {
+      const s = await stranded(1);
+      await s.holder(OTHER, NEXT);
+      s.google.orders.get(ORDER)!.gone = true;
+      const listMembers = s.groups.listMembers.bind(s.groups);
+      jest.spyOn(s.groups, 'listMembers').mockImplementation(async group =>
+        (await listMembers(group)).map(m => ({
+          ...m,
+          roles: m.email === ME ? ['OWNER' as const] : m.roles,
+        })),
+      );
+      await s.run('subscription-refresh');
+      expect(await s.records()).toEqual([]);
+      expect(await s.members()).toContain(ME);
+    });
 
     it('keeps the approval of the request that got the license', async () => {
       const s = await setup();

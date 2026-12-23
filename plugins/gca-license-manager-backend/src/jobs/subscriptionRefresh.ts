@@ -631,7 +631,20 @@ export function createSubscriptionRefreshJob(
   /** After the commit: roles revoked (best effort) and the position told (oracle: subscription.go:155, 296). */
   async function afterRequeue(users: string[], at: Date) {
     if (users.length === 0) return;
-    for (const email of users) {
+    // An owner or manager added by hand stays (spec §7.3). Roles unknown: nobody is removed here, the reconciliation
+    // removes the members left without a license.
+    let members: string[] = [];
+    try {
+      const privileged = new Set(
+        (await opts.credentials.listPrincipals())
+          .filter(p => p.role !== 'MEMBER')
+          .map(p => p.email),
+      );
+      members = users.filter(email => !privileged.has(email));
+    } catch (e) {
+      logger.warn(`group roles not read after a requeue: ${String(e)}`);
+    }
+    for (const email of members) {
       try {
         await guardedShadowWrite({
           shadowMode: opts.shadowMode,
