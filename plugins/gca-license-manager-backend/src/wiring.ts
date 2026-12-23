@@ -172,17 +172,6 @@ export function createGcaServices(opts: {
   });
   const credentials = selectCredentials(config, extensions, gcpCore);
   const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
-  const fulfilment = new FulfilmentService({
-    knex,
-    procurement,
-    credentials,
-    audit,
-    logger,
-    shadowMode: config.shadowMode,
-    durations: config.policy.durations,
-    bufferMaxAttempts: config.policy.bufferMaxAttempts,
-    now: opts.now,
-  });
   const removal = new LicenseRemoval({
     knex,
     procurement,
@@ -207,6 +196,34 @@ export function createGcaServices(opts: {
     now: opts.now,
     audit,
   });
+  const roster = new AdminRoster({
+    groups: gcpCore.clients.cloudIdentityGroups,
+    groupsSimulated: gcpCore.settings?.clientsMode === 'simulated',
+    catalog: opts.catalog,
+    roles: config.roles,
+    logger,
+  });
+  const adminAlerts = new NoticeOutbox({
+    knex,
+    notifier,
+    roster,
+    events: config.notifications.events,
+    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
+    retentionDays: config.retention.notificationsDays,
+    logger,
+  });
+  const fulfilment = new FulfilmentService({
+    knex,
+    procurement,
+    credentials,
+    audit,
+    logger,
+    shadowMode: config.shadowMode,
+    durations: config.policy.durations,
+    bufferMaxAttempts: config.policy.bufferMaxAttempts,
+    now: opts.now,
+    adminAlerts,
+  });
   let directory = extensions.directory;
   if (!directory)
     directory =
@@ -225,22 +242,6 @@ export function createGcaServices(opts: {
     codePattern: config.policy.eligibility.codePattern,
     shadowMode: config.shadowMode,
     directorySource,
-  });
-  const roster = new AdminRoster({
-    groups: gcpCore.clients.cloudIdentityGroups,
-    groupsSimulated: gcpCore.settings?.clientsMode === 'simulated',
-    catalog: opts.catalog,
-    roles: config.roles,
-    logger,
-  });
-  const adminAlerts = new NoticeOutbox({
-    knex,
-    notifier,
-    roster,
-    events: config.notifications.events,
-    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
-    retentionDays: config.retention.notificationsDays,
-    logger,
   });
   const requests = new RequestService({
     knex,

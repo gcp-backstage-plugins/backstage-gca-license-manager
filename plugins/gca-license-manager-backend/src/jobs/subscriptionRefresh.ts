@@ -225,8 +225,10 @@ export function createSubscriptionRefreshJob(
   /** Users whose license record is about to be written: never GOOGLE_ONLY, never revoked. */
   async function inFlight(at: Date): Promise<Set<string>> {
     const out = new Set<string>(
+      // One Google refused is not in flight: its access, if the group write went through, is removed (issue #101).
       (await knex('buffer_entries')
         .where({ status: 'PENDING' })
+        .whereNull('write_refused_at')
         .pluck('user_email')) as string[],
     );
     const reserved = await knex('license_requests')

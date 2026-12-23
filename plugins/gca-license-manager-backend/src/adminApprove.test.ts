@@ -2,7 +2,13 @@
 import { startWithEscalations } from './__testUtils__/escalations';
 import { failAuditOf } from './__testUtils__/auditFailure';
 import { holdPoolLock } from './__testUtils__/poolBarrier';
-import { ME, OTHER, StartOptions } from './__testUtils__/startedPlugin';
+import {
+  GROUP,
+  ME,
+  ORDER,
+  OTHER,
+  StartOptions,
+} from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
   describeWithDatabase,
@@ -23,7 +29,9 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
     await db.drop();
   });
 
-  async function start(options: Partial<StartOptions> = {}) {
+  async function start(
+    options: Partial<StartOptions> & { directoryId?: string } = {},
+  ) {
     const plugin = await startWithEscalations(db.knex, options);
     started.push(plugin);
     return plugin;
@@ -33,6 +41,33 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
   const row = (id: number) => db.knex('license_requests').where({ id }).first();
   const audits = () =>
     db.knex('gca_audit_log').where({ action: 'request.approve' });
+  /** A waiting request stored directly, for someone the test never signs in as. */
+  const stored = async (email: string, extra: Record<string, unknown> = {}) => {
+    const [{ id }] = await db
+      .knex('license_requests')
+      .insert({
+        user_email: email,
+        status: 'PENDING_ADMIN',
+        duration_code: '1M',
+        dir_outcome: 'FUNCTIONAL_KO',
+        escalated_at: new Date(),
+        escalation_reason: 'because of reasons',
+        ...extra,
+      })
+      .returning('id');
+    return Number(id);
+  };
+  const approved = () => ({
+    decision: 'APPROVED',
+    decided_at: new Date(),
+    decision_by: ME,
+  });
+  const assignCalls = () =>
+    jest
+      .mocked(global.fetch)
+      .mock.calls.filter(([url]) => String(url).endsWith(':assign'));
+  const members = async (plugin: Plugin) =>
+    (await plugin.groups.listMembers(GROUP)).map(m => m.email);
   const licenses = () => db.knex('license_assignments').whereNull('ended_at');
   const run = async (plugin: Plugin, job = 'buffer-retry') => {
     const res = await plugin.run(job);
@@ -312,6 +347,198 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
     });
   });
 
+  describe('while Google refuses the plugin', () => {
+    it('keeps an approved request waiting, says why, and serves it once repaired', async () => {
+      const plugin = await start();
+      const id = await plugin.escalate();
+      plugin.google.assignStatus = 401;
+      const res = await plugin.approve(id);
+      expect(res.body).toMatchObject({ outcome: 'QUEUED', status: 'QUEUED' });
+      expect(res.body.message).toMatch(/Google refused/);
+      await plugin.settled();
+      expect(await mails(plugin)).toEqual(['requestApproved']);
+      expect(plugin.mails('requestApproved')[0].text).not.toMatch(/full/);
+
+      plugin.google.assignStatus = 0;
+      await run(plugin, 'queue');
+      expect(await row(id)).toMatchObject({ status: 'ASSIGNED' });
+    });
+
+    it('resumes one approval only, reports the run failed, and the others later', async () => {
+      const plugin = await start();
+      const first = await stored('first@example.com', approved());
+      const second = await stored('second@example.com', approved());
+      plugin.google.assignStatus = 401;
+      const res = await plugin.run('buffer-retry');
+      expect(res.status).toBe('FAILED');
+      expect(res.error).toMatch(/licensePool.assign/);
+      await plugin.settled();
+      expect(await row(first)).toMatchObject({ status: 'QUEUED' });
+      expect(await row(second)).toMatchObject({ status: 'PENDING_ADMIN' });
+      expect(await members(plugin)).toEqual(['first@example.com']);
+
+      plugin.google.assignStatus = 0;
+      await run(plugin);
+      expect(await row(second)).not.toMatchObject({ status: 'PENDING_ADMIN' });
+    });
+
+    it('still expires and resumes when a buffered request is refused first', async () => {
+      const plugin = await start();
+      const buffered = await plugin.escalate();
+      plugin.google.assignStatus = 503;
+      await plugin.approve(buffered);
+      const overdue = await stored('old@example.com', {
+        escalated_at: new Date(Date.now() - 30 * 86400000),
+      });
+      const left = await stored('left@example.com', approved());
+      await db
+        .knex('escalation_expiry')
+        .insert({ id: 1, active_since: new Date(0) });
+      plugin.google.assignStatus = 401;
+
+      const res = await plugin.run('buffer-retry');
+      await plugin.settled();
+      expect(res).toMatchObject({ status: 'FAILED', summary: { expired: 1 } });
+      expect(await row(overdue)).toMatchObject({ status: 'EXPIRED' });
+      expect(await row(left)).toMatchObject({ status: 'QUEUED' });
+    });
+  });
+
+  it('asks Google about an interrupted approval whose order was replaced', async () => {
+    const plugin = await start();
+    const id = await plugin.escalate();
+    plugin.google.licensed.add(OTHER);
+    await decided(id, {
+      reserved_at: new Date(),
+      reserved_order: 'billingAccounts/BA/orders/earlier',
+    });
+    await run(plugin);
+    expect(await row(id)).toMatchObject({ status: 'ASSIGNED' });
+    expect(assignCalls()).toEqual([]);
+  });
+
+  it('queues an approval interrupted long ago whose seat was taken meanwhile', async () => {
+    const plugin = await start();
+    const id = await plugin.escalate();
+    plugin.google.seats = 1;
+    plugin.google.licensed.add('someone@example.com');
+    await decided(id, {
+      reserved_at: new Date(Date.now() - 16 * 60 * 1000),
+      reserved_order: ORDER,
+    });
+    await run(plugin);
+    expect(await row(id)).toMatchObject({ status: 'QUEUED' });
+    expect(assignCalls()).toEqual([]);
+  });
+
+  it('gives up the run at the first approval a busy pool holds back', async () => {
+    const plugin = await start();
+    await stored('first@example.com', approved());
+    await stored('second@example.com', approved());
+    const lock = await holdPoolLock(db.knex);
+    const summary = await run(plugin);
+    await lock.release();
+    expect(summary).toMatchObject({ resumed: 0 });
+    expect(
+      plugin.state.logged.filter(l => l.includes('not processed yet')),
+    ).toHaveLength(1);
+  }, 60_000);
+
+  it('never expires an approved request that nothing processed', async () => {
+    const plugin = await start();
+    const id = await stored('old@example.com', {
+      ...approved(),
+      escalated_at: new Date(Date.now() - 30 * 86400000),
+      processing_until: new Date(Date.now() + 60_000),
+    });
+    await db
+      .knex('escalation_expiry')
+      .insert({ id: 1, active_since: new Date(0) });
+    expect(await run(plugin)).toMatchObject({ expired: 0 });
+    expect(await row(id)).toMatchObject({ status: 'PENDING_ADMIN' });
+  });
+
+  it('does not expire a request approved while the job was at it', async () => {
+    const plugin = await start();
+    const id = await stored('old@example.com', {
+      escalated_at: new Date(Date.now() - 30 * 86400000),
+    });
+    await db
+      .knex('escalation_expiry')
+      .insert({ id: 1, active_since: new Date(0) });
+    // The job reads the request as undecided, then waits on its row while the decision commits.
+    const decision = await db.knex.transaction();
+    await decision('license_requests').where({ id }).update(approved());
+    const job = plugin.run('buffer-retry');
+    let blocked = 0;
+    for (let i = 0; blocked === 0 && i < 1000; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const { rows } = await db.knex.raw(
+        `select count(*)::int as n from pg_stat_activity
+         where datname = current_database() and wait_event_type = 'Lock'`,
+      );
+      blocked = rows[0].n;
+    }
+    await decision.commit();
+    expect(blocked).toBe(1);
+    expect((await job).summary).toMatchObject({ expired: 0 });
+    expect(await row(id)).toMatchObject({ status: 'PENDING_ADMIN' });
+  });
+
+  it('approves an account absent from a catalog, where absence proves nothing', async () => {
+    const plugin = await start({ directoryId: 'catalog' });
+    const id = await plugin.escalate();
+    plugin.directory.gone.add(OTHER);
+    const res = await plugin.approve(id);
+    expect(res.body).toMatchObject({ outcome: 'ASSIGNED' });
+    expect((await audits())[0].details_json).toMatchObject({
+      directory: 'absent',
+    });
+  });
+
+  it('leaves alone a request that moved on between its approval and its processing', async () => {
+    const plugin = await start();
+    const id = await plugin.escalate();
+    plugin.state.onApproved = () =>
+      db.knex('license_requests').where({ id }).update({ status: 'QUEUED' });
+    const res = await plugin.approve(id);
+    expect(res.body).toMatchObject({ outcome: 'PROCESSING' });
+    expect(assignCalls()).toEqual([]);
+  });
+
+  it('drops the retry of an approval e-mail once the license is active', async () => {
+    const plugin = await start();
+    const id = await plugin.escalate();
+    plugin.google.seats = 0;
+    plugin.state.mailDown = true;
+    await plugin.approve(id);
+    await plugin.settled();
+    plugin.google.seats = 5;
+    await run(plugin, 'queue');
+    plugin.state.mailDown = false;
+    await db
+      .knex('notification_outbox')
+      .update({ next_attempt_at: new Date() });
+    await run(plugin);
+    expect(await mails(plugin)).toEqual(['licenseAssigned']);
+  });
+
+  it('announces no approval for a license carried over by a change of order', async () => {
+    const plugin = await start();
+    await stored('moved@example.com', {
+      ...approved(),
+      status: 'QUEUED',
+      origin: 'MIGRATION',
+    });
+    await run(plugin);
+    expect(plugin.mails('requestApproved')).toEqual([]);
+    expect(
+      await db
+        .knex('notification_outbox')
+        .where({ event_type: 'requestApproved' }),
+    ).toEqual([]);
+  });
+
   it('refuses when the person already holds a license', async () => {
     const plugin = await start();
     const id = await plugin.escalate();
@@ -424,7 +651,7 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
     const id = await plugin.escalate();
     plugin.google.seats = 1;
     plugin.google.licensed.add(OTHER);
-    await decided(id, { reserved_at: new Date() });
+    await decided(id, { reserved_at: new Date(), reserved_order: ORDER });
     await run(plugin);
     expect(await row(id)).toMatchObject({ status: 'ASSIGNED' });
     const assigns = jest

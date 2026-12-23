@@ -28,6 +28,7 @@ import {
   lookupWithTimeout,
 } from './directory';
 import type { FulfilmentService } from './fulfilment';
+import { PoolLockTimeoutError } from './pool';
 import { logged } from './logged';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
@@ -52,6 +53,15 @@ const OUTCOMES: Record<ApprovalResult['outcome'], string> = {
     'Approved, but the license could not be assigned: the request is closed.',
   PROCESSING: 'Approved, being processed.',
 };
+const REFUSED_MESSAGE =
+  'Approved, but Google refused the access of the license manager: the request is kept and served once that is repaired. Check the permissions of its identity.';
+
+/** What the processing of an approval gave; `refusedBy` and `busy` stop the run that resumes several. */
+interface Processed {
+  answer: Pick<ApprovalResult, 'outcome' | 'message' | 'queuePosition'>;
+  refusedBy?: string;
+  busy?: boolean;
+}
 const DAY = 24 * 60 * 60 * 1000;
 
 type Row = Record<string, any>;
@@ -266,14 +276,18 @@ export class ApprovalsService {
     });
     if (userEmail === undefined) throw await this.undecidable(id);
     await this.hook('onApproved', { requestId: id, userEmail, actor, at });
-    const processed = await this.process(id, userEmail, actor, actor);
-    return { ...(await this.detail(actor, id)), ...processed };
+    const { answer } = await this.process(id, userEmail, actor, actor);
+    return { ...(await this.detail(actor, id)), ...answer };
   }
 
-  /** The approved requests nothing processed: a stop or a busy pool right after the decision. */
-  async resume(): Promise<number> {
+  /**
+   * The approved requests nothing processed: a stop or a busy pool right after the decision. As the jobs do, it stops
+   * at the first refusal of the plugin's own access (each attempt grants the group), and at a busy pool (each would
+   * wait for it in turn).
+   */
+  async resume(): Promise<{ resumed: number; refusedBy?: string }> {
     const { knex, config } = this.options;
-    if (config.shadowMode) return 0;
+    if (config.shadowMode) return { resumed: 0 };
     const rows: Row[] = await knex(TABLE)
       .where({ status: 'PENDING_ADMIN', decision: 'APPROVED' })
       .where(q =>
@@ -286,10 +300,16 @@ export class ApprovalsService {
       .select('id', 'user_email', 'decision_by');
     let resumed = 0;
     for (const r of rows) {
-      const res = await this.process(Number(r.id), r.user_email, r.decision_by);
-      if (res.outcome !== 'PROCESSING') resumed++;
+      const { answer, refusedBy, busy } = await this.process(
+        Number(r.id),
+        r.user_email,
+        r.decision_by,
+      );
+      if (refusedBy) return { resumed, refusedBy };
+      if (busy) break;
+      if (answer.outcome !== 'PROCESSING') resumed++;
     }
-    return resumed;
+    return { resumed };
   }
 
   /** `actor`: the administrator waiting for the answer; none for a job. Never throws. */
@@ -298,7 +318,7 @@ export class ApprovalsService {
     email: string,
     approvedBy: string,
     actor?: string,
-  ): Promise<Pick<ApprovalResult, 'outcome' | 'message' | 'queuePosition'>> {
+  ): Promise<Processed> {
     const { fulfilment, requests, notices, logger } = this.options;
     let res;
     try {
@@ -306,7 +326,10 @@ export class ApprovalsService {
       res = await fulfilment.submit(id, { actor, from: ['PENDING_ADMIN'] });
     } catch (e) {
       logger.warn(`approved request ${id} not processed yet: ${logged(e)}`);
-      return { outcome: 'PROCESSING', message: OUTCOMES.PROCESSING };
+      return {
+        answer: { outcome: 'PROCESSING', message: OUTCOMES.PROCESSING },
+        busy: e instanceof PoolLockTimeoutError,
+      };
     }
     try {
       await requests.afterFulfilment(email, res, { approvedBy });
@@ -315,11 +338,14 @@ export class ApprovalsService {
     }
     void notices.kick();
     return {
-      outcome: res.outcome,
-      message: OUTCOMES[res.outcome],
-      ...(res.queuePosition !== undefined
-        ? { queuePosition: res.queuePosition }
-        : {}),
+      answer: {
+        outcome: res.outcome,
+        message: res.refusal ? REFUSED_MESSAGE : OUTCOMES[res.outcome],
+        ...(res.queuePosition !== undefined
+          ? { queuePosition: res.queuePosition }
+          : {}),
+      },
+      refusedBy: res.refusal?.cause,
     };
   }
 
@@ -332,8 +358,7 @@ export class ApprovalsService {
   private async accountStillThere(request: Row): Promise<string> {
     const { config, directory, directorySource, knex } = this.options;
     const email: string = request.user_email;
-    if (isExternalEmail(email, config.policy.accounts.externalEmailSuffix))
-      return 'not-asked';
+    if (this.isExternalAccount(email)) return 'not-asked';
     let account;
     try {
       account = await lookupWithTimeout(
@@ -362,7 +387,10 @@ export class ApprovalsService {
       throw conflict(
         'the directory says this account is not active: it cannot be approved, reject the request instead',
       );
-    if (account.isExternal && request.dir_snapshot_json?.isExternal !== true) {
+    if (
+      this.isExternalAccount(email, account) &&
+      request.dir_snapshot_json?.isExternal !== true
+    ) {
       await knex(TABLE)
         .where({ id: request.id, status: 'PENDING_ADMIN' })
         .whereNull('decision')
@@ -376,6 +404,15 @@ export class ApprovalsService {
       );
     }
     return activity;
+  }
+
+  /** The one place where an approval says an account is external: by its address, or by what the directory says. */
+  private isExternalAccount(
+    email: string,
+    account?: { isExternal?: boolean },
+  ): boolean {
+    const suffix = this.options.config.policy.accounts.externalEmailSuffix;
+    return isExternalEmail(email, suffix) || account?.isExternal === true;
   }
 
   /** Why a decision changed nothing: unknown, decided by someone, or closed. */

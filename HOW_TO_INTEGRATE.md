@@ -155,6 +155,9 @@ mode they are journalled, not sent. E-mails are plain text and end with `links.a
 A request that the `queue` or `buffer-retry` job ends as `FAILED` is e-mailed once to its requester and to the
 administrators (`requestFailed`).
 
+When [Google refuses the plugin](#when-google-refuses-the-plugin), the administrators are e-mailed
+(`adminAccessRefused`) with the refused call and the request it was noticed at.
+
 Nobody waits for these e-mails, nor for those about a decision on an escalated request (`requestApproved`,
 `requestRejected`, `requestExpired`): they are written in the database, then sent in the background. What cannot be sent is
 tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
@@ -242,6 +245,9 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   mode, where absence proves nothing), `503` while the directory is unavailable, and `409` once for an account that
   became external since its check, so that you read the request again. An address with the external suffix is not
   looked up.
+- While [Google refuses the plugin](#when-google-refuses-the-plugin), an approval is recorded and the request joins
+  the waiting list; the answer says so. `buffer-retry` takes up one unprocessed approval per run then, and is reported
+  `FAILED`.
 - Approving also answers `409` when the person already holds a license, and in shadow mode, where nothing can be
   approved: the request keeps waiting.
 - `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
@@ -254,7 +260,8 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   `buffer-retry` job: its user reads it on _My License_, gets a `requestExpired` e-mail and may ask again. Keep that
   job enabled. In shadow mode nothing expires. The days count from the escalation, and never from before the expiry
   started to run live: after going live, after upgrading to this version, or after setting the delay again from 0, every
-  waiting request has the full delay. A request checked before going live does not send its alert again: read the
+  waiting request has the full delay. Shortening the delay gives no such margin: at the next run, the requests already
+  older than the new delay expire. A request checked before going live does not send its alert again: read the
   waiting list when you go live.
 
 ### Start checks of a live plugin
@@ -289,8 +296,12 @@ checked again too). Unless an administrator approved the request:
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new
 requests included. It is served once its check succeeds. The `queue` run lists these request ids under `checkFailed`
-(`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is. A run retries
-five of the recorded ones at most, in turn.
+(`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is, and each run
+asks about a few others in turn (five at most, license holders and waiting people), so that accounts that always fail
+never hold the list for good (it can take several runs). A run retries the recorded ones, the least recently tried
+first, 200 at most, and stops after five failures while nothing answers. After an outage they are served in their
+order from the next `queue` run; a request submitted between the end of the outage and that run can still pass those
+recorded.
 
 With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
 (_Run now_, or within three hours) selects the order of the billing account.
@@ -301,7 +312,34 @@ What the check cannot see: gcp-core does not tell whether one of its clients is 
 your own is checked for the authentication only. If you replace `clients.cloudIdentityGroups`, still set
 `gcpCore.clients.mode: google` (your client keeps priority; the other gcp-core clients you did not replace then call
 Google). In such a setup, a grant that gcp-core refuses at run time (for example `CONFIG_INVALID` from its shadow
-boundary) ends the waiting request as `FAILED`.
+boundary) keeps the request waiting, as any [refused access](#when-google-refuses-the-plugin).
+
+### When Google refuses the plugin
+
+A role removed from the backend identity, an expired or missing credential or a disabled API must not cost anyone
+their request. When the refusal is the plugin's own:
+
+- the `queue` or `buffer-retry` run stops, is recorded `FAILED` with the refused call in `job_runs`, and leaves
+  requests, places and attempts as they are, with no seat reserved;
+- a request submitted meanwhile is answered "kept": it joins the waiting list;
+- access already given to the group for those tried (more than one person, over several runs) is not taken back at
+  once, since they may hold a license the plugin does not know. The next `subscription-refresh` (every three hours by
+  default) removes the group access of anyone without a license, plain members only, `reconcileMaxChangesPerRun`
+  changes at most; a request tried again meanwhile is given the access again until the refusal ends. It removes nothing while it finds no active
+  order, nor in the `none` credentials mode;
+- administrators are alerted once per refused call, by an e-mail (`adminAccessRefused`), an error log and an audit
+  row `google.access.refused`, until both the group write and an assignment go through again. A request already
+  reported for a call does not alert for that call again, unless the case is a certain one (below): one person Google
+  refuses does not alert at every run.
+
+Certain cases: no access token, HTTP 401, a refused read of the order or of its users, a refused group lookup, and
+`CONFIG_INVALID` from gcp-core. A 403 or a 404, on the membership or on the assignment, can also be about one person,
+for example a group policy that refuses that member. The run stops the first time. If the same request is refused
+again at a later run, one other request is tried: only a group write and an assignment that both go through prove
+that access works. The refused one ends `FAILED` when a still later run proves it again, so it stays while nobody
+else is served. Any other refusal (for example HTTP 400 for an address Google does not accept) ends that request
+only. An expired credential that gcp-core reports as "unavailable" on a group write alone cannot be told from an
+outage: it goes to the recovery buffer, as before.
 
 ### Upgrading to gcp-core 0.2.0
 

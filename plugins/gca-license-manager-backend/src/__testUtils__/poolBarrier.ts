@@ -19,7 +19,7 @@ export async function holdPoolLock(
 export async function waitForLockWaiters(knex: Knex, n: number): Promise<void> {
   for (let i = 0; i < 2000; i++) {
     const { rows } = await knex.raw(
-      "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted",
+      "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())",
     );
     if (rows[0].n >= n) return;
     await new Promise(r => setImmediate(r));

@@ -78,8 +78,9 @@ export function createEscalationStep(opts: EscalationStepOptions) {
     });
   }
 
+  /** `refusedBy`: the resumption met a refusal of the plugin's own access. */
   return async () => {
-    const resumed = await opts.approvals.resume();
+    const { resumed, refusedBy } = await opts.approvals.resume();
     const at = now();
     const before = await cutoff(at);
     let expired = 0;
@@ -102,6 +103,6 @@ export function createEscalationStep(opts: EscalationStepOptions) {
         }
       }
     }
-    return { resumed, expired };
+    return { summary: { resumed, expired }, refusedBy };
   };
 }

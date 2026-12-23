@@ -8,6 +8,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
   effectiveAvailableSeats,
+  holdsReservation,
   PRIORITY_BUFFERED,
   PRIORITY_NORMAL,
   queuePositions,
@@ -18,9 +19,12 @@ import { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { Knex } from 'knex';
 import { ProcurementClient, ProcurementError } from '../procurement/client';
+import { AccessRefusal, accessRefusal } from './accessRefusal';
 import { CredentialsError } from './credentials';
+import { errorText } from './logText';
+import type { NoticeOutbox } from './noticeOutbox';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
-import { guardedShadowWrite } from './writes';
+import { auditIn, guardedShadowWrite } from './writes';
 import { needsNewCheck } from './checkSource';
 
 export { POOL_LOCK } from './pool';
@@ -28,6 +32,24 @@ export { POOL_LOCK } from './pool';
 // oracle: internal/service/fulfil.go:216
 export const SHADOW_FAILURE_MESSAGE =
   'The license manager runs in read-only shadow mode: it does not assign licenses yet. Nothing was granted and your request is closed; submit a new one once licenses are assigned.';
+
+export const ACCESS_REFUSED_MESSAGE =
+  'Google refused the access of the license manager. Your request is validated and kept: it is served once that is repaired, you have nothing to do.';
+
+/** Actor of the administrator alert for a refused access. */
+export const FULFILMENT_ACTOR = 'system:fulfilment';
+
+export interface SubmitOptions {
+  actor?: string;
+  priority?: number;
+  /**
+   * The request was refused while others got through, earlier and again now: a refusal that may be about one person
+   * ends it.
+   */
+  endIfAboutOne?: boolean;
+  /** Claim the request only while it is in one of these statuses. */
+  from?: RequestStatus[];
+}
 
 /** How long a worker's claim on a request lasts (a crashed worker frees it after this). */
 export const CLAIM_TTL_MS = 2 * 60 * 1000;
@@ -71,6 +93,16 @@ export interface FulfilResult {
    * internal/service/fulfil.go:42-43,233,285 at 1cb8855). A retry that stays where it was sends nothing.
    */
   newly?: boolean;
+  /**
+   * Google refused the plugin's own access, or may have: the request is kept (waiting list, or buffer) with no
+   * attempt counted and no seat reserved (issue #101).
+   */
+  refusal?: AccessRefusal;
+  /**
+   * This attempt made both the group write and the license assignment, and both went through: the only proof that a
+   * refusal of another request is about its person.
+   */
+  provesAccess?: boolean;
 }
 
 export interface FulfilmentOptions {
@@ -85,6 +117,8 @@ export interface FulfilmentOptions {
   now?: () => Date;
   /** How long the seat reservation waits for the pool lock (default `POOL_LOCK_WAIT_MS`); then `PoolLockTimeoutError`. */
   lockWaitMs?: number;
+  /** Where the administrators are told of a refused access; without it, only the error log. */
+  adminAlerts?: Pick<NoticeOutbox, 'alert'>;
   /** Whether Google already licenses the user on the order (pool snapshot); unknown = false. */
   isLicensed?: (subscriptionId: string, email: string) => Promise<boolean>;
 }
@@ -200,11 +234,7 @@ export class FulfilmentService {
    * Runs the pipeline for a request ready to be fulfilled: DRAFT with a directory OK, approved escalation, QUEUED
    * (queue served) or BUFFERED (retry).
    */
-  async submit(
-    requestId: number,
-    /** `from`: claim the request only while it is in one of these statuses. */
-    opts: { actor?: string; priority?: number; from?: RequestStatus[] },
-  ): Promise<FulfilResult> {
+  async submit(requestId: number, opts: SubmitOptions): Promise<FulfilResult> {
     const req = await this.claim(requestId, opts.from);
     if (!req) throw new RequestClaimError(requestId);
     try {
@@ -274,7 +304,7 @@ export class FulfilmentService {
 
   private async fulfil(
     req: RequestRow,
-    opts: { actor?: string; priority?: number },
+    opts: SubmitOptions,
   ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
     const id = Number(req.id);
     const email = req.user_email;
@@ -294,15 +324,17 @@ export class FulfilmentService {
     // A seat reserved in the pool of a previous order says nothing about this one.
     if (req.reserved_order && req.reserved_order !== current.id)
       req.reserved_at = null;
+    // Nor does one older than the stale delay (`holdsReservation`): the seat may be taken since, so it is asked again.
+    if (req.reserved_at && !this.stillReserved(req)) req.reserved_at = null;
 
     let alreadyLicensed = false;
     try {
       alreadyLicensed = await this.isLicensed(req, current.id);
     } catch (err) {
-      if (isRetryable(err))
-        return this.toBuffer(req, this.firstPendingStage(req), err);
-      if (await this.switchedFrom(current.id)) return ORDER_SWITCHED;
-      return this.fail(req, this.firstPendingStage(req), err);
+      // A refusal from an order replaced meanwhile says nothing about the new one.
+      if (!isRetryable(err) && (await this.switchedFrom(current.id)))
+        return ORDER_SWITCHED;
+      return this.failed(req, this.firstPendingStage(req), err, opts);
     }
     if (!alreadyLicensed && !req.reserved_at) {
       let full: boolean | typeof ORDER_SWITCHED;
@@ -311,9 +343,10 @@ export class FulfilmentService {
       } catch (err) {
         // A busy pool changes nothing: recording a buffer would itself need the lock (defect class 3).
         if (err instanceof PoolLockTimeoutError) throw err;
-        return isRetryable(err)
-          ? this.toBuffer(req, this.firstPendingStage(req), err)
-          : this.fail(req, this.firstPendingStage(req), err);
+        // A refusal from an order replaced meanwhile says nothing about the new one.
+        if (!isRetryable(err) && (await this.switchedFrom(current.id)))
+          return ORDER_SWITCHED;
+        return this.failed(req, this.firstPendingStage(req), err, opts);
       }
       if (full === ORDER_SWITCHED) return ORDER_SWITCHED;
       if (full) return this.toQueue(req, priority);
@@ -321,6 +354,8 @@ export class FulfilmentService {
       req.reserved_order = current.id;
     }
 
+    // Both writes are made here, unless Google already licenses the user.
+    const provesAccess = !alreadyLicensed;
     let stage: BufferStage = 'CREDENTIALS';
     try {
       // Always granted, also after an earlier attempt did (the grant is idempotent): the member may have been removed
@@ -359,12 +394,119 @@ export class FulfilmentService {
           ...(await this.fail(req, stage, err)),
           message: SHADOW_FAILURE_MESSAGE,
         };
-      if (isRetryable(err)) return this.toBuffer(req, stage, err);
       // A refusal from an order replaced meanwhile says nothing about the new one.
-      if (await this.switchedFrom(current.id)) return ORDER_SWITCHED;
-      return this.fail(req, stage, err);
+      if (!isRetryable(err) && (await this.switchedFrom(current.id)))
+        return ORDER_SWITCHED;
+      return this.failed(req, stage, err, opts);
     }
-    return this.persist(req, current.id, opts.actor);
+    return this.persist(req, current.id, provesAccess, opts.actor);
+  }
+
+  /** Where a failed call leaves the request: kept, buffered for a retry, or ended. */
+  private async failed(
+    req: RequestRow,
+    stage: BufferStage,
+    err: unknown,
+    opts: SubmitOptions,
+  ): Promise<FulfilResult> {
+    const refusal = accessRefusal(err);
+    if (refusal && (refusal.certain || !opts.endIfAboutOne))
+      return this.keep(req, refusal, opts);
+    return isRetryable(err)
+      ? this.toBuffer(req, stage, err)
+      : this.fail(req, stage, err);
+  }
+
+  /**
+   * Google refused the plugin (issue #101): the person waits, nothing is counted against the request, no seat stays
+   * reserved. A new request joins the waiting list; a queued or buffered one stays where it is.
+   *
+   * Access already given to the group is not taken back here: the user may hold a license the database does not know.
+   * The reconciliation of `subscription-refresh` spares such holders and removes the access of the others. Every
+   * attempt grants it again; `credentials_at` is cleared so that nothing counts the step as standing.
+   */
+  private async keep(
+    req: RequestRow,
+    refusal: AccessRefusal,
+    opts: SubmitOptions,
+  ): Promise<FulfilResult> {
+    const id = Number(req.id);
+    req.credentials_at = null;
+    await this.recordRefusal(refusal, id);
+    const waits = req.status === 'QUEUED' || req.status === 'BUFFERED';
+    const result: FulfilResult = waits
+      ? {
+          outcome: req.status as 'QUEUED' | 'BUFFERED',
+          requestId: id,
+          message: ACCESS_REFUSED_MESSAGE,
+        }
+      : await this.toQueue(req, opts.priority ?? PRIORITY_NORMAL);
+    await inPool(this.knex, trx =>
+      trx('license_requests').where({ id }).update({
+        reserved_at: null,
+        credentials_at: null,
+        updated_at: this.now(),
+      }),
+    );
+    return { ...result, message: ACCESS_REFUSED_MESSAGE, refusal };
+  }
+
+  /**
+   * Records an open refusal. The administrators are alerted by the first one of its call. A request that was already
+   * reported for that same call opens none again, so that one person Google refuses does not alert at every run once
+   * others got through; unless the refusal is certainly the plugin's own.
+   */
+  private async recordRefusal(refusal: AccessRefusal, requestId: number) {
+    const first = await this.knex.transaction(async trx => {
+      const newForRequest = await trx('request_refusals')
+        .insert({ request_id: requestId, cause: refusal.cause })
+        .onConflict(['request_id', 'cause'])
+        .ignore()
+        .returning('cause');
+      if (newForRequest.length === 0 && !refusal.certain) return false;
+      const inserted = await trx('access_refusals')
+        .insert({ cause: refusal.cause, since: this.now() })
+        .onConflict('cause')
+        .ignore()
+        .returning('cause');
+      if (inserted.length === 0) return false;
+      await auditIn(trx).append({
+        actor: FULFILMENT_ACTOR,
+        action: 'google.access.refused',
+        target: refusal.cause,
+        dryRun: false,
+      });
+      return true;
+    });
+    if (first) await this.alertAdministrators(refusal, requestId);
+  }
+
+  /**
+   * The one place where the administrators are alerted of a refused access, once per refused call: an error log and an
+   * e-mail (the jobs also report every refused run in `job_runs`). The request is not given to the outbox as its key:
+   * two calls refused at the same request are two alerts.
+   */
+  private async alertAdministrators(refusal: AccessRefusal, requestId: number) {
+    this.options.logger.error(
+      `Google refused the license manager (${refusal.cause}) at request ${requestId}: requests are kept waiting; check the permissions of its identity (docs/iam-permissions.md)`,
+    );
+    await this.options.adminAlerts?.alert('adminAccessRefused', {
+      at: this.now(),
+      refusedCall: refusal.cause,
+      requestId,
+    });
+  }
+
+  private stillReserved(req: RequestRow): boolean {
+    return holdsReservation(
+      {
+        requestId: Number(req.id),
+        status: req.status,
+        reservedAt: new Date(req.reserved_at!),
+        licenseAt: null,
+      },
+      this.now(),
+    );
   }
 
   /**
@@ -378,8 +520,9 @@ export class FulfilmentService {
   ): Promise<boolean> {
     if (this.options.isLicensed)
       return this.options.isLicensed(subscriptionId, req.user_email);
-    // An approval that reserved its seat and stopped there may have reached Google too.
-    const interrupted = req.status === 'PENDING_ADMIN' && !!req.reserved_at;
+    // An approval that reserved a seat and stopped there may have reached Google too, however long ago and on whatever
+    // order: `reserved_order` says so also once the reservation holds nothing.
+    const interrupted = req.status === 'PENDING_ADMIN' && !!req.reserved_order;
     if (req.status !== 'BUFFERED' && !interrupted) return false;
     const users = await this.options.procurement.enumerateLicensedUsers(
       subscriptionId,
@@ -481,6 +624,7 @@ export class FulfilmentService {
   private async persist(
     req: RequestRow,
     subscriptionId: string,
+    provesAccess: boolean,
     actor?: string,
   ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
     const id = Number(req.id);
@@ -540,6 +684,14 @@ export class FulfilmentService {
       await trx('queue_entries')
         .where({ request_id: id, status: 'WAITING' })
         .update({ status: 'SERVED', left_at: now });
+      // Both writes went through: access works, a later refusal is a new incident.
+      if (provesAccess) {
+        await trx('access_refusals').del();
+        for (const table of ['queue_entries', 'buffer_entries'])
+          await trx(table)
+            .whereNotNull('write_refused_at')
+            .update({ write_refused_at: null });
+      }
       return aid;
     });
     if (assignmentId === undefined) return ORDER_SWITCHED;
@@ -547,6 +699,7 @@ export class FulfilmentService {
       outcome: 'ASSIGNED',
       requestId: id,
       assignmentId,
+      provesAccess,
       message: 'Your Gemini Code Assist license is active.',
     };
   }
@@ -650,7 +803,7 @@ export class FulfilmentService {
     });
     if (attempts >= this.options.bufferMaxAttempts) {
       this.options.logger.error(
-        `buffer entry abandoned: ${req.user_email}, stage ${stage}, ${attempts} attempts`,
+        `buffer entry abandoned: request ${id}, stage ${stage}, ${attempts} attempts`,
       );
       return {
         outcome: 'FAILED',
@@ -679,9 +832,7 @@ export class FulfilmentService {
     const now = this.now();
     if (!(cause instanceof ShadowSkipped)) {
       this.options.logger.error(
-        `request ${id} failed at ${stage}: ${
-          cause instanceof Error ? cause.message : String(cause)
-        }`,
+        `request ${id} failed at ${stage}: ${errorText(cause)}`,
       );
     }
     await this.knex.transaction(async trx => {

@@ -32,6 +32,8 @@ export function spies() {
     sent: [] as Array<{ event: string; to: string; text: string }>,
     mailDown: false,
     hookFails: false,
+    /** Runs inside `onApproved`: between the decision and the fulfilment. */
+    onApproved: undefined as undefined | (() => Promise<unknown>),
     events: [] as Array<{ name: string; requestId?: number; actor: string }>,
     logged: [] as string[],
   };
@@ -42,7 +44,10 @@ export function spies() {
   const hooks: GcaApprovalHook[] = [
     {
       id: 'spy',
-      onApproved: record('approved'),
+      onApproved: async e => {
+        await state.onApproved?.();
+        await record('approved')(e);
+      },
       onRejected: record('rejected'),
       onAssigned: record('assigned'),
     },
@@ -68,10 +73,10 @@ export function spies() {
 
 export async function startWithEscalations(
   knex: Knex,
-  options: Partial<StartOptions> = {},
+  options: Partial<StartOptions> & { directoryId?: string } = {},
 ) {
   const google = fakeGoogle();
-  const directory = fakeDirectory();
+  const directory = fakeDirectory(options.directoryId);
   const groups = createSimulatedCloudIdentityGroupsClient({
     [GROUP]: [],
     [ADMINS]: [ADMIN],
