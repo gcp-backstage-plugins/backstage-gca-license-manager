@@ -30,6 +30,19 @@ organization or a project, then bound on the billing account).
 | `roles/cloudaicompanion.user`             | each target project | use Gemini Code Assist ([Gemini Code Assist licenses](https://cloud.google.com/gemini/docs/manage-licenses)) |
 | `roles/serviceusage.serviceUsageConsumer` | each target project | consume the API of the project (spec §7.3)                                                                   |
 
+## Directory source (read only, not granted by the Terraform template)
+
+| `gcpCore.directory.mode` | What the backend needs                                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `google-workspace`       | a Workspace admin role with **Users > Read** only, on its service account, on every organizational unit; the Admin SDK API |
+| `ldap`                   | a read-only bind account that sees every person; LDAPS (636) or StartTLS (389) from the backend to the server              |
+| `http`                   | the token or OAuth2 client of your directory API, read only                                                                |
+| `catalog`                | nothing more                                                                                                               |
+
+Details and sources: gcp-core's
+[IAM table](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/iam-permissions.md);
+[HOW_TO_INTEGRATE.md](../HOW_TO_INTEGRATE.md#setting-up-a-directory-source).
+
 ## Verification
 
 Every row above was read on its reference page on 2026-12-06 (`billing.accounts.get` and

@@ -13,6 +13,7 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-23 | `deps.ldapts` | `ldapts` 9.3.11 (runtime dependency of `gcp-core-node`, LDAP directory) is used now: the 7-day age gate is waived for that exact version only, the exception in `.yarnrc.yml` is removed after 2026-12-29 (#118), and the gate stays on for everything else; the same decision as gcp-core `deps.ldapts`. | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `approvals.shadow-mode` | While shadow mode is on, a waiting escalation can be rejected, but neither approved nor expired (#26, #41, #92). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `lot003.order` | LOT-003 delivers the authorised eligibility codes first (#87, #88, #89, #90; from #31), then the approval of escalations (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `approvals.self-approval` | An administrator may approve their own request; it is allowed and recorded in the audit log as such (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
