@@ -15,7 +15,9 @@ import {
 import {
   addCodesBodySchema,
   allowlistQuerySchema,
+  approvalsQuerySchema,
   gcaPermissions,
+  rejectBodySchema,
   removeCodesBodySchema,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
@@ -23,10 +25,12 @@ import type { UserIdentityResolver } from '@gcp-backstage/backstage-plugin-gcp-c
 import type { NextFunction, Request, Response } from 'express';
 import Router from 'express-promise-router';
 import type { AllowlistService } from './allowlist';
-import { fail, handle, jsonBody, parse } from './http';
+import type { ApprovalsService } from './approvals';
+import { fail, handle, jsonBody, parse, requestId } from './http';
 
 export function createAdminRouter(opts: {
   allowlist: AllowlistService;
+  approvals: ApprovalsService;
   httpAuth: HttpAuthService;
   permissions: PermissionsService;
   identity: UserIdentityResolver;
@@ -78,6 +82,36 @@ export function createAdminRouter(opts: {
       opts.allowlist.remove(
         res.locals.actor,
         parse(removeCodesBodySchema, req.body),
+      ),
+    ),
+  );
+  const approvals = requires(gcaPermissions.approvalsManage);
+  router.get(
+    '/v1/admin/approvals',
+    approvals,
+    handle((req, res) =>
+      opts.approvals.list(
+        res.locals.actor,
+        parse(approvalsQuerySchema, req.query),
+      ),
+    ),
+  );
+  router.get(
+    '/v1/admin/approvals/:id',
+    approvals,
+    handle((req, res) =>
+      opts.approvals.detail(res.locals.actor, requestId(req.params.id)),
+    ),
+  );
+  router.post(
+    '/v1/admin/approvals/:id/reject',
+    approvals,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.approvals.reject(
+        res.locals.actor,
+        requestId(req.params.id),
+        parse(rejectBodySchema, req.body),
       ),
     ),
   );

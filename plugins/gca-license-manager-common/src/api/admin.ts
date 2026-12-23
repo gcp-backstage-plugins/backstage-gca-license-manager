@@ -1,6 +1,7 @@
 /** Payloads of the administration REST API `/api/gca-license-manager/v1/admin/*` (spec §9.2). */
 import { z } from 'zod';
-import { cleanFreeText } from './schemas';
+import type { RequestStatus } from '../engine/domain';
+import { cleanFreeText, ESCALATION_REASON_MAX } from './schemas';
 
 /** Most codes one call adds. */
 export const CODES_PER_CALL = 200;
@@ -88,3 +89,122 @@ export interface RemoveCodesResult {
   removed: RemovedCode[];
   notFound: string[];
 }
+
+/** Largest page of waiting requests. */
+export const APPROVALS_PAGE_MAX = 200;
+
+const facet = z
+  .string()
+  .min(1)
+  .max(254)
+  // eslint-disable-next-line no-control-regex
+  .regex(/^[^\u0000-\u001F\u007F]*$/, 'holds a control character');
+
+/**
+ * `GET /v1/admin/approvals`: paging, sort and filters of spec §5.1. An unknown parameter is refused.
+ */
+export const approvalsQuerySchema = z.strictObject({
+  ...pageQueryShape(APPROVALS_PAGE_MAX),
+  sort: z.enum(['escalatedAt', 'email', 'duration']).default('escalatedAt'),
+  order: z.enum(['asc', 'desc']).default('asc'),
+  /** Part of the requester's e-mail. */
+  search: facet.optional(),
+  source: z.enum(['portal', 'imported']).optional(),
+  directoryOutcome: z
+    .enum(['OK', 'FUNCTIONAL_KO', 'TECHNICAL_KO', 'NONE'])
+    .optional(),
+  accountType: z.enum(['internal', 'external']).optional(),
+  businessUnit: facet.optional(),
+  division: facet.optional(),
+  site: facet.optional(),
+  /** Requested duration code. */
+  duration: facet.optional(),
+  /** Escalation date range, both days included (UTC). */
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+});
+export type ApprovalsQuery = z.infer<typeof approvalsQuerySchema>;
+
+export interface ApprovalDecision {
+  decision: 'APPROVED' | 'REJECTED';
+  at: string;
+  by: string;
+  reason: string | null;
+}
+
+/** An escalated request as an administrator decides on it. `null` reads as *Not provided*. */
+export interface ApprovalRequest {
+  id: number;
+  userEmail: string;
+  /** The caller's own request. */
+  own: boolean;
+  status: RequestStatus;
+  /** `imported`: brought by an importer, without the form or a directory check of this plugin. */
+  source: 'portal' | 'imported';
+  duration: string;
+  escalatedAt: string | null;
+  escalation: {
+    orgUnit: string | null;
+    project: string | null;
+    reason: string | null;
+    comment: string | null;
+  };
+  /** The configured questions, then the other answers stored. */
+  answers: { id: string; label: string; value: string | null }[];
+  /** What the directory said at the check: nothing is looked up when the request is read. */
+  directory: {
+    outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO' | null;
+    reasonCode: string | null;
+    reason: string | null;
+    checkedAt: string | null;
+    /** When the account values below were answered; older than `checkedAt` after an outage. */
+    answeredAt: string | null;
+    status: string | null;
+    accountType: 'internal' | 'external' | null;
+    businessUnit: string | null;
+    division: string | null;
+    site: string | null;
+    eligibilityCode: string | null;
+  };
+  decision: ApprovalDecision | null;
+  /** Earlier requests of this user, and how many were rejected. */
+  previousRequests: number;
+  previousRejections: number;
+}
+
+/** `GET /v1/admin/approvals/:id`: with the latest earlier requests of the user. */
+export interface ApprovalDetail extends ApprovalRequest {
+  history: {
+    id: number;
+    status: RequestStatus;
+    createdAt: string;
+    duration: string;
+    decision: ApprovalDecision | null;
+    failureReason: string | null;
+  }[];
+}
+
+/** `GET /v1/admin/approvals`. */
+export interface ApprovalsPage {
+  items: ApprovalRequest[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */
+export const rejectBodySchema = z.object({
+  reason: z
+    .string()
+    .transform(cleanFreeText)
+    .pipe(
+      z
+        .string()
+        .min(1, 'the reason is required')
+        .max(
+          ESCALATION_REASON_MAX,
+          `at most ${ESCALATION_REASON_MAX} characters`,
+        ),
+    ),
+});
+export type RejectBody = z.infer<typeof rejectBodySchema>;

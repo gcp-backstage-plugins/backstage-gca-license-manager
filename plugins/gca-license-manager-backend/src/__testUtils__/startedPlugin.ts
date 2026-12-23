@@ -22,6 +22,8 @@ import {
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  GcaApprovalHook,
+  gcaApprovalHookExtensionPoint,
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
   GcaNotificationProvider,
@@ -104,6 +106,10 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** E-mails the directory does not know. */
+    gone: new Set<string>(),
+    /** Attributes added to every account. */
+    attributes: {} as Record<string, string>,
     /** The eligibility code of every account that has one. */
     code: 'ENG1',
   };
@@ -111,7 +117,8 @@ export function fakeDirectory(id = 'hr-system') {
     state.lookups.push(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
-    const attributes: Record<string, string> = {};
+    if (state.gone.has(email)) return undefined;
+    const attributes: Record<string, string> = { ...state.attributes };
     if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
     return { email, activity: activity as 'active' | 'unknown', attributes };
@@ -127,6 +134,8 @@ export interface StartOptions {
   directory?: 'gcp-core' | 'simulated';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** Lifecycle hooks, installed as a module would. */
+  hooks?: GcaApprovalHook[];
   /** Permissions the policy refuses; every other one is allowed. */
   denied?: string[];
   logger?: LoggerService;
@@ -166,9 +175,13 @@ export async function startPlugin(
         moduleId: 'test-rules',
         register(env) {
           env.registerInit({
-            deps: { rules: gcaEligibilityRuleExtensionPoint },
-            async init({ rules }) {
+            deps: {
+              rules: gcaEligibilityRuleExtensionPoint,
+              hooks: gcaApprovalHookExtensionPoint,
+            },
+            async init({ rules, hooks }) {
               for (const rule of opts.rules ?? []) rules.addRule(rule);
+              for (const hook of opts.hooks ?? []) hooks.addHook(hook);
             },
           });
         },
