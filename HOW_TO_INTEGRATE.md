@@ -181,8 +181,11 @@ checked again too). Unless an administrator approved the request:
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new
 requests included. It is served once its check succeeds. The `queue` run lists these request ids under `checkFailed`
-(`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is. A run retries
-five of the recorded ones at most, in turn.
+(`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is, and each run
+asks about one other person in turn, so that accounts that always fail never hold the list for good (it can take
+several runs). A run retries the recorded ones, the least recently tried first, 200 at most, and stops after five
+failures while nothing answers. After an outage they are served in their order from the next `queue` run; a request
+submitted between the end of the outage and that run can still pass those recorded.
 
 With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
 (*Run now*, or within three hours) selects the order of the billing account.

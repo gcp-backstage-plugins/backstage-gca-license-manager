@@ -386,11 +386,13 @@ export class FulfilmentService {
           message: ACCESS_REFUSED_MESSAGE,
         }
       : await this.toQueue(req, opts.priority ?? PRIORITY_NORMAL);
-    await this.knex('license_requests').where({ id }).update({
-      reserved_at: null,
-      credentials_at: null,
-      updated_at: this.now(),
-    });
+    await inPool(this.knex, trx =>
+      trx('license_requests').where({ id }).update({
+        reserved_at: null,
+        credentials_at: null,
+        updated_at: this.now(),
+      }),
+    );
     return { ...result, message: ACCESS_REFUSED_MESSAGE, refusal };
   }
 

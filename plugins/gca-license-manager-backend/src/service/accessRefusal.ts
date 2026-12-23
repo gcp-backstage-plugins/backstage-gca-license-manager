@@ -22,8 +22,7 @@ export function accessRefusal(err: unknown): AccessRefusal | undefined {
     if (err.retryable) return undefined;
     const cause = `${err.operation}: HTTP ${err.status}`;
     // The pool and its users are read for the order, not for a person.
-    if (err.operation !== 'licensePool.assign')
-      return { cause, certain: true };
+    if (err.operation !== 'licensePool.assign') return { cause, certain: true };
     if (err.status === 401 || err.status === 404)
       return { cause, certain: true };
     return err.status === 403 ? { cause, certain: false } : undefined;

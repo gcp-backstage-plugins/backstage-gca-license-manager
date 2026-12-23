@@ -248,7 +248,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     },
   );
 
-  it('retries the recorded ones a few at a time, in turn', async () => {
+  it('retries every recorded one while the directory answers, five when it does not', async () => {
     google.seats = 20;
     const plugin = await live();
     const ids: number[] = [];
@@ -258,13 +258,15 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     }
     await waiting(ME);
     await plugin.run('queue');
+
+    directory.state.down = true;
     directory.state.lookups.length = 0;
-    directory.state.broken.delete(user(7));
     await plugin.run('queue');
-    // Five retries, plus one question about the holder since none of them answers.
-    expect(directory.state.lookups.filter(e => e.startsWith('user'))).toEqual(
-      [0, 1, 2, 3, 4].map(user),
-    );
+    // Five retries, then one question about the holder: nothing answers.
+    expect(directory.state.lookups.length).toBe(6);
+
+    directory.state.down = false;
+    directory.state.broken.delete(user(7));
     await plugin.run('queue');
     expect(await status(ids[7])).toBe('ASSIGNED');
   });

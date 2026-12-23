@@ -308,6 +308,22 @@ describeWithDatabase('refusal of the plugin own access (PostgreSQL 16)', () => {
     ]);
   });
 
+  it('with one seat at a time, still serves the others past the one refused', async () => {
+    google.seats = 1;
+    const plugin = await live();
+    await request(ME, 'QUEUED');
+    await request(OTHER, 'QUEUED');
+    await request(user(1), 'QUEUED');
+    google.refuseFor.set(ME, 403);
+    await plugin.run('queue');
+    await plugin.run('queue');
+    expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED', 'QUEUED']);
+    google.seats = 2;
+    // Already refused once: the next one is tried in the same run.
+    await plugin.run('queue');
+    expect(await statuses()).toEqual(['QUEUED', 'ASSIGNED', 'ASSIGNED']);
+  });
+
   it('logs no address, whatever Google or the database answer', async () => {
     const lines: string[] = [];
     const logger = mockServices.logger.mock();
