@@ -97,4 +97,42 @@ describe('GcaLicenseManagerClient', () => {
     });
     await expect(c.getStatus()).rejects.toMatchObject({ code: 'NETWORK' });
   });
+
+  // Issue #90: the administration routes.
+  it('sends the administration calls to their routes', async () => {
+    const { c, fetch } = client(async () => json(200, {}));
+    await c.getCapabilities();
+    await c.listCodes({ limit: 25, offset: 50 });
+    await c.addCodes({ codes: 'a1 b2', description: 'Team' });
+    await c.removeCodes(['a1']);
+    const base = 'http://backstage.test/api/gca-license-manager/v1/admin';
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [`${base}/capabilities`, undefined],
+      [`${base}/allowlist?limit=25&offset=50`, undefined],
+      [`${base}/allowlist`, 'POST'],
+      [`${base}/allowlist/remove`, 'POST'],
+    ]);
+    expect(fetch.mock.calls[2][1]?.body).toBe(
+      JSON.stringify({ codes: 'a1 b2', description: 'Team' }),
+    );
+    expect(fetch.mock.calls[3][1]?.body).toBe(
+      JSON.stringify({ codes: ['a1'] }),
+    );
+  });
+
+  it('keeps the details of an error, which name the codes refused', async () => {
+    const details = { field: 'codes', invalid: ['x!'] };
+    const { c } = client(async () =>
+      json(400, {
+        error: {
+          code: 'INVALID_REQUEST',
+          message: 'invalid code(s): x!',
+          details,
+        },
+      }),
+    );
+    await expect(
+      c.addCodes({ codes: 'x!', description: '' }),
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST', details });
+  });
 });

@@ -87,7 +87,11 @@ owners refuse a MANAGER membership for the backend identity.
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
 `packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the *My License* page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
-route you choose in the legacy one). Until npm publication the
+route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
+permission of one of its views sees an *Administration* link there (today the authorised codes,
+`gca.admin.allowlist.manage`), the others do not, and a direct visit tells them so. The page asks
+`GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
+Until npm publication the
 packages are consumed from git (SUITE.md §2). They depend on `@gcp-backstage/backstage-plugin-gcp-core-common`,
 `-node` (backend) and `-react` (frontend) pinned by commit: copy their three lines from the `resolutions` of this
 repository's root `package.json` into the `resolutions` of your root `package.json`, so that Yarn resolves them to the
@@ -134,8 +138,8 @@ journalled `SHADOW_SKIPPED`.
 ### Eligibility codes
 
 A request is approved automatically only if the directory gives its user a code of the plugin's list of authorised
-codes. Administrators manage that list through the REST API (the admin page is issue #90), which needs the Backstage
-permission `gca.admin.allowlist.manage`.
+codes. Administrators manage that list in the *Administration* of the plugin page (view *Approved codes*) or through
+the REST API; both need the Backstage permission `gca.admin.allowlist.manage`.
 
 **Do**: grant that permission in your permission policy to the group of the license administrators only, then add the
 codes, signed in as one of them:
@@ -152,7 +156,7 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
 - The answer lists the codes `added` and those `existing` already, which are left unchanged. One invalid code rejects
   the whole call (`400`, `error.details.invalid`).
 - `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`), with the number of
-  active licenses of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
+  active licenses and of waiting requests of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
   yours.
 - `POST` on `.../v1/admin/allowlist/remove` with `{"codes": ["<code>", "<code>"]}` (at most 200, compared without case)
   removes codes. The answer lists each as `removed` or `notFound`; an empty or over-long code rejects the whole call

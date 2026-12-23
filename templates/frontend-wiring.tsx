@@ -8,7 +8,8 @@ import gcaLicenseManagerPlugin from '@gcp-backstage/backstage-plugin-gca-license
 export const app = createApp({
   features: [gcaLicenseManagerPlugin],
 });
-//    The plugin adds its REST client and the My License page at /gca-licenses (spec §4.1). To serve the page under
+//    The plugin adds its REST client and its page at /gca-licenses (spec §4.1): My license, and the Administration
+//    (?view=admin) for the holders of an administration permission. To serve the page under
 //    another path, configure the page extension in app-config.yaml:
 //
 //    app:

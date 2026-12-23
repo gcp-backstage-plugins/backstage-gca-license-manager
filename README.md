@@ -25,14 +25,14 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet. See [Progress](#progress).
+> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, of the admin views only the authorised codes are built. See [Progress](#progress).
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
 Backstage: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer, admin operations
 (approvals, **Assign / reserve**, transfers, deviations and back-port, re-date), and observability. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released**: the domain
-core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet (see [Progress](#progress)).
+core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, of the admin views only the authorised codes are built (see [Progress](#progress)).
 
 ## What it changes, concretely
 

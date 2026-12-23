@@ -21,11 +21,8 @@ import {
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  GcaApiError,
-  GcaLicenseManagerApi,
-  gcaLicenseManagerApiRef,
-} from '../api';
+import { GcaLicenseManagerApi, gcaLicenseManagerApiRef } from '../api';
+import { day, errorText, plural } from './format';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -69,17 +66,6 @@ const LINK_LABELS: Record<string, string> = {
   help: 'Help',
   support: 'Support',
 };
-
-const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '');
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-function errorText(e: unknown): { code: string; message: string } {
-  if (e instanceof GcaApiError) return { code: e.code, message: e.message };
-  return {
-    code: 'UNKNOWN',
-    message: e instanceof Error ? e.message : String(e),
-  };
-}
 
 /** The configured links among `keys`; an empty one is hidden. */
 function Links(props: { links: Record<string, string>; keys: string[] }) {
@@ -514,7 +500,10 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
   }
 }
 
-type Actions = Omit<GcaLicenseManagerApi, 'getStatus'>;
+type Actions = Pick<
+  GcaLicenseManagerApi,
+  'createRequest' | 'submit' | 'escalate' | 'withdraw' | 'leaveQueue' | 'renew'
+>;
 
 /** New request: Submit for a draft validated and still valid, else the check again from the draft, else the wizard. */
 function DraftOrWizard(props: {

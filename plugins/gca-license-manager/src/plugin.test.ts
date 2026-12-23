@@ -15,7 +15,7 @@ describe('gca-license-manager frontend plugin', () => {
     expect(gcaLicenseManagerLegacyPlugin.getId()).toBe('gca-license-manager');
   });
 
-  it('provides the REST client and the My License page in both frontend systems', () => {
+  it('provides the REST client and the page in both frontend systems', () => {
     expect(gcaLicenseManagerPlugin.routes.root).toBeDefined();
     expect(
       [...gcaLicenseManagerLegacyPlugin.getApis()].map(f => f.api.id),
