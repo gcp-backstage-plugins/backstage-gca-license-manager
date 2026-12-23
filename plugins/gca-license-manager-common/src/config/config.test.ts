@@ -154,6 +154,28 @@ describe('readGcaConfig', () => {
       expect.objectContaining({ path: 'gcaLicenseManager.jobs.queue.cron' }),
     ]);
   });
+  it('reads the administrator groups, as catalog references or group e-mails (issue #94)', () => {
+    expect(readGcaConfig({}, { production: false }).config.roles).toEqual({
+      adminGroups: [],
+      superAdminGroups: [],
+    });
+    const roles = {
+      adminGroups: ['group:default/gca-admins', 'gca-admins@example.com'],
+      superAdminGroups: ['group:default/gca-supers'],
+    };
+    expect(
+      readGcaConfig({ roles }, { production: false }).config.roles,
+    ).toEqual(roles);
+    const wrong = readGcaConfig(
+      { roles: { adminGroups: ['user:default/someone'] } },
+      { production: false },
+    );
+    expect(wrong.issues.map(x => x.path)).toEqual([
+      'gcaLicenseManager.roles.adminGroups',
+    ]);
+    expect(wrong.fatal).toBe(false);
+  });
+
   it('keeps api_calls 10 days, job_runs 30 and notifications 90 by default (spec §7.4)', () => {
     const r = readGcaConfig(undefined, { production: false });
     expect(r.config.retention).toEqual({

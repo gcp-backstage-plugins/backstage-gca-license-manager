@@ -9,6 +9,7 @@ repository of the company that owns the Backstage instance and the Gemini Code A
 phases in order. Each step has the same shape: **Inputs**, **Do**, **Outputs**, **Stop and ask the operator if**.
 
 Rules for the agent, all phases:
+
 - You are in the **adopter's** repository, not in this one. Write only files the step names, on a branch, in a draft PR.
 - Never write a credential (key, token, client secret) in a file, a PR, a comment or a log. Google access uses the
   backend's attached identity (ADC / Workload Identity); other secrets come from the company's secret store as
@@ -22,20 +23,21 @@ Rules for the agent, all phases:
 
 ## Overview
 
-| Phase | Goal | Main output |
-|---|---|---|
-| 0 | Prerequisites are met | A go / no-go from the operator |
-| 1 | Inspect | A written inventory (no files in the repository yet) |
-| 2 | Configure | `gcaLicenseManager` block in `app-config.yaml` (shadow mode on) |
-| 3 | Grant least-privilege IAM | Terraform from `templates/terraform/`, applied by the company's CI |
-| 4 | Wire the packages | Backend and frontend wired (new or legacy frontend system) |
-| 5 | Verify | A checklist, all green or explained |
-| 6 | Leave shadow mode | The plugin becomes the writer, on the operator's decision |
-| 7 | Report upstream | An issue here, if anything general came up |
+| Phase | Goal                      | Main output                                                        |
+| ----- | ------------------------- | ------------------------------------------------------------------ |
+| 0     | Prerequisites are met     | A go / no-go from the operator                                     |
+| 1     | Inspect                   | A written inventory (no files in the repository yet)               |
+| 2     | Configure                 | `gcaLicenseManager` block in `app-config.yaml` (shadow mode on)    |
+| 3     | Grant least-privilege IAM | Terraform from `templates/terraform/`, applied by the company's CI |
+| 4     | Wire the packages         | Backend and frontend wired (new or legacy frontend system)         |
+| 5     | Verify                    | A checklist, all green or explained                                |
+| 6     | Leave shadow mode         | The plugin becomes the writer, on the operator's decision          |
+| 7     | Report upstream           | An issue here, if anything general came up                         |
 
 ## Phase 0. Prerequisites
 
 **Do**: confirm with the operator, in writing:
+
 1. The Backstage instance runs the **New Backend System** on a release compatible with `backstage.json` of this
    repository, on **PostgreSQL** (SQLite is not supported).
 2. Sign-in resolves users by **e-mail** (the lowercased e-mail is the license key), and the permission framework is
@@ -49,14 +51,14 @@ Rules for the agent, all phases:
 
 Read only. Record a source for each fact (file, command output, or "told by the operator on <date>").
 
-| Item | How to find it | Stop and ask if |
-|---|---|---|
-| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy) | the backend still uses the legacy system |
-| Database | `backend.database` in `app-config*.yaml` | not PostgreSQL |
-| Directory source | the catalog `User` entities and their annotations, or an HTTP directory | eligibility attributes (status, code, business unit) are unknown |
-| Billing account and GCA orders | `gcloud billing accounts list`; the operator | several billing accounts hold GCA orders |
-| Target groups and projects | the IaC of the landing zone | no group is bound to `roles/cloudaicompanion.user` |
-| Mail | the company's SMTP relay or Backstage notifications | none is allowed |
+| Item                                            | How to find it                                                                                                                                | Stop and ask if                                                  |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy) | the backend still uses the legacy system                         |
+| Database                                        | `backend.database` in `app-config*.yaml`                                                                                                      | not PostgreSQL                                                   |
+| Directory source                                | the catalog `User` entities and their annotations, or an HTTP directory                                                                       | eligibility attributes (status, code, business unit) are unknown |
+| Billing account and GCA orders                  | `gcloud billing accounts list`; the operator                                                                                                  | several billing accounts hold GCA orders                         |
+| Target groups and projects                      | the IaC of the landing zone                                                                                                                   | no group is bound to `roles/cloudaicompanion.user`               |
+| Mail                                            | the company's SMTP relay or Backstage notifications                                                                                           | none is allowed                                                  |
 
 ## Phase 2. Configure
 
@@ -64,9 +66,9 @@ Read only. Record a source for each fact (file, command output, or "told by the 
 into the adopter's `app-config.yaml` (or a production overlay), keep `shadowMode: true`, set `gcp.mode: live` (with
 `gcpCore.clients.mode: google`, else gcp-core's authentication stays simulated and Google refuses every call), the
 billing account from an environment variable, the directory mode (`gcp-core` reads the directory configured in the
-`gcpCore` block; `directory.fieldMapping` names its attributes) and the credentials mode with its `groups`, the links (absolute `https`, empty
+`gcpCore` block; `directory.fieldMapping` names its attributes) and the credentials mode with its `groups`, the administrator groups ([Who is told](#who-is-told-the-administrators)), the links (absolute `https`, empty
 = hidden; placeholder domains refuse to start in production), the `retention` days of the operational tables, and the `jobs` schedules only where the built-in ones
-do not suit (every job runs once at a time across replicas; *Run now* needs `gca.superadmin.jobs.trigger`). Every key
+do not suit (every job runs once at a time across replicas; _Run now_ needs `gca.superadmin.jobs.trigger`). Every key
 is commented in the template.
 
 **Stop and ask the operator if**: an eligibility rule, a duration list or a link is not known.
@@ -85,7 +87,7 @@ owners refuse a MANAGER membership for the backend identity.
 
 **Do**: add `@gcp-backstage/backstage-plugin-gca-license-manager-backend` to `packages/backend` and wire it as in
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
-`packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the *My License* page is served
+`packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the _My License_ page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
 route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
 permission of one of its views sees an *Administration* link there (today the authorised codes,
@@ -107,7 +109,7 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 - `GET /api/gca-license-manager/v1/health` answers `200` without credentials.
 - A signed-in user (with `gca.license.self.read`) gets `200` from `GET /api/gca-license-manager/v1/me/status`;
   their catalog `User` entity needs `spec.profile.email` (the license key is that e-mail, lowercased).
-- An admin sees the *Shadow mode* badge on the *My license* page while `shadowMode` is on (`GET /v1/me/status`
+- An admin sees the _Shadow mode_ badge on the _My license_ page while `shadowMode` is on (`GET /v1/me/status`
   reports it to administrators only, so other users never see it).
 - The subscriptions history lists the GCA orders of the billing account, and only them (`🚧 Planned`, LOT-004).
 - The deviations list matches what the current tool shows (`🚧 Planned`, LOT-003).
@@ -134,6 +136,32 @@ the administrators are alerted by an audit row `notification.unreachable` (and a
 recipient and notice until one gets through (an alert whose audit row could not be stored is raised again at the next
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
+
+### Who is told: the administrators
+
+`gcaLicenseManager.roles.adminGroups` lists the groups whose members are e-mailed when a request waits for a decision
+(`adminNewEscalation`); members of `roles.superAdminGroups` are left out. An entry is a catalog group reference
+(`group:default/name`: the `spec.profile.email` of its members, read from the catalog) or a Cloud Identity group e-mail
+(read through the gcp-core groups client, which needs `gcpCore.clients.mode: google`, also with `credentials.mode:
+none`; the backend identity must be allowed to list its members). Nested groups are followed, the read is kept 15
+minutes (1 minute after a failure), and each address gets its own e-mail. Whoever can write the catalog groups you name
+chooses who receives these e-mails, which quote what requesters typed: name only groups whose definition you control.
+
+A group that cannot be read hides nobody else: those read are told, the others once the read succeeds. When a super
+administrator group cannot be read, its members last read stay excluded; if it was never read, nobody is excluded, so
+that an escalation does not go unseen.
+
+With no recipient (nothing configured, a simulated groups client, only super admins, or a failed read) the request
+goes through all the same: an error is logged (once an hour), nothing is journalled as sent, and the alert waits. One address receives at most 10
+alerts of one kind an hour; the tenth says so, the next ones are journalled `SHADOW_SKIPPED` with the reason. In shadow
+mode they are journalled, not sent. E-mails are plain text and end with `links.adminGuide`.
+
+A request that the `queue` or `buffer-retry` job ends as `FAILED` is e-mailed once to its requester and to the
+administrators (`requestFailed`).
+
+Nobody waits for these e-mails: they are written in the database, then sent in the background. What cannot be sent is
+tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
+`buffer-retry` run, so keep one of them enabled.
 
 ### Eligibility codes
 
@@ -181,7 +209,7 @@ A live plugin with no code that can approve anyone (an empty list, codes seeded 
 
 While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
 as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is
-still answered as usual: *Directory KO*, with the escalation to the administrators; its user can check again once the
+still answered as usual: _Directory KO_, with the escalation to the administrators; its user can check again once the
 codes are there.
 
 ### Start checks of a live plugin
@@ -190,14 +218,14 @@ With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming
 value, unless it has real access and real providers, on a gcp-core that sends its writes. It reads the effective
 values, defaults included (also without a `gcpCore` block):
 
-| Setup | Refused for | Change |
-| --- | --- | --- |
-| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
-| `gcpCore.clients.mode` is `simulated` | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google` |
-| `gcpCore.shadowMode` is `true` (its default) | `credentials.mode: cloud-identity-groups`: every group write would be refused | `gcpCore.shadowMode: false` |
-| `gcaLicenseManager.directory.mode` is `simulated` (its default) | every setup without a directory module of your own | `gcaLicenseManager.directory.mode: gcp-core` |
-| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override) | every setup without a directory module of your own | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override |
-| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override) | every setup without a notification module of your own | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override |
+| Setup                                                                                                                       | Refused for                                                                                                       | Change                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused                                                                 | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
+| `gcpCore.clients.mode` is `simulated`                                                                                       | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google`                                                                                             |
+| `gcpCore.shadowMode` is `true` (its default)                                                                                | `credentials.mode: cloud-identity-groups`: every group write would be refused                                     | `gcpCore.shadowMode: false`                                                                                                |
+| `gcaLicenseManager.directory.mode` is `simulated` (its default)                                                             | every setup without a directory module of your own                                                                | `gcaLicenseManager.directory.mode: gcp-core`                                                                               |
+| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override)                 | every setup without a directory module of your own                                                                | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override                                                   |
+| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override)                   | every setup without a notification module of your own                                                             | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override                        |
 
 The eligibility codes added with the simulated directory (`added_by: system:simulator` in
 `allowed_eligibility_codes`) count only with it, in shadow mode; a live plugin adds none.
@@ -210,7 +238,7 @@ checked again too). Unless an administrator approved the request:
 
 - a draft is checked again when its user comes back to submit it;
 - a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
-  directory refuses it, it moves to the *Directory KO* state with the reason, leaves the list and the user is told; if the
+  directory refuses it, it moves to the _Directory KO_ state with the reason, leaves the list and the user is told; if the
   directory does not answer, it keeps its place and is tried again.
 
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
@@ -220,7 +248,7 @@ requests included. It is served once its check succeeds. The `queue` run lists t
 five of the recorded ones at most, in turn.
 
 With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
-(*Run now*, or within three hours) selects the order of the billing account.
+(_Run now_, or within three hours) selects the order of the billing account.
 
 A plugin in shadow mode always starts, fully simulated included (local demo).
 

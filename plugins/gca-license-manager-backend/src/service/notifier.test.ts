@@ -267,6 +267,28 @@ describeWithDatabase('Notifier (PostgreSQL 16)', () => {
     });
   });
 
+  it('logs the class of a delivery failure and the request, never the text of the provider', async () => {
+    const logger = mockServices.logger.mock();
+    const n = new Notifier({
+      knex: db.knex,
+      send: sendThroughExtension({
+        id: 'x',
+        send: async () => {
+          throw new TypeError('550 rejected <a@example.com>');
+        },
+      }),
+      logger,
+      shadowMode: false,
+      events: allOn,
+      links: { userGuide: '' },
+    });
+    await n.notify('licenseAssigned', { email: 'a@example.com', at }, 42);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('@');
+    expect(logger.warn).toHaveBeenCalledWith(
+      'notification licenseAssigned not delivered (request 42): TypeError',
+    );
+  });
+
   it('sends nothing for a disabled event or in shadow mode, and says so', async () => {
     const send = jest.fn(async () => undefined);
     const off = new Notifier({
