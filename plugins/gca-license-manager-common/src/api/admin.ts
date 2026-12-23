@@ -47,3 +47,15 @@ export interface AllowedCodesPage {
   limit: number;
   offset: number;
 }
+
+/**
+ * `DELETE /v1/admin/allowlist/:code`. Removing a code revokes nothing: the directory re-check flags the holders, and
+ * a waiting or delayed request is served as checked, unless no real directory had answered its check.
+ */
+export interface RemoveCodeResult {
+  removed: string;
+  /** Active licenses whose holder's code this is. */
+  activeLicenses: number;
+  /** Waiting and delayed requests checked with this code. */
+  waitingRequests: number;
+}

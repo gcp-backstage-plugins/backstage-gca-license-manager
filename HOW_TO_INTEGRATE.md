@@ -154,7 +154,12 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
 - `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`), with the number of
   active licenses of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
   yours.
-- Every change is recorded in the audit log (`allowlist.add`), where a long code is masked.
+- `DELETE` on `.../v1/admin/allowlist/<code>` (URL-encoded) removes a code (`404` when it is not listed). It revokes
+  nothing: holders keep their license until an administrator decides, and the monthly directory re-check flags them
+  `INELIGIBLE` (reserved licenses are not re-checked). Waiting and delayed requests checked with the code are still
+  served; those no real directory had checked are checked again. The answer counts both, without naming anyone
+  (`activeLicenses`, `waitingRequests`).
+- Every change is recorded in the audit log (`allowlist.add`, `allowlist.remove`), where a long code is masked.
 
 Adding a code does not evaluate again a request already refused or waiting: its user withdraws it and checks again.
 

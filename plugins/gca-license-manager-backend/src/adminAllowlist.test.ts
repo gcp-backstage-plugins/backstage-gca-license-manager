@@ -32,7 +32,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
   });
 
   async function start(options: Partial<StartOptions> = {}) {
-    fakeGoogle();
+    const google = fakeGoogle();
     const directory = fakeDirectory();
     const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
     const plugin = await startPlugin(
@@ -40,7 +40,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       { directory, groups },
     );
     started.push(plugin);
-    return { ...plugin, directory };
+    return { ...plugin, directory, google };
   }
 
   const rows = () => db.knex('allowed_eligibility_codes').orderBy('code');
@@ -172,6 +172,74 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     ]);
   });
 
+  it('removes a code: its holder keeps the license until the re-check flags it', async () => {
+    const { post, del, run, google } = await start();
+    google.seats = 1;
+    await run('subscription-refresh');
+    await post('/admin/allowlist').send({ codes: 'ENG1' });
+    for (const user of [ME, OTHER]) {
+      const check = await post('/me/requests', user).send(CHECK);
+      await post(`/me/requests/${check.body.requestId}/submit`, user);
+    }
+    // The next monthly check of the holder is overdue.
+    await db.knex('license_assignments').update({
+      assigned_at: new Date(Date.now() - 40 * 86_400_000),
+    });
+
+    const res = await del('/admin/allowlist/ENG1');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      removed: 'eng1',
+      activeLicenses: 1,
+      waitingRequests: 1,
+    });
+    expect(await rows()).toEqual([]);
+    expect((await audit()).map(a => [a.action, a.actor, a.target])).toEqual([
+      ['allowlist.add', ME, 'eng1'],
+      ['allowlist.remove', ME, 'eng1'],
+    ]);
+
+    await run('directory-recheck');
+    expect(await db.knex('license_assignments').first()).toMatchObject({
+      dir_check_result: 'INELIGIBLE',
+      ended_at: null,
+    });
+    expect([...google.licensed]).toEqual([ME]);
+  });
+
+  it('removes a code named in URL encoding, and masks it in the audit log', async () => {
+    const { post, del } = await start();
+    await post('/admin/allowlist').send({ codes: 'R&D/42-x?#%' });
+    const res = await del(
+      `/admin/allowlist/${encodeURIComponent('R&D/42-x?#%')}`,
+    );
+    expect(res.body).toMatchObject({ removed: 'r&d/42-x?#%' });
+    expect(await rows()).toEqual([]);
+    expect((await audit()).map(a => a.target)).toEqual([
+      'r&•••••••#%',
+      'r&•••••••#%',
+    ]);
+  });
+
+  it.each(['unknown-code', '%00'])(
+    'answers 404 when removing %s',
+    async code => {
+      const { del } = await start();
+      const res = await del(`/admin/allowlist/${code}`);
+      expect(res.status).toBe(404);
+      expect(res.body.error.code).toBe('NOT_FOUND');
+      expect(await audit()).toEqual([]);
+    },
+  );
+
+  it('keeps the code when the audit entry cannot be written', async () => {
+    const { post, del } = await start();
+    await post('/admin/allowlist').send({ codes: 'eng1' });
+    await failAuditOf(db.knex, 'allowlist.remove');
+    expect((await del('/admin/allowlist/eng1')).status).toBe(500);
+    expect(await rows()).toHaveLength(1);
+  });
+
   it.each([
     ['no code', { codes: ' ,; ' }, 'codes'],
     ['no codes field', {}, 'codes'],
@@ -223,9 +291,13 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
   });
 
   it('refuses every route without the permission, before reading the body', async () => {
-    const { post, get, anonymous } = await start({ denied: [MANAGE] });
+    const { post, get, del, anonymous } = await start({ denied: [MANAGE] });
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'ops1', added_by: 'system:test' });
     const calls = [
       get('/admin/allowlist'),
+      del('/admin/allowlist/ops1'),
       post('/admin/allowlist').send({ codes: 'eng1' }),
       post('/admin/allowlist')
         .set('content-type', 'application/json')
@@ -235,7 +307,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('FORBIDDEN');
     }
-    expect(await rows()).toEqual([]);
+    expect(await rows()).toHaveLength(1);
     const res = await anonymous().get(
       '/api/gca-license-manager/v1/admin/allowlist',
     );

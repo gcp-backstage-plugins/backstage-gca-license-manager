@@ -70,5 +70,12 @@ export function createAdminRouter(opts: {
       opts.allowlist.add(res.locals.actor, parse(addCodesBodySchema, req.body)),
     ),
   );
+  router.delete(
+    '/v1/admin/allowlist/:code',
+    allowlist,
+    handle((req, res) =>
+      opts.allowlist.remove(res.locals.actor, req.params.code),
+    ),
+  );
   return router;
 }

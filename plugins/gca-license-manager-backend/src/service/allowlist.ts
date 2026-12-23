@@ -15,6 +15,7 @@ import {
   CODES_PER_CALL,
   maskEligibilityCode,
   normalizeEligibilityCode,
+  RemoveCodeResult,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
@@ -133,6 +134,37 @@ export class AllowlistService {
       added: codes.filter(c => added.has(c)),
       existing: codes.filter(c => !added.has(c)),
     };
+  }
+
+  /** Removes a code. It revokes nothing: the answer says who the code had let in. */
+  async remove(actor: string, input: string): Promise<RemoveCodeResult> {
+    const code = normalizeEligibilityCode(input);
+    const unknown = () =>
+      new GcpCoreError('NOT_FOUND', 'this code is not in the list');
+    if (UNNAMEABLE.test(code)) throw unknown();
+    return withoutValues(async () => {
+      await this.options.knex.transaction(async trx => {
+        if (!(await trx(TABLE).where({ code }).delete())) throw unknown();
+        await auditIn(trx).append({
+          actor,
+          action: 'allowlist.remove',
+          target: maskEligibilityCode(code),
+          dryRun: false,
+        });
+      });
+      const [{ count }] = await this.options
+        .knex('license_requests')
+        .whereIn('status', ['QUEUED', 'BUFFERED'])
+        .whereRaw("lower(trim(dir_snapshot_json->>'eligibilityCode')) = ?", [
+          code,
+        ])
+        .count({ count: '*' });
+      return {
+        removed: code,
+        activeLicenses: (await this.activeLicenses([code])).get(code) ?? 0,
+        waitingRequests: Number(count),
+      };
+    });
   }
 
   /** The codes of the input, checked as typed, then stored form, once each, in order. */
