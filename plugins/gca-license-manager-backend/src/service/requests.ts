@@ -14,7 +14,7 @@ import {
   EligibilityDecision,
   EscalateBody,
   evaluateEligibility,
-  normalizeEligibilityCode,
+  eligibilityCodeForms,
   GcaConfig,
   isExternalEmail,
   lastActivity,
@@ -708,7 +708,7 @@ export class RequestService {
     answers: Record<string, string>,
     trainingCompleted: boolean,
   ): Promise<EligibilityDecision> {
-    const code = normalizeEligibilityCode(account?.eligibilityCode ?? '');
+    const code = account?.eligibilityCode?.trim().toLowerCase() ?? '';
     const allowed = code !== '' && (await this.codeAllowed(code));
     const builtIn = evaluateEligibility(
       {
@@ -745,7 +745,9 @@ export class RequestService {
   }
 
   private async codeAllowed(code: string): Promise<boolean> {
-    return !!(await this.allowedCodes().where({ code }).first());
+    return !!(await this.allowedCodes()
+      .whereIn('code', eligibilityCodeForms(code))
+      .first());
   }
 
   /** oracle: internal/service/request.go:203-215 */
