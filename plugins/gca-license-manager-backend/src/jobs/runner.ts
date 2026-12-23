@@ -22,6 +22,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { withAdvisoryLock } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import { errorText } from '../service/logText';
 
 export type JobTrigger = 'SCHEDULER' | 'MANUAL';
 export type JobStatus = 'OK' | 'FAILED' | 'SKIPPED_LOCKED';
@@ -34,6 +35,14 @@ export interface JobContext {
 }
 
 export type JobFn = (ctx: JobContext) => Promise<JobSummary>;
+
+/** A run that failed and still has something to report. */
+export class JobFailure extends Error {
+  constructor(message: string, readonly summary: JobSummary) {
+    super(message);
+    this.name = 'JobFailure';
+  }
+}
 
 export interface JobRunResult {
   job: string;
@@ -176,11 +185,14 @@ export class JobRunner {
           });
           result = { job: name, runId, status: 'OK', summary };
         } catch (e) {
-          const error = (e instanceof Error ? e.message : String(e)).slice(
-            0,
-            MAX_ERROR_LENGTH,
-          );
-          result = { job: name, runId, status: 'FAILED', error };
+          const error = errorText(e).slice(0, MAX_ERROR_LENGTH);
+          result = {
+            job: name,
+            runId,
+            status: 'FAILED',
+            error,
+            ...(e instanceof JobFailure ? { summary: e.summary } : {}),
+          };
         }
         await this.knex('job_runs')
           .where({ id: runId })
@@ -203,9 +215,9 @@ export class JobRunner {
     } catch (e) {
       // The job ran but its lock connection was lost before the run finished (gcp-core rejects after the job).
       if (!ran) throw e;
-      const error = `job lock was lost before the run ended (${
-        e instanceof Error ? e.message : String(e)
-      }); another run may have overlapped`.slice(0, MAX_ERROR_LENGTH);
+      const error = `job lock was lost before the run ended (${errorText(
+        e,
+      )}); another run may have overlapped`.slice(0, MAX_ERROR_LENGTH);
       this.logger.error(`job ${name}: ${error}`);
       await this.knex('job_runs')
         .where({ id: ran.runId })

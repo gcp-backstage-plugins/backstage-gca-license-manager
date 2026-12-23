@@ -39,6 +39,24 @@ describe('notification templates', () => {
     expect(without.text).not.toMatch(/User guide/);
   });
 
+  it('tells the administrators which call Google refused, and where to look', () => {
+    const r = renderNotification(
+      'adminAccessRefused',
+      {
+        email: 'a@example.com',
+        at,
+        toAdmin: true,
+        refusedCall: 'licensePool.get: HTTP 403',
+        requestId: 7,
+      },
+      { userGuide: '', adminGuide: 'https://docs.portal.test/gca-admin' },
+    );
+    expect(r.text).toContain('licensePool.get: HTTP 403');
+    expect(r.text).toContain('#7');
+    expect(r.text).toContain('docs/iam-permissions.md');
+    expect(r.text).toMatch(/Administrator guide: /);
+  });
+
   it('names the reason of a removal and the queue position of a displaced user', () => {
     expect(
       renderNotification(

@@ -3,6 +3,7 @@
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { GcaNotification } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import {
+  CHECK,
   fakeDirectory,
   fakeGoogle,
   GROUP,
@@ -434,6 +435,59 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
           r => r.recipient === ALICE,
         ),
       ).toHaveLength(12);
+    });
+  });
+
+  describe('Google refuses the plugin (#101)', () => {
+    /** A submission kept because a call is refused. */
+    async function refused(opts: Partial<StartOptions> = {}, email = ME) {
+      const s = await start(opts);
+      await db.knex('subscriptions').insert({
+        id: ORDER,
+        state: 'ACTIVE',
+        is_current: true,
+        seats_total: 5,
+      });
+      await db
+        .knex('allowed_eligibility_codes')
+        .insert({ code: 'eng1', added_by: 'system:test' });
+      s.google.refusePool = 403;
+      const check = await s.post('/me/requests', email).send(CHECK);
+      const id = check.body.requestId as number;
+      const submit = await s.post(`/me/requests/${id}/submit`, email).send();
+      expect(submit.body).toMatchObject({ outcome: 'QUEUED' });
+      return { ...s, id };
+    }
+
+    it('the administrators are e-mailed once per refused call', async () => {
+      const { run, to, text, id, google } = await refused();
+      expect(to('adminAccessRefused')).toEqual([ALICE, BOB]);
+      const body = text('adminAccessRefused', ALICE)!;
+      expect(body).toContain('orders.getLicensePool: HTTP 403');
+      expect(body).toContain(`#${id}`);
+      expect(body).not.toContain(ME);
+      await run('queue');
+      expect(to('adminAccessRefused')).toEqual([ALICE, BOB]);
+      // Another call refused at the same request is another alert.
+      google.refusePool = undefined;
+      google.refuseAssign = 403;
+      await run('queue');
+      expect(to('adminAccessRefused')).toEqual([ALICE, ALICE, BOB, BOB]);
+    });
+
+    it('nobody is e-mailed when the event is switched off', async () => {
+      const { to } = await refused({
+        config: {
+          ...ROLES,
+          notifications: { events: { adminAccessRefused: false } },
+        },
+      });
+      expect(to('adminAccessRefused')).toEqual([]);
+      expect(
+        await db
+          .knex('notification_outbox')
+          .where({ event_type: 'adminAccessRefused' }),
+      ).toEqual([]);
     });
   });
 

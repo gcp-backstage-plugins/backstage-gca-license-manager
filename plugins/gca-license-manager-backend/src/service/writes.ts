@@ -10,7 +10,26 @@ import {
   ShadowWriteOptions,
   ShadowWriteResult,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { Knex } from 'knex';
+import { errorText, withoutAddresses } from './logText';
+
+/** gcp-core logs the target of a write, which may be a user: the audit row keeps it, the log does not. */
+function masked(logger: LoggerService): LoggerService {
+  const meta = (m?: Parameters<LoggerService['info']>[1]) => {
+    const target = (m as { target?: unknown } | undefined)?.target;
+    return typeof target === 'string'
+      ? { ...(m as object), target: withoutAddresses(target) }
+      : m;
+  };
+  return {
+    error: (message, m) => logger.error(message, meta(m)),
+    warn: (message, m) => logger.warn(message, meta(m)),
+    info: (message, m) => logger.info(message, meta(m)),
+    debug: (message, m) => logger.debug(message, meta(m)),
+    child: m => masked(logger.child(m)),
+  };
+}
 
 export async function guardedShadowWrite<T>(
   options: ShadowWriteOptions<T>,
@@ -19,6 +38,7 @@ export async function guardedShadowWrite<T>(
   try {
     return await shadowWrite({
       ...options,
+      logger: masked(options.logger),
       write: async () => {
         const result = await options.write();
         done = { result };
@@ -28,11 +48,9 @@ export async function guardedShadowWrite<T>(
   } catch (e) {
     if (!done) throw e;
     options.logger.error(
-      `${options.action} on ${
-        options.target
-      } succeeded but its audit row was not written: ${
-        e instanceof Error ? e.message : String(e)
-      }`,
+      `${options.action} on ${withoutAddresses(
+        options.target,
+      )} succeeded but its audit row was not written: ${errorText(e)}`,
     );
     return { executed: true, result: done.result };
   }

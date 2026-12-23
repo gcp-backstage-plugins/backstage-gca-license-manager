@@ -24,6 +24,7 @@ export const GCA_EVENTS = [
   'licenseReserved',
   'adminNewEscalation',
   'requestFailed',
+  'adminAccessRefused',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
 
@@ -50,6 +51,8 @@ export interface NotificationVars {
   project?: string;
   comment?: string;
   requestId?: number;
+  /** The call Google refused and its code or status; never a person. */
+  refusedCall?: string;
   /** The last administrator alert of this kind sent to this address within the hour. */
   lastAlert?: boolean;
 }
@@ -82,6 +85,19 @@ function adminEscalation(v: NotificationVars): [string, string[]] {
       v.comment ? 'Comment:' : '',
       v.comment ? block(v.comment) : '',
       'It waits for the decision of an administrator.',
+    ],
+  ];
+}
+
+function adminAccessRefused(v: NotificationVars): [string, string[]] {
+  return [
+    'Google refuses the Gemini Code Assist license manager',
+    [
+      `Google refused a call of the license manager on ${day(v.at)}: ${inline(
+        v.refusedCall,
+      )}.`,
+      `It was noticed at request #${v.requestId}. Requests are kept waiting until the access is repaired.`,
+      'Check the permissions and the credential of the identity of the license manager (docs/iam-permissions.md of the plugin).',
     ],
   ];
 }
@@ -234,6 +250,8 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
       return requestFailed(v);
     case 'adminNewEscalation':
       return adminEscalation(v);
+    case 'adminAccessRefused':
+      return adminAccessRefused(v);
     case 'removedSubscription':
       return [
         'Your Gemini Code Assist license was not renewed: you are in the waiting list',
