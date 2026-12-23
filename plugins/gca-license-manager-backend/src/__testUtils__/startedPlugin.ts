@@ -9,8 +9,12 @@ import {
 } from '@backstage/backend-test-utils';
 import {
   BackendFeature,
+  coreServices,
   createBackendModule,
+  createServiceFactory,
+  LoggerService,
 } from '@backstage/backend-plugin-api';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createSimulatedCloudIdentityGroupsClient,
@@ -19,6 +23,8 @@ import {
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  GcaApprovalHook,
+  gcaApprovalHookExtensionPoint,
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
   GcaNotificationProvider,
@@ -43,6 +49,13 @@ export function fakeGoogle() {
     down: false,
     /** HTTP status answered to `licensePool:assign`, when set. */
     assignStatus: 0,
+    /** HTTP status refusing every assignment, or the pool read. */
+    refuseAssign: undefined as number | undefined,
+    refusePool: undefined as number | undefined,
+    /** HTTP status refusing the assignment of one e-mail. */
+    refuseFor: new Map<string, number>(),
+    /** Every e-mail an assignment was asked for. */
+    assignCalls: [] as string[],
   };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
@@ -68,6 +81,8 @@ export function fakeGoogle() {
           },
         ],
       });
+    if (url.endsWith(`${ORDER}/licensePool`) && state.refusePool)
+      return new Response('{}', { status: state.refusePool });
     if (url.endsWith(`${ORDER}/licensePool`))
       return json({
         licenseAssignmentProtocol: { manualAssignmentType: {} },
@@ -75,10 +90,14 @@ export function fakeGoogle() {
         totalLicenseCount: state.seats,
       });
     if (url.endsWith(`${ORDER}/licensePool:assign`)) {
-      if (state.assignStatus)
-        return new Response('{}', { status: state.assignStatus });
-      for (const u of JSON.parse(String(init?.body)).usernames)
-        state.licensed.add(u);
+      const users: string[] = JSON.parse(String(init?.body)).usernames;
+      state.assignCalls.push(...users);
+      const status =
+        state.assignStatus ||
+        state.refuseAssign ||
+        users.map(u => state.refuseFor.get(u)).find(Boolean);
+      if (status) return new Response('{}', { status });
+      for (const u of users) state.licensed.add(u);
       return json({});
     }
     if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`))
@@ -101,17 +120,24 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** E-mails the directory does not know. */
+    gone: new Set<string>(),
+    /** Attributes added to every account. */
+    attributes: {} as Record<string, string>,
+    /** The eligibility code of every account that has one. */
+    code: 'ENG1',
     /** Further directory attributes per e-mail. */
-    attributes: new Map<string, Record<string, string>>(),
+    attributesOf: new Map<string, Record<string, string>>(),
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
-    const attributes: Record<string, string> = {};
-    if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
+    if (state.gone.has(email)) return undefined;
+    const attributes: Record<string, string> = { ...state.attributes };
+    if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
-    Object.assign(attributes, state.attributes.get(email));
+    Object.assign(attributes, state.attributesOf.get(email));
     return { email, activity: activity as 'active' | 'unknown', attributes };
   });
   return { state, provider };
@@ -123,8 +149,21 @@ export interface StartOptions {
   shadow?: boolean;
   /** `gcaLicenseManager.directory.mode`; `simulated` is the plugin's own simulator. */
   directory?: 'gcp-core' | 'simulated';
+  /** What obtaining a Google access token answers (default: a token). */
+  accessToken?: () => Promise<string>;
+  /** `policy.eligibility.requireTrainingAttestation`; left to `policy` or the default when absent. */
+  training?: boolean;
+  /** `gcaLicenseManager.credentials.mode`; default the groups. */
+  credentials?: 'none';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** Lifecycle hooks, installed as a module would. */
+  hooks?: GcaApprovalHook[];
+  /** Permissions the policy refuses; every other one is allowed. */
+  denied?: string[];
+  logger?: LoggerService;
+  /** `gcaLicenseManager.policy`. */
+  policy?: any;
   /** A notification provider, installed as a module would. */
   notifications?: GcaNotificationProvider;
   /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
@@ -133,18 +172,21 @@ export interface StartOptions {
   features?: BackendFeature[];
   /** Further catalog entities. */
   entities?: Array<Record<string, any>>;
+  /** `gcpCore.directory`: gcp-core's own source then answers, instead of the fake provider. */
+  coreDirectory?: Record<string, any>;
 }
 
 export async function startPlugin(
   opts: StartOptions,
   fakes: {
-    directory: ReturnType<typeof fakeDirectory>;
+    /** Unused with `coreDirectory`. */
+    directory?: ReturnType<typeof fakeDirectory>;
     groups: ReturnType<typeof createSimulatedCloudIdentityGroupsClient>;
   },
 ) {
   const auth: GcpAuth = {
     mode: 'adc',
-    getAccessToken: async () => 'token',
+    getAccessToken: opts.accessToken ?? (async () => 'token'),
     getRequestHeaders: async () => ({}),
   };
   const user = (name: string, email: string) => ({
@@ -162,9 +204,13 @@ export async function startPlugin(
         moduleId: 'test-rules',
         register(env) {
           env.registerInit({
-            deps: { rules: gcaEligibilityRuleExtensionPoint },
-            async init({ rules }) {
+            deps: {
+              rules: gcaEligibilityRuleExtensionPoint,
+              hooks: gcaApprovalHookExtensionPoint,
+            },
+            async init({ rules, hooks }) {
               for (const rule of opts.rules ?? []) rules.addRule(rule);
+              for (const hook of opts.hooks ?? []) hooks.addHook(hook);
             },
           });
         },
@@ -190,7 +236,9 @@ export async function startPlugin(
       gcpCoreServiceFactory({
         overrides: {
           auth,
-          directory: fakes.directory.provider,
+          ...(opts.coreDirectory
+            ? {}
+            : { directory: fakes.directory!.provider }),
           clients: { cloudIdentityGroups: fakes.groups },
         },
       }),
@@ -206,17 +254,50 @@ export async function startPlugin(
         migrations: { skip: false },
       }).factory,
       mockServices.scheduler.mock().factory,
+      mockServices.permissions.mock({
+        authorize: async requests =>
+          requests.map(r => ({
+            result: opts.denied?.includes(r.permission.name)
+              ? AuthorizeResult.DENY
+              : AuthorizeResult.ALLOW,
+          })),
+      }).factory,
+      ...(opts.logger
+        ? [
+            createServiceFactory({
+              service: coreServices.logger,
+              deps: {},
+              factory: () => opts.logger!,
+            }),
+          ]
+        : []),
       mockServices.rootConfig.factory({
         data: {
           gcpCore: {
             shadowMode: Boolean(opts.shadow),
             clients: { mode: 'google' },
+            ...(opts.coreDirectory ? { directory: opts.coreDirectory } : {}),
           },
           gcaLicenseManager: {
             shadowMode: Boolean(opts.shadow),
             gcp: { mode: 'live', billingAccountId: 'BA' },
-            credentials: { mode: 'cloud-identity-groups', groups: [GROUP] },
+            credentials:
+              opts.credentials === 'none'
+                ? { mode: 'none' }
+                : { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
+            ...(opts.policy ? { policy: opts.policy } : {}),
+            ...(opts.training === undefined
+              ? {}
+              : {
+                  policy: {
+                    ...opts.policy,
+                    eligibility: {
+                      ...opts.policy?.eligibility,
+                      requireTrainingAttestation: opts.training,
+                    },
+                  },
+                }),
             ...opts.config,
           },
         },
@@ -235,6 +316,8 @@ export async function startPlugin(
     request(backend.server)
       .get(`${BASE}${path}`)
       .set('authorization', as(email));
+  /** Without credentials. */
+  const anonymous = () => request(backend.server);
   /** *Run now*, waiting while a run started by another job holds the lock. */
   const run = async (job: string) => {
     for (let i = 0; i < 100; i++) {
@@ -257,5 +340,5 @@ export async function startPlugin(
     await settled();
     await backend.stop();
   };
-  return { post, get, run, stop, settled };
+  return { post, get, anonymous, run, stop, settled };
 }

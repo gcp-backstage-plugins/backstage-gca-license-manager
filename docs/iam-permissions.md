@@ -16,7 +16,7 @@ contract: a new permission is added here and in the template in the same PR.
 | `consumerprocurement.licensePools.assign`                                     | billing account                                                                                         | grant a named seat (skipped in shadow mode)                                                                                                                                           | [assign](https://cloud.google.com/marketplace/docs/reference/consumerprocurement/rest/v1/billingAccounts.orders.licensePool/assign)                                 |
 | `consumerprocurement.licensePools.unassign`                                   | billing account                                                                                         | revoke a named seat (skipped in shadow mode)                                                                                                                                          | [unassign](https://cloud.google.com/marketplace/docs/reference/consumerprocurement/rest/v1/billingAccounts.orders.licensePool/unassign)                             |
 | `consumerprocurement.licensePools.enumerateLicensedUsers`                     | billing account                                                                                         | licensed users, `assignTime`, `recentUsageTime` (reconciliation, idle purge)                                                                                                          | [enumerateLicensedUsers](https://cloud.google.com/marketplace/docs/reference/consumerprocurement/rest/v1/billingAccounts.orders.licensePool/enumerateLicensedUsers) |
-| Group **MANAGER** membership (no IAM role)                                    | each target Cloud Identity group                                                                        | add, remove and list members (`credentials.mode: cloud-identity-groups`, through `gcp-core`; the list feeds the reconciliation of `subscription-refresh`); never a domain super-admin | [Cloud Identity Groups API](https://cloud.google.com/identity/docs/groups)                                                                                          |
+| Group **MANAGER** membership (no IAM role)                                    | each target Cloud Identity group                                                                        | add, remove and list members (`credentials.mode: cloud-identity-groups`, through `gcp-core`; the list feeds the reconciliation of `subscription-refresh` and, kept a few minutes, the access state of *My License*); never a domain super-admin | [Cloud Identity Groups API](https://cloud.google.com/identity/docs/groups)                                                                                          |
 | Right to list the members of a group (MEMBER, MANAGER or a group reader role) | each e-mail group of `gcaLicenseManager.roles.adminGroups` / `superAdminGroups` and their nested groups | read the administrators to e-mail (`groups.memberships.list`, through `gcp-core`); not needed for catalog group references                                                            | [memberships.list](https://cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/list)                                                                |
 | `serviceusage.services.use` on the quota project                              | `gcaLicenseManager.gcp.quotaProject` (optional)                                                         | bill the API quota to that project (`X-Goog-User-Project`)                                                                                                                            | [Quota project](https://cloud.google.com/docs/quotas/set-quota-project)                                                                                             |
 
@@ -29,6 +29,19 @@ organization or a project, then bound on the billing account).
 | ----------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `roles/cloudaicompanion.user`             | each target project | use Gemini Code Assist ([Gemini Code Assist licenses](https://cloud.google.com/gemini/docs/manage-licenses)) |
 | `roles/serviceusage.serviceUsageConsumer` | each target project | consume the API of the project (spec §7.3)                                                                   |
+
+## Directory source (read only, not granted by the Terraform template)
+
+| `gcpCore.directory.mode` | What the backend needs                                                                                                     |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `google-workspace`       | a Workspace admin role with **Users > Read** only, on its service account, on every organizational unit; the Admin SDK API |
+| `ldap`                   | a read-only bind account that sees every person; LDAPS (636) or StartTLS (389) from the backend to the server              |
+| `http`                   | the token or OAuth2 client of your directory API, read only                                                                |
+| `catalog`                | nothing more                                                                                                               |
+
+Details and sources: gcp-core's
+[IAM table](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/iam-permissions.md);
+[HOW_TO_INTEGRATE.md](../HOW_TO_INTEGRATE.md#setting-up-a-directory-source).
 
 ## Verification
 

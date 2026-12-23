@@ -14,6 +14,7 @@ import {
   EligibilityDecision,
   EscalateBody,
   evaluateEligibility,
+  eligibilityCodeForms,
   ExternalRecognition,
   GcaConfig,
   recogniseExternal,
@@ -38,7 +39,8 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
-import { isRealSource, needsNewCheck } from './checkSource';
+import type { AccessHealth } from './accessHealth';
+import { needsNewCheck } from './checkSource';
 import {
   externalAccountPolicy,
   externalSnapshot,
@@ -58,7 +60,8 @@ import {
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
-import { auditIn, SIMULATOR_ACTOR } from './writes';
+import { countingCodes } from './allowlist';
+import { auditIn } from './writes';
 
 // oracle: internal/service/request.go:145-147
 export const DIRECTORY_UNAVAILABLE_MESSAGE =
@@ -99,9 +102,14 @@ export interface RequestServiceOptions {
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
+  /** Without it the state of the target credentials is unknown. */
+  access?: AccessHealth;
 }
 
 type Row = Record<string, any>;
+
+const NOT_IN_CATALOG_REASON =
+  'Your account was not found in the catalog. Your request is kept until it is found again or an administrator decides.';
 
 interface Assessment {
   outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO';
@@ -126,6 +134,27 @@ export function stepRequest(r: Row): StepRequest {
     emailDone: !!r.email_at,
     failureReason: r.failure_reason ?? null,
   };
+}
+
+/**
+ * What the check found, `at` only when an account answered. No account: nothing old stays as current, save what the
+ * address alone says of an external one. An outage keeps the last answer, with its date.
+ */
+function snapshotColumn(a: Assessment, now: Date) {
+  const { account } = a;
+  if (account || a.external?.status === 'external')
+    return {
+      dir_snapshot_json: JSON.stringify({
+        status: account?.status,
+        site: account?.site,
+        businessUnit: account?.businessUnit,
+        eligibilityCode: account?.eligibilityCode,
+        division: account?.division,
+        ...(a.external ? externalSnapshot(a.external) : {}),
+        at: account ? now : undefined,
+      }),
+    };
+  return a.outcome === 'TECHNICAL_KO' ? {} : { dir_snapshot_json: null };
 }
 
 export class RequestService {
@@ -264,9 +293,8 @@ export class RequestService {
         renewable: now.getTime() >= opensAt.getTime(),
         renewalOpensAt: opensAt.toISOString(),
         credentials:
-          req?.credentials_at || cfg.credentials.mode === 'none'
-            ? 'OK'
-            : 'UNKNOWN',
+          (await this.options.access?.(email, new Date(active.assigned_at))) ??
+          'UNKNOWN',
       };
       return out;
     }
@@ -564,7 +592,9 @@ export class RequestService {
       };
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
-      this.options.logger.warn('enterprise directory unavailable');
+      this.options.logger.warn(
+        `enterprise directory unavailable: ${e.diagnosis}`,
+      );
       return {
         outcome: 'TECHNICAL_KO',
         decision: { eligible: true },
@@ -586,17 +616,7 @@ export class RequestService {
         a.outcome === 'TECHNICAL_KO'
           ? DIRECTORY_UNAVAILABLE_MESSAGE
           : a.decision.message ?? null,
-      ...(a.account || a.external
-        ? {
-            dir_snapshot_json: JSON.stringify({
-              status: a.account?.status,
-              site: a.account?.site,
-              businessUnit: a.account?.businessUnit,
-              eligibilityCode: a.account?.eligibilityCode,
-              ...(a.external ? externalSnapshot(a.external) : {}),
-            }),
-          }
-        : {}),
+      ...snapshotColumn(a, now),
     };
   }
 
@@ -645,6 +665,24 @@ export class RequestService {
     const answered = !external;
     const now = this.now();
     const refused = checked.outcome === 'FUNCTIONAL_KO';
+    // docs/DECISIONS.md `directory.sources`: the catalog cannot confirm a departure, an administrator decides.
+    if (
+      this.directorySource === 'gcp-core:catalog' &&
+      checked.decision.reasonCode === 'ACCOUNT_NOT_FOUND'
+    ) {
+      // The outcome and its source stay as they were: the request is checked again at the next run.
+      await this.knex('license_requests')
+        .where({ id, status: r.status })
+        .update({
+          dir_reason_code: 'ACCOUNT_NOT_FOUND',
+          dir_reason: NOT_IN_CATALOG_REASON,
+          updated_at: now,
+        });
+      return failed(
+        'its account is not in the catalog: kept for an administrator to decide',
+        answered,
+      );
+    }
     const changed = await inPool(this.knex, async trx => {
       const n = await trx('license_requests')
         .where({ id, status: r.status })
@@ -760,19 +798,17 @@ export class RequestService {
     return this.options.directorySource ?? this.options.directory.id;
   }
 
-  /**
-   * The codes that count. Those seeded with the simulated directory count only with it, in shadow mode: an earlier
-   * local run leaves them in the table.
-   */
   private allowedCodes() {
-    const codes = this.knex('allowed_eligibility_codes');
-    if (!this.options.config.shadowMode || isRealSource(this.directorySource))
-      void codes.whereNot({ added_by: SIMULATOR_ACTOR });
-    return codes;
+    return countingCodes(this.knex, {
+      shadowMode: this.options.config.shadowMode,
+      directorySource: this.directorySource,
+    });
   }
 
   private async codeAllowed(code: string): Promise<boolean> {
-    return !!(await this.allowedCodes().where({ code }).first());
+    return !!(await this.allowedCodes()
+      .whereIn('code', eligibilityCodeForms(code))
+      .first());
   }
 
   /** oracle: internal/service/request.go:203-215 */

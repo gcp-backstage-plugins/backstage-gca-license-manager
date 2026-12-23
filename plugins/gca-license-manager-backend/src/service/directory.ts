@@ -7,19 +7,41 @@ import {
   DirectoryAccount,
   DirectoryField,
   EXTERNAL_FLAG_VALUES,
+  INTERNAL_FLAG_VALUES,
+  isAllowedAccountStatus,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { GcaDirectoryProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
-import type {
+import {
   DirectoryAccount as GcpCoreDirectoryAccount,
   DirectoryActivity,
+  isGcpCoreError,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { DirectoryProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { withoutAddresses } from './logText';
 
 export class DirectoryUnavailableError extends Error {
-  constructor(message: string) {
+  /** What a log may say of the failure: a key or a step, never an address, a value or a secret. */
+  readonly diagnosis: string;
+
+  constructor(message: string, diagnosis: string = message) {
     super(message);
     this.name = 'DirectoryUnavailableError';
+    this.diagnosis = diagnosis;
   }
+}
+
+/**
+ * The error of a provider as unavailable. gcp-core's messages name the configuration key or the failing step; the
+ * text of any other error may quote an address or a credential, so a log only gets its class.
+ */
+function unavailable(e: unknown) {
+  if (e instanceof DirectoryUnavailableError) return e;
+  return new DirectoryUnavailableError(
+    e instanceof Error ? e.message : String(e),
+    isGcpCoreError(e)
+      ? withoutAddresses(`${e.code}: ${e.message}`)
+      : `${e instanceof Error ? e.name : 'error'} from the directory provider`,
+  );
 }
 
 const local = (email: string) => email.split('@')[0];
@@ -80,7 +102,7 @@ export function directoryActivity(
 ): DirectoryActivity {
   const s = status?.trim().toUpperCase() ?? '';
   if (s === '') return 'unknown';
-  return allowedStatuses.some(a => a.trim().toUpperCase() === s)
+  return isAllowedAccountStatus(s, allowedStatuses)
     ? 'active'
     : 'inactive';
 }
@@ -102,6 +124,13 @@ function gcpCoreStatus(
 const str = (v: unknown) =>
   v === undefined || v === null || v === '' ? undefined : String(v);
 
+/** The mapped external flag as said by the directory; `undefined` for a missing or unknown value. */
+function externalFlag(value: unknown): boolean | undefined {
+  const v = str(value)?.trim().toLowerCase() ?? '';
+  if (EXTERNAL_FLAG_VALUES.includes(v)) return true;
+  return INTERNAL_FLAG_VALUES.includes(v) ? false : undefined;
+}
+
 /** Adapts gcp-core's `DirectoryProvider` (SUITE.md §4) with the configured attribute names. */
 export function fromGcpCoreDirectory(
   provider: DirectoryProvider,
@@ -115,20 +144,19 @@ export function fromGcpCoreDirectory(
       try {
         account = await provider.getAccount(email);
       } catch (e) {
-        throw new DirectoryUnavailableError(
-          e instanceof Error ? e.message : String(e),
-        );
+        throw unavailable(e);
       }
       if (!account) return null;
       const a = account.attributes ?? {};
       const out: DirectoryAccount = {
         email,
-        status: str(a[mapping.status]) ?? gcpCoreStatus(account),
-        isExternal: EXTERNAL_FLAG_VALUES.includes(
-          String(a[mapping.isExternal] ?? '')
-            .trim()
-            .toLowerCase(),
-        ),
+        // Both signals: the source's `inactive` always wins, a mapped status never hides a departure.
+        status:
+          account.activity === 'inactive'
+            ? 'INACTIVE'
+            : str(a[mapping.status]) ?? gcpCoreStatus(account),
+        // Absent or unknown is not said: never read as internal.
+        isExternal: externalFlag(a[mapping.isExternal]),
         // For the directory rules of `policy.accounts`; never stored or logged.
         rawAttributes: a,
         eligibilityCode: str(a[mapping.eligibilityCode]),
@@ -156,7 +184,12 @@ export async function lookupWithTimeout(
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       ctrl.abort();
-      reject(new DirectoryUnavailableError('directory timeout'));
+      reject(
+        new DirectoryUnavailableError(
+          'directory timeout',
+          `no answer within ${timeoutMs} ms (directory.timeoutMs)`,
+        ),
+      );
     }, timeoutMs);
   });
   try {
@@ -165,10 +198,7 @@ export async function lookupWithTimeout(
       timeout,
     ]);
   } catch (e) {
-    if (e instanceof DirectoryUnavailableError) throw e;
-    throw new DirectoryUnavailableError(
-      e instanceof Error ? e.message : String(e),
-    );
+    throw unavailable(e);
   } finally {
     clearTimeout(timer);
   }

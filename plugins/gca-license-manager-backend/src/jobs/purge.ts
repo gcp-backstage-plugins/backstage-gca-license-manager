@@ -220,11 +220,6 @@ export function createPurgeJob(opts: {
       .where({ is_current: true })
       .first('id');
     if (!current) return { skipped: 'no current subscription' };
-    const users = await opts.procurement.enumerateLicensedUsers(
-      current.id,
-      'JOB',
-    );
-    const usage = new Map(users.map(u => [u.email, u.recentUsageTime]));
     const active = await knex('license_assignments')
       .whereNull('ended_at')
       .orderBy('id')
@@ -238,6 +233,30 @@ export function createPurgeJob(opts: {
         'last_usage_at',
         'admin_reserved',
       );
+    // Usage counts on the current order and on the order of each record (a record can still be on the previous one,
+    // issue #46). An order other than the current one that cannot be read proves no inactivity.
+    const usage = new Map<string, Date>();
+    const unread = new Set<string>();
+    const orders = new Set<string>([
+      current.id,
+      ...active.map(a => a.subscription_id),
+    ]);
+    for (const order of orders) {
+      try {
+        for (const u of await opts.procurement.enumerateLicensedUsers(
+          order,
+          'JOB',
+        ))
+          if (
+            u.recentUsageTime &&
+            u.recentUsageTime > (usage.get(u.email) ?? new Date(0))
+          )
+            usage.set(u.email, u.recentUsageTime);
+      } catch (e) {
+        if (order === current.id) throw e;
+        unread.add(order);
+      }
+    }
     const providerUsage = opts.usageProvider
       ? await opts.usageProvider.getLastUsageByUser(
           active.map(a => a.user_email),
@@ -269,6 +288,7 @@ export function createPurgeJob(opts: {
         opts.unusedDays * DAY_MS,
         providerUsage.get(a.user_email),
       );
+      if (reason === 'UNUSED' && unread.has(a.subscription_id)) continue;
       if (!reason) {
         kept.push({
           id: Number(a.id),

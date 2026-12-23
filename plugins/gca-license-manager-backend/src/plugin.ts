@@ -31,6 +31,7 @@ import { createJobsRouter } from './jobs/router';
 import { registerGcaJobs } from './jobs/registry';
 import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
+import { createAdminRouter } from './service/adminRouter';
 import { createMeRouter } from './service/meRouter';
 import { createGcaServices, seedSimulation } from './wiring';
 
@@ -98,7 +99,7 @@ function liveStartProblem(
         changes.push('set gcaLicenseManager.directory.mode: gcp-core');
       if (simulatedCore)
         changes.push(
-          'set gcpCore.directory.mode: catalog or http and remove any simulated directory override',
+          'set gcpCore.directory.mode: http, ldap or google-workspace (catalog is degraded) and remove any simulated directory override',
         );
     }
   }
@@ -234,12 +235,38 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             'gca-license-manager runs in shadow mode: no write to Google',
           );
         }
+        // docs/DECISIONS.md `directory.sources`: `catalog` is the degraded mode.
+        if (
+          !settings.config.shadowMode &&
+          !extensions.directory &&
+          settings.config.directory.mode === 'gcp-core' &&
+          gcpCore.directory.id === 'catalog'
+        ) {
+          logger.warn(
+            'gcpCore.directory.mode is catalog while gcaLicenseManager.shadowMode is false: the catalog cannot confirm that a person has left (an absent user is only "not found"); use http, ldap or google-workspace',
+          );
+        }
         if (extensions.rules.length > 0) {
           logger.info(
             `custom eligibility rules: ${extensions
               .orderedRules()
               .map(r => r.id)
               .join(', ')}`,
+          );
+        }
+        // The operator has not finished going live (issue #89): said, never a reason not to start.
+        try {
+          if (await services.allowlist.noUsableCode()) {
+            logger.warn(
+              'gca-license-manager is live with no authorised eligibility code that can match: no request is approved ' +
+                'automatically; add the codes with POST /v1/admin/allowlist',
+            );
+          }
+        } catch (e) {
+          logger.warn(
+            `the authorised eligibility codes could not be counted (${
+              (e as Error).message
+            })`,
           );
         }
         permissionsRegistry.addPermissions(gcaLicenseManagerPermissions);
@@ -267,6 +294,16 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         });
         router.use(
           createJobsRouter({ runner, httpAuth, permissions, identity }),
+        );
+        // Before the user routes, whose body parser would otherwise read an admin body before the permission check.
+        router.use(
+          createAdminRouter({
+            allowlist: services.allowlist,
+            approvals: services.approvals,
+            httpAuth,
+            permissions,
+            identity,
+          }),
         );
         router.use(
           createMeRouter({

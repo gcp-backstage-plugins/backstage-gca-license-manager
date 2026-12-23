@@ -26,11 +26,14 @@ import {
   createApiCallRecorder,
   instrumentProcurement,
 } from './procurement/telemetry';
+import { AllowlistService } from './service/allowlist';
+import { ApprovalsService } from './service/approvals';
 import {
   createGroupsCredentials,
   createNoCredentials,
   createSimulatedCredentials,
 } from './service/credentials';
+import { createAccessHealth } from './service/accessHealth';
 import {
   createSimulatedDirectory,
   fromGcpCoreDirectory,
@@ -56,6 +59,8 @@ export interface GcaServices {
   removal: LicenseRemoval;
   notifier: Notifier;
   requests: RequestService;
+  allowlist: AllowlistService;
+  approvals: ApprovalsService;
   /** E-mails sent after the fact; `alert` tells the administrators. */
   adminAlerts: NoticeOutbox;
   recordCall: ApiCallRecorder;
@@ -168,17 +173,6 @@ export function createGcaServices(opts: {
   });
   const credentials = selectCredentials(config, extensions, gcpCore);
   const audit = createDatabaseAuditLog({ knex, table: AUDIT_TABLE });
-  const fulfilment = new FulfilmentService({
-    knex,
-    procurement,
-    credentials,
-    audit,
-    logger,
-    shadowMode: config.shadowMode,
-    durations: config.policy.durations,
-    bufferMaxAttempts: config.policy.bufferMaxAttempts,
-    now: opts.now,
-  });
   const removal = new LicenseRemoval({
     knex,
     procurement,
@@ -203,16 +197,6 @@ export function createGcaServices(opts: {
     now: opts.now,
     audit,
   });
-  let directory = extensions.directory;
-  if (!directory)
-    directory =
-      config.directory.mode === 'gcp-core'
-        ? fromGcpCoreDirectory(gcpCore.directory, config.directory.fieldMapping)
-        : createSimulatedDirectory({
-            eligibilityCode: config.directory.simulatedCode,
-            status:
-              config.policy.eligibility.allowedAccountStatuses[0] ?? 'ACTIVE',
-          });
   const roster = new AdminRoster({
     groups: gcpCore.clients.cloudIdentityGroups,
     groupsSimulated: gcpCore.settings?.clientsMode === 'simulated',
@@ -229,14 +213,43 @@ export function createGcaServices(opts: {
     retentionDays: config.retention.notificationsDays,
     logger,
   });
+  const fulfilment = new FulfilmentService({
+    knex,
+    procurement,
+    credentials,
+    audit,
+    logger,
+    shadowMode: config.shadowMode,
+    durations: config.policy.durations,
+    bufferMaxAttempts: config.policy.bufferMaxAttempts,
+    now: opts.now,
+    adminAlerts,
+  });
+  let directory = extensions.directory;
+  if (!directory)
+    directory =
+      config.directory.mode === 'gcp-core'
+        ? fromGcpCoreDirectory(gcpCore.directory, config.directory.fieldMapping)
+        : createSimulatedDirectory({
+            eligibilityCode: config.directory.simulatedCode,
+            status:
+              config.policy.eligibility.allowedAccountStatuses[0] ?? 'ACTIVE',
+          });
+  const directorySource = extensions.directory
+    ? `module:${directory.id}`
+    : directory.id;
+  const allowlist = new AllowlistService({
+    knex,
+    codePattern: config.policy.eligibility.codePattern,
+    shadowMode: config.shadowMode,
+    directorySource,
+  });
   const requests = new RequestService({
     knex,
     config,
     fulfilment,
     directory,
-    directorySource: extensions.directory
-      ? `module:${directory.id}`
-      : directory.id,
+    directorySource,
     rules: extensions.orderedRules(),
     hooks: extensions.hooks,
     notifier,
@@ -244,6 +257,12 @@ export function createGcaServices(opts: {
     audit,
     logger,
     now: opts.now,
+    access: createAccessHealth({
+      credentials,
+      shadowMode: config.shadowMode,
+      logger,
+      now: opts.now,
+    }),
   });
   return {
     procurement,
@@ -253,6 +272,15 @@ export function createGcaServices(opts: {
     removal,
     notifier,
     requests,
+    allowlist,
+    approvals: new ApprovalsService({
+      knex,
+      config,
+      notifier,
+      hooks: extensions.hooks,
+      logger,
+      now: opts.now,
+    }),
     adminAlerts,
     recordCall,
   };

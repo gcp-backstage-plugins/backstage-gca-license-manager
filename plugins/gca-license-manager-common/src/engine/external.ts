@@ -42,7 +42,7 @@ export interface ExternalRecognition {
 
 /** Values of the mapped external flag that make an account external. */
 export const EXTERNAL_FLAG_VALUES = ['true', 'yes', '1'];
-const INTERNAL_FLAG_VALUES = ['false', 'no', '0'];
+export const INTERNAL_FLAG_VALUES = ['false', 'no', '0'];
 const FLAG_SETTING = 'directory.fieldMapping.isExternal';
 
 const REGEX_PREFIX = 'regex:';

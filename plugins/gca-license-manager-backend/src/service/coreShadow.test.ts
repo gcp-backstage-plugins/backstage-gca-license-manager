@@ -165,7 +165,8 @@ describeWithDatabase('group writes through the real gcp-core service', () => {
 
   it('gcp-core in shadow mode, the plugin live: the grant sends nothing and is not recorded as done', async () => {
     const { services, google, coreRows } = await build(true);
-    expect((await submit(services)).outcome).toBe('FAILED');
+    // A setting of gcp-core refuses the plugin, not the person: the request waits (issue #101).
+    expect((await submit(services)).outcome).toBe('QUEUED');
     expect(google.writes()).toEqual([]);
     expect(await auditRows('gca.credentials.grant')).toEqual([refused]);
     expect(coreRows).toEqual([]);
@@ -173,7 +174,7 @@ describeWithDatabase('group writes through the real gcp-core service', () => {
       .knex('license_requests')
       .where({ user_email: USER })
       .first();
-    expect(request.status).toBe('FAILED');
+    expect(request.status).toBe('QUEUED');
     expect(request.credentials_at).toBeNull();
     expect(await db.knex('license_assignments').select('id')).toEqual([]);
   });

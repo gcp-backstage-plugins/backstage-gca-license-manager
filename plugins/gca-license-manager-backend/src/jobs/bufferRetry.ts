@@ -3,6 +3,12 @@
  * (its schedule is the back-off: every 7 minutes by default, `jobs.buffer-retry.cron`), then re-sends the
  * confirmation e-mails that failed in the last 7 days. Max attempts (`policy.bufferMaxAttempts`) end the request
  * FAILED and release its seat (FulfilmentService). Shadow mode keeps every entry (`shadowKept`).
+ *
+ * A refusal of the plugin's own access stops the retries, entries and attempts unchanged (issue #101). The entries
+ * refused before come last, the least recently refused first, so that none holds the others. Only a retry that made
+ * both writes proves that access works; a request refused again after such a proof is noted (`refusal_proven_at`) and
+ * ends when a later run proves it again.
+ *
  * oracle: internal/service/jobs.go:69-147 (RetryBuffer, retryEntry), internal/service/notify.go:298-320
  * (RetryEmails) at 1cb8855.
  */
@@ -10,9 +16,10 @@ import { PRIORITY_BUFFERED } from '@gcp-backstage/backstage-plugin-gca-license-m
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { Knex } from 'knex';
 import type { FulfilmentService } from '../service/fulfilment';
+import { errorText } from '../service/logText';
 import type { RequestService } from '../service/requests';
-import { noCodeWarning } from './queue';
-import type { JobFn } from './runner';
+import { accessRefusedError, noCodeWarning } from './queue';
+import { JobFailure, JobFn } from './runner';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const EMAIL_RETRY_DAYS = 7;
@@ -35,8 +42,20 @@ export function createBufferRetryJob(opts: {
     const { knex } = opts;
     const entries = await knex('buffer_entries')
       .where({ status: 'PENDING' })
-      .orderBy([{ column: 'created_at' }, { column: 'id' }])
-      .select('id', 'request_id', 'user_email');
+      .orderBy([
+        { column: 'write_refused_at', order: 'asc', nulls: 'first' },
+        { column: 'created_at' },
+        { column: 'id' },
+      ])
+      .select(
+        'id',
+        'request_id',
+        'user_email',
+        'write_refused_at',
+        'refusal_proven_at',
+      );
+    let proven = false;
+    let refusedBy: string | undefined;
     const counts: Record<string, number> = {};
     const add = (k: string) => {
       counts[k] = (counts[k] ?? 0) + 1;
@@ -57,15 +76,29 @@ export function createBufferRetryJob(opts: {
         }
         const res = await opts.fulfilment.submit(Number(e.request_id), {
           priority: PRIORITY_BUFFERED,
+          endIfAboutOne: proven && !!e.refusal_proven_at,
         });
+        if (res.refusal) {
+          await knex('buffer_entries')
+            .where({ id: e.id })
+            .update({
+              write_refused_at: new Date(),
+              ...(proven && e.write_refused_at
+                ? { refusal_proven_at: new Date() }
+                : {}),
+            });
+          add('accessRefused');
+          if (proven && !res.refusal.certain) continue;
+          refusedBy = res.refusal.cause;
+          break;
+        }
+        if (res.provesAccess) proven = true;
         await opts.requests.afterFulfilment(e.user_email, res, {});
         add(res.outcome);
       } catch (err) {
         // One entry never stops the others (oracle: jobs.go:83-87).
         opts.logger.error(
-          `buffer retry of request ${e.request_id}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
+          `buffer retry of request ${e.request_id}: ${errorText(err)}`,
         );
         add('error');
       }
@@ -85,6 +118,8 @@ export function createBufferRetryJob(opts: {
       if (await opts.requests.sendAssigned(Number(r.id))) emailsResent++;
     }
     if ((counts.ASSIGNED ?? 0) + (counts.QUEUED ?? 0) > 0) opts.onProgress?.();
-    return { entries: entries.length, ...counts, emailsResent };
+    const summary = { entries: entries.length, ...counts, emailsResent };
+    if (refusedBy) throw new JobFailure(accessRefusedError(refusedBy), summary);
+    return summary;
   };
 }

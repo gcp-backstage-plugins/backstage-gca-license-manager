@@ -80,6 +80,18 @@ const refuse = (
   message,
 });
 
+/**
+ * Whether the account status is one of the allowed ones, without case or surrounding spaces: a directory and a
+ * configuration rarely agree on them. The one comparison of a status, everywhere.
+ */
+export function isAllowedAccountStatus(
+  status: string,
+  allowed: readonly string[],
+): boolean {
+  const s = status.trim().toUpperCase();
+  return allowed.some(a => a.trim().toUpperCase() === s);
+}
+
 /** Masks all but the first two and last two characters (oracle: internal/service/request.go:381-386). */
 export function maskEligibilityCode(code: string): string {
   const chars = Array.from(code);
@@ -89,6 +101,20 @@ export function maskEligibilityCode(code: string): string {
     '•'.repeat(chars.length - 4) +
     chars.slice(-2).join('')
   );
+}
+
+/** The form in which a code is stored in the allowlist: trimmed, lower case, composed (NFC). */
+export function normalizeEligibilityCode(code: string): string {
+  return code.trim().toLowerCase().normalize('NFC');
+}
+
+/**
+ * Every spelling a code is looked up under: as trimmed and lower-cased, composed and decomposed. The first keeps
+ * whatever matched as stored before codes were composed.
+ */
+export function eligibilityCodeForms(code: string): string[] {
+  const typed = code.trim().toLowerCase();
+  return [...new Set([typed, typed.normalize('NFC'), typed.normalize('NFD')])];
 }
 
 /**
@@ -115,8 +141,10 @@ export function evaluateEligibility(
       'Your account was not found in the enterprise directory.',
     );
   }
-  // oracle: internal/policy/policy.go:276-278
-  if (!policy.allowedAccountStatuses.includes(account.status)) {
+  // oracle: internal/policy/policy.go:276-278 (compared without case here)
+  if (
+    !isAllowedAccountStatus(account.status, policy.allowedAccountStatuses)
+  ) {
     return refuse(
       'ACCOUNT_STATUS',
       `Your directory account status is ${JSON.stringify(account.status)}.`,

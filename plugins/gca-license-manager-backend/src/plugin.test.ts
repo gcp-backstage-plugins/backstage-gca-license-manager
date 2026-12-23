@@ -458,7 +458,8 @@ describe('gcaLicenseManagerPlugin and gcp-core at start', () => {
 // The other providers of a live plugin (issue #85): the directory and the notifications.
 describe('gcaLicenseManagerPlugin providers at start', () => {
   const PLUGIN_DIRECTORY = 'gcaLicenseManager.directory.mode: gcp-core';
-  const CORE_DIRECTORY = 'gcpCore.directory.mode: catalog or http';
+  const CORE_DIRECTORY =
+    'gcpCore.directory.mode: http, ldap or google-workspace';
   const CORE_NOTIFICATIONS =
     'gcpCore.notifications.mode: smtp, backstage-notifications or log';
   const KEYS = [PLUGIN_DIRECTORY, CORE_DIRECTORY, CORE_NOTIFICATIONS];

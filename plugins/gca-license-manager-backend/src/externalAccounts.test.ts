@@ -96,7 +96,7 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
   }
 
   const attribute = (email: string, employeeType: string) =>
-    directory.state.attributes.set(email, { employeeType });
+    directory.state.attributesOf.set(email, { employeeType });
   const stored = (email = ME) =>
     db
       .knex('license_requests')
@@ -192,8 +192,8 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
   });
 
   it('warns about a value of the external flag it does not know, and trims it', async () => {
-    directory.state.attributes.set(ME, { isExternal: 'contractor' });
-    directory.state.attributes.set(OTHER, { isExternal: ' true ' });
+    directory.state.attributesOf.set(ME, { isExternal: 'contractor' });
+    directory.state.attributesOf.set(OTHER, { isExternal: ' true ' });
     const { post } = await start({});
     expect((await post('/me/requests').send(CHECK)).body.outcome).toBe('DRAFT');
     expect(warnings('directory.fieldMapping.isExternal')).toHaveLength(1);
