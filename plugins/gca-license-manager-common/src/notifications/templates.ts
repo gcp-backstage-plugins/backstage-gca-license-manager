@@ -12,6 +12,7 @@ export const GCA_EVENTS = [
   'requestEscalated',
   'requestApproved',
   'requestRejected',
+  'requestExpired',
   'licenseAssigned',
   'queued',
   'buffered',
@@ -144,6 +145,15 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         [
           `Your request was rejected${v.actor ? ` by ${v.actor}` : ''}.`,
           `Reason: ${v.reason ?? ''}`,
+          'You can submit a new request from the portal.',
+        ],
+      ];
+    case 'requestExpired':
+      return [
+        'Your Gemini Code Assist request expired',
+        [
+          `No administrator decided on your request of ${day(v.at)} in time.`,
+          'It is closed: nothing was granted.',
           'You can submit a new request from the portal.',
         ],
       ];

@@ -10,6 +10,7 @@ import type { GcaExtensions } from '../extensions';
 import { AUDIT_TABLE, GcaServices } from '../wiring';
 import { createBufferRetryJob } from './bufferRetry';
 import { createDirectoryRecheckJob } from './directoryRecheck';
+import { createEscalationStep } from './escalations';
 import { createHousekeepingJob } from './housekeeping';
 import { createPurgeJob } from './purge';
 import { createQueueJob } from './queue';
@@ -68,18 +69,27 @@ export function registerGcaJobs(opts: {
       }),
     ),
   );
+  const escalations = createEscalationStep({
+    knex,
+    notices: services.adminAlerts,
+    logger,
+    shadowMode: config.shadowMode,
+    timeoutDays: config.policy.escalationTimeoutDays,
+  });
+  const retry = createBufferRetryJob({
+    knex,
+    fulfilment: services.fulfilment,
+    requests: services.requests,
+    logger,
+    shadowMode: config.shadowMode,
+    onProgress: kickQueue('buffer-retry'),
+  });
   runner.register(
     'buffer-retry',
-    thenTellFailures(
-      createBufferRetryJob({
-        knex,
-        fulfilment: services.fulfilment,
-        requests: services.requests,
-        logger,
-        shadowMode: config.shadowMode,
-        onProgress: kickQueue('buffer-retry'),
-      }),
-    ),
+    thenTellFailures(async ctx => {
+      const escalated = await escalations();
+      return { ...(await retry(ctx)), ...escalated };
+    }),
   );
   runner.register(
     'purge',

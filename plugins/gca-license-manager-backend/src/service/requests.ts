@@ -61,6 +61,8 @@ export const DIRECTORY_UNAVAILABLE_MESSAGE =
   'The enterprise directory is unavailable. Your request was not sent: please try again in a few minutes.';
 const TECHNICAL_FAILURE_MESSAGE =
   'A technical error prevented the assignment. Please contact an administrator.';
+export const EXPIRED_MESSAGE =
+  'Your last request expired: no administrator decided on it in time. You can submit a new one.';
 /** The outcome of the new check a job makes before it serves a request. */
 export interface Recheck {
   /**
@@ -348,6 +350,7 @@ export class RequestService {
       out.lastFailure = /shadow mode/.test(latest.failure_reason ?? '')
         ? SHADOW_FAILURE_MESSAGE
         : TECHNICAL_FAILURE_MESSAGE;
+    if (latest?.status === 'EXPIRED') out.lastFailure = EXPIRED_MESSAGE;
     return out;
   }
 

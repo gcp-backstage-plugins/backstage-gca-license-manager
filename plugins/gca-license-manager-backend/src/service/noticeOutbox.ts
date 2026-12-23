@@ -147,6 +147,23 @@ export class NoticeOutbox {
     );
   }
 
+  /**
+   * An e-mail to the requester about a request, written in the transaction that changed it: once per event and
+   * request; `kick` after the commit sends it.
+   */
+  async toRequester(
+    trx: Knex.Transaction,
+    event: GcaEvent,
+    requestId: number,
+    recipient: string,
+    vars: AlertVars,
+  ): Promise<void> {
+    await this.insert(
+      trx,
+      this.row(event, 'REQUESTER', vars, requestId, { recipient }),
+    );
+  }
+
   /** Sends what is due, without the caller waiting; one pass at a time in this process. */
   kick(): Promise<void> {
     this.again = true;

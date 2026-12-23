@@ -188,7 +188,7 @@ export interface MeStatus {
     durationCode: string;
     endReason: EndReason;
   }>;
-  /** The last request failed technically (shown on *New Request*). */
+  /** Why the last request ended without a license, a technical error or an expiry (shown on *New Request*). */
   lastFailure: string | null;
   form: {
     durations: Array<{ code: string; label: string; days: number }>;

@@ -1,0 +1,103 @@
+/**
+ * The step of `buffer-retry` for the escalated requests that wait (issue #41, spec §5.1): after
+ * `policy.escalationTimeoutDays` without a decision a request is `EXPIRED` and its user is told.
+ *
+ * The delay counts from the escalation, and never from before the expiry itself started to run (`escalation_expiry`):
+ * going live, installing this version, or setting a delay again gives every waiting request the full delay, during
+ * which administrators can decide. In shadow mode nothing expires, since nothing can be approved
+ * (docs/DECISIONS.md › approvals.shadow-mode).
+ */
+import type { LoggerService } from '@backstage/backend-plugin-api';
+import { DAY_MS } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { Knex } from 'knex';
+import type { NoticeOutbox } from '../service/noticeOutbox';
+import { auditIn } from '../service/writes';
+
+/** Actor of what this step does on its own. */
+export const ESCALATIONS_ACTOR = 'system:buffer-retry';
+/** Requests expired per run at most; the next run takes the others. */
+const BATCH = 500;
+
+export interface EscalationStepOptions {
+  knex: Knex;
+  notices: Pick<NoticeOutbox, 'toRequester'>;
+  logger: LoggerService;
+  shadowMode: boolean;
+  /** `policy.escalationTimeoutDays`; 0 = never. */
+  timeoutDays: number;
+  now?: () => Date;
+}
+
+export function createEscalationStep(opts: EscalationStepOptions) {
+  const now = opts.now ?? (() => new Date());
+
+  /** The instant before which an escalation is overdue; `undefined` while nothing can expire. */
+  async function cutoff(at: Date): Promise<Date | undefined> {
+    const { knex, shadowMode, timeoutDays } = opts;
+    if (shadowMode || timeoutDays === 0) {
+      await knex('escalation_expiry').delete();
+      return undefined;
+    }
+    await knex('escalation_expiry')
+      .insert({ id: 1, active_since: at })
+      .onConflict('id')
+      .ignore();
+    const state = await knex('escalation_expiry').first('active_since');
+    const before = new Date(at.getTime() - timeoutDays * DAY_MS);
+    return new Date(state.active_since) < before ? before : undefined;
+  }
+
+  /** One conditional update, as a decision takes: a request approved or rejected meanwhile is left alone. */
+  async function expire(id: number, before: Date, at: Date): Promise<boolean> {
+    return opts.knex.transaction(async trx => {
+      const [row] = await trx('license_requests')
+        .where({ id, status: 'PENDING_ADMIN' })
+        .whereNull('decision')
+        .whereRaw('coalesce(escalated_at, created_at) < ?', [before])
+        .update({ status: 'EXPIRED', completed_at: at, updated_at: at })
+        .returning(['user_email', 'created_at']);
+      if (!row) return false;
+      await auditIn(trx).append({
+        actor: ESCALATIONS_ACTOR,
+        action: 'request.expire',
+        target: row.user_email,
+        dryRun: false,
+        details: { requestId: id },
+      });
+      await opts.notices.toRequester(
+        trx,
+        'requestExpired',
+        id,
+        row.user_email,
+        { at: new Date(row.created_at) },
+      );
+      return true;
+    });
+  }
+
+  return async () => {
+    const at = now();
+    const before = await cutoff(at);
+    let expired = 0;
+    if (before) {
+      const due = await opts
+        .knex('license_requests')
+        .where({ status: 'PENDING_ADMIN' })
+        .whereNull('decision')
+        .whereRaw('coalesce(escalated_at, created_at) < ?', [before])
+        .orderBy('id')
+        .limit(BATCH)
+        .pluck('id');
+      for (const id of due) {
+        try {
+          if (await expire(Number(id), before, at)) expired++;
+        } catch (e) {
+          opts.logger.error(
+            `request ${id} not expired: ${(e as Error).message}`,
+          );
+        }
+      }
+    }
+    return { expired };
+  };
+}

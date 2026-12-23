@@ -507,20 +507,18 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
   });
 
-  it.each(['EXPIRED', 'ABANDONED'])(
-    'answers 409 once the request is %s',
-    async status => {
-      const plugin = await start();
-      const id = await escalate(plugin);
-      await db.knex('license_requests').where({ id }).update({ status });
-      const res = await reject(plugin, id);
-      expect(res.status).toBe(409);
-      expect(res.body.error.message).toBe(
-        'this request is not waiting for a decision anymore',
-      );
-      expect(await audit()).toEqual([]);
-    },
-  );
+  it.each([
+    ['EXPIRED', 'this request expired without a decision'],
+    ['ABANDONED', 'this request is not waiting for a decision anymore'],
+  ])('answers 409 once the request is %s', async (status, message) => {
+    const plugin = await start();
+    const id = await escalate(plugin);
+    await db.knex('license_requests').where({ id }).update({ status });
+    const res = await reject(plugin, id);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe(message);
+    expect(await audit()).toEqual([]);
+  });
 
   it.each([
     ['no reason', {}],

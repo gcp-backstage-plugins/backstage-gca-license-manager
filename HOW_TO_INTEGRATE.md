@@ -230,10 +230,16 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   again from the first page after deciding.
 
 - `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
-  waiting request. The requester reads the reason on *My License* and in the `requestRejected` e-mail. `404` for an
+  waiting request. The requester reads the reason on _My License_ and in the `requestRejected` e-mail. `404` for an
   unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
   decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
   where no e-mail is sent.
+- A request nobody decides on for `policy.escalationTimeoutDays` (15; 0 = never) is closed as `EXPIRED` by the
+  `buffer-retry` job: its user reads it on _My License_, gets a `requestExpired` e-mail and may ask again. Keep that
+  job enabled. In shadow mode nothing expires. The days count from the escalation, and never from before the expiry
+  started to run live: after going live, after upgrading to this version, or after setting the delay again from 0, every
+  waiting request has the full delay. A request checked before going live does not send its alert again: read the
+  waiting list when you go live.
 
 ### Start checks of a live plugin
 

@@ -171,14 +171,14 @@ export class ApprovalsService {
       .first();
     if (!r || (!r.escalated_at && !r.decision && r.status !== 'PENDING_ADMIN'))
       return notFound();
-    return new GcpCoreError(
-      'CONFLICT',
-      r.decision
-        ? `this request was already ${r.decision.toLowerCase()} by ${
-            r.decision_by
-          }`
-        : 'this request is not waiting for a decision anymore',
-    );
+    let why = 'this request is not waiting for a decision anymore';
+    if (r.decision)
+      why = `this request was already ${r.decision.toLowerCase()} by ${
+        r.decision_by
+      }`;
+    else if (r.status === 'EXPIRED')
+      why = 'this request expired without a decision';
+    return new GcpCoreError('CONFLICT', why);
   }
 
   /** A hook's message may name the user: only the class of its error is logged. */

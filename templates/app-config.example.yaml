@@ -78,6 +78,8 @@ gcaLicenseManager:
     # license gets the 7-day reminder only), and a renewal that keeps the license inside the window of the reminder
     # already sent does not send it again.
     expiryReminderDays: [30, 7]
+    # A waiting escalation nobody decides on expires after this many days (0 = never). The days count from the
+    # escalation, and never from before the expiry started to run live (HOW_TO_INTEGRATE.md › Escalated requests).
     escalationTimeoutDays: 15
     bufferMaxAttempts: 30
     accounts:
@@ -131,6 +133,7 @@ gcaLicenseManager:
       requestEscalated: true
       requestApproved: true
       requestRejected: true
+      requestExpired: true
       licenseAssigned: true
       queued: true
       buffered: true
