@@ -8,7 +8,7 @@ const A = 'gca-a@example.com';
 const B = 'gca-b@example.com';
 const MINUTE = 60 * 1000;
 
-function setup(members: Record<string, string[]>) {
+function setup(members: Record<string, string[]>, timeoutMs = 20) {
   const groups = createSimulatedCloudIdentityGroupsClient(members);
   const calls = jest.spyOn(groups, 'listMembers');
   let at = new Date('2030-03-10T09:00:00Z');
@@ -17,7 +17,7 @@ function setup(members: Record<string, string[]>) {
     shadowMode: false,
     logger: mockServices.logger.mock(),
     now: () => at,
-    timeoutMs: 20,
+    timeoutMs,
   });
   const later = (ms: number) => (at = new Date(at.getTime() + ms));
   const since = new Date('2030-03-01T00:00:00Z');
@@ -60,6 +60,20 @@ describe('access group health', () => {
     expect(await s.check()).toBe('UNKNOWN');
     s.later(2 * MINUTE);
     expect(await s.check()).toBe('OK');
+  });
+
+  it('a late failure of an older read says nothing about the newer answer', async () => {
+    const s = setup({ [A]: [] }, 60_000);
+    let fail!: (e: Error) => void;
+    s.calls.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    const older = s.check();
+    s.later(6 * MINUTE);
+    expect(await s.check()).toBe('MISSING');
+    fail(new Error('down'));
+    expect(await older).toBe('UNKNOWN');
+    await s.groups.addMember(A, ME);
+    s.later(MINUTE / 2);
+    expect(await s.check(s.now())).toBe('OK');
   });
 
   it('gives up on a silent Google: UNKNOWN', async () => {

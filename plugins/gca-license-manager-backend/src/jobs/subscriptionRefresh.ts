@@ -9,8 +9,8 @@
  *    overflow is requeued (priority 10, 15 for an admin reservation) and told its position. The switch is one
  *    transaction: a Google refusal rolls it back and the next run tries again (the Google assignments it made are
  *    then seen as already in the new pool).
- * 3. Moves the active licenses left on another order (issue #46) to the current one, without ever requeuing them:
- *    with no free seat they stay where they are, as a DB_ONLY deviation.
+ * 3. Moves the active licenses left on another order (issue #46) to the current one. With no free seat, a holder the
+ *    old order still seats stays there, as a DB_ONLY deviation; one it no longer seats is requeued as at a switch.
  * 4. Reconciles the current pool with the database: deviations, last usage, pool counters, daily snapshot, and the
  *    target credentials groups (engine `reconcile`). A holder of an active license, whatever its order, is never
  *    removed from a group.
@@ -308,7 +308,8 @@ export function createSubscriptionRefreshJob(
   /**
    * Moves every active license that is not on `to` there, whatever order it is on (issue #46). `from` is the order
    * being replaced: the licenses that do not fit are then requeued (spec §7.2). Without it (a repair of records left
-   * behind) nobody loses a license: those that do not fit stay where they are.
+   * behind) a license that does not fit stays while its order still seats the holder, and is requeued once it does
+   * not; an expired one is left to the purge.
    */
   async function moveLicenses(
     trx: Knex.Transaction,
@@ -342,9 +343,8 @@ export function createSubscriptionRefreshJob(
         'subscription_id',
       );
     // Freshest usage known: Google on the previous orders, best effort (oracle: subscription.go:161-174).
-    const googleUsage = await usageOn(
-      new Set(active.map(a => a.subscription_id)),
-    );
+    const previous = new Set(active.map(a => a.subscription_id));
+    const { usage: googleUsage, users } = await usageOn(previous);
     const pool = await procurement.getLicensePool(to, 'JOB');
     const already = new Set(
       (await procurement.enumerateLicensedUsers(to, 'JOB')).map(u => u.email),
@@ -419,18 +419,42 @@ export function createSubscriptionRefreshJob(
         .whereNull('ended_at')
         .update({ subscription_id: to, migrated_at: at });
     }
-    for (const { license, priority } of from === undefined
-      ? []
-      : plan.requeue) {
+    let displaced = plan.requeue;
+    if (from === undefined && displaced.length > 0) {
+      const serving = new Set<string>(
+        await trx('subscriptions')
+          .whereIn('id', [...previous])
+          .where({ state: 'ACTIVE' })
+          .pluck('id'),
+      );
+      // A list that could not be read proves nothing: the record stays.
+      const seated = (l: ActiveRow & { subscription_id: string }) =>
+        serving.has(l.subscription_id) &&
+        (users.get(l.subscription_id)?.has(l.user_email) ?? true);
+      const expiry: Array<{ id: string; expires_at: Date }> = await trx(
+        'license_assignments',
+      )
+        .where('expires_at', '>', at)
+        .whereNull('ended_at')
+        .select('id', 'expires_at');
+      const running = new Set(expiry.map(e => Number(e.id)));
+      displaced = displaced.filter(
+        d => !seated(d.license) && running.has(d.license.id),
+      );
+    }
+    for (const { license, priority } of displaced) {
       await requeue(trx, license, priority, at);
       requeued.push(license.userEmail);
     }
-    if (from !== undefined && plan.requeuedAdminReserved.length > 0)
+    const reservedRequeued = displaced
+      .filter(d => d.license.adminReserved)
+      .map(d => d.license.userEmail);
+    if (reservedRequeued.length > 0)
       logger.warn(
-        `${plan.requeuedAdminReserved.length} admin reservation(s) requeued: they exceed the new pool`,
+        `${reservedRequeued.length} admin reservation(s) requeued: they exceed the new pool`,
       );
     // A repair that could move nobody says nothing: it is tried again at every run.
-    if (from !== undefined || moved > 0)
+    if (from !== undefined || moved + requeued.length > 0)
       await auditIn(trx).append({
         actor: REFRESH_ACTOR,
         action: 'subscription.migrate',
@@ -440,32 +464,38 @@ export function createSubscriptionRefreshJob(
           from: from ?? [...new Set(active.map(a => a.subscription_id))],
           moved,
           requeued: requeued.length,
-          ...(from !== undefined && plan.requeuedAdminReserved.length > 0
-            ? { requeued_admin_reserved: plan.requeuedAdminReserved }
+          ...(reservedRequeued.length > 0
+            ? { requeued_admin_reserved: reservedRequeued }
             : {}),
         },
       });
     return { moved, requeued };
   }
 
-  /** Google's last usage on the given orders, the most recent per user; an order it cannot read is skipped. */
-  async function usageOn(orders: Set<string>): Promise<Map<string, Date>> {
-    const out = new Map<string, Date>();
+  /**
+   * Google's users of the given orders and their last usage, the most recent per user; an order it cannot read is
+   * skipped, and absent from `users`.
+   */
+  async function usageOn(orders: Set<string>) {
+    const usage = new Map<string, Date>();
+    const users = new Map<string, Set<string>>();
     for (const order of orders) {
       try {
-        for (const u of await procurement.enumerateLicensedUsers(order, 'JOB'))
+        const list = await procurement.enumerateLicensedUsers(order, 'JOB');
+        users.set(order, new Set(list.map(u => u.email)));
+        for (const u of list)
           if (
             u.recentUsageTime &&
-            u.recentUsageTime > (out.get(u.email) ?? new Date(0))
+            u.recentUsageTime > (usage.get(u.email) ?? new Date(0))
           )
-            out.set(u.email, u.recentUsageTime);
+            usage.set(u.email, u.recentUsageTime);
       } catch (e) {
         logger.warn(
           `usage of a previous order not read, stored usage only: ${String(e)}`,
         );
       }
     }
-    return out;
+    return { usage, users };
   }
 
   async function reservations(trx: Knex.Transaction) {
@@ -492,10 +522,16 @@ export function createSubscriptionRefreshJob(
         .whereNull('ended_at');
     if (!(await stranded().first('id'))) return {};
     try {
-      const { moved } = await inSwitchTransaction((trx, _audit, googleWrites) =>
-        moveLicenses(trx, googleWrites, current, at),
+      const { moved, requeued } = await inSwitchTransaction(
+        (trx, _audit, googleWrites) =>
+          moveLicenses(trx, googleWrites, current, at),
       );
-      return { repaired: moved, stranded: (await stranded()).length };
+      await afterRequeue(requeued, at);
+      return {
+        repaired: moved,
+        repairRequeued: requeued.length,
+        stranded: (await stranded()).length,
+      };
     } catch (e) {
       logger.warn(
         `licenses left on a previous order were not moved: ${String(e)}`,
@@ -745,6 +781,21 @@ export function createSubscriptionRefreshJob(
     };
   }
 
+  /** Whether the user holds a license now, or a fulfilment is about to give them one. */
+  async function entitled(email: string): Promise<boolean> {
+    const at = now();
+    const holds = await knex('license_assignments')
+      .where({ user_email: email })
+      .whereNull('ended_at')
+      .first('id');
+    if (holds) return true;
+    const claimed = await knex('license_requests')
+      .where({ user_email: email })
+      .where('processing_until', '>', at)
+      .first('id');
+    return !!claimed || (await inFlight(at)).has(email);
+  }
+
   /** Best effort: a failure shows in the summary, never fails the run (oracle: subscription.go:440-501). */
   async function reconcileCredentials(
     licensedInDb: Set<string>,
@@ -816,15 +867,23 @@ export function createSubscriptionRefreshJob(
     };
     let revoked = 0;
     let granted = 0;
-    for (const e of plan.revoke)
-      if (await call('credentials.revoke', e)) revoked++;
+    // The plan rests on lists read before (issue #113): each removal looks again, right before and right after.
+    let kept = 0;
+    for (const e of plan.revoke) {
+      if (await entitled(e)) kept++;
+      else if (await call('credentials.revoke', e)) {
+        revoked++;
+        // Served between the look and the removal: the access is given back.
+        if (await entitled(e)) await call('credentials.grant', e);
+      }
+    }
     for (const e of plan.grant)
       if (await call('credentials.grant', e)) granted++;
     return {
       members: principals.length,
       revoked,
       granted,
-      failed: plan.revoke.length + plan.grant.length - revoked - granted,
+      failed: plan.revoke.length + plan.grant.length - kept - revoked - granted,
     };
   }
 

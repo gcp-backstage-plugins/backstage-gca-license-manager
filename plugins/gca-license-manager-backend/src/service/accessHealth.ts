@@ -30,11 +30,15 @@ export function createAccessHealth(opts: {
 }): AccessHealth {
   const { credentials, logger } = opts;
   const now = opts.now ?? (() => new Date());
-  let last: { at: number; members: Promise<Set<string> | null> } | undefined;
-  /** Set once `last` answered with a failure. */
-  let failed = false;
+  /** `failed` belongs to its own read: a late failure says nothing about a newer one. */
+  type Read = {
+    at: number;
+    failed: boolean;
+    members?: Promise<Set<string> | null>;
+  };
+  let last: Read | undefined;
 
-  async function read(): Promise<Set<string> | null> {
+  async function read(entry: Read): Promise<Set<string> | null> {
     let timer: NodeJS.Timeout | undefined;
     try {
       const list = credentials.listEntitled
@@ -53,7 +57,7 @@ export function createAccessHealth(opts: {
       ]);
       return new Set(emails.map(e => e.toLowerCase()));
     } catch (e) {
-      failed = true;
+      entry.failed = true;
       logger.warn(
         `access group membership not checked: ${
           e instanceof Error ? e.message : String(e)
@@ -73,12 +77,12 @@ export function createAccessHealth(opts: {
     const at = now().getTime();
     const fresh =
       last &&
-      (failed
+      (last.failed
         ? at - last.at < ACCESS_FAILURE_TTL_MS
         : at - last.at < ACCESS_TTL_MS && last.at >= since.getTime());
     if (!fresh) {
-      failed = false;
-      last = { at, members: read() };
+      last = { at, failed: false };
+      last.members = read(last);
     }
     const members = await last!.members;
     if (!members) return 'UNKNOWN';

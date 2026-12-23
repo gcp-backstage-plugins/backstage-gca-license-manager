@@ -136,6 +136,13 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     const google = fakeOrders();
     const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
     const directory = fakeDirectory();
+    // Wired before the start: gcp-core keeps the write methods it was given.
+    const hooks = { duringRemoval: async () => {} };
+    const removeMember = groups.removeMember.bind(groups);
+    groups.removeMember = async (group, member) => {
+      await hooks.duringRemoval();
+      return removeMember(group, member);
+    };
     const replica = async () => {
       const p = await startPlugin({ knex: db.knex }, { directory, groups });
       stops.push(p.stop);
@@ -179,12 +186,12 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
         ...extra,
       });
     };
-    /** Holds the first call whose URL ends with `suffix`. */
+    /** Holds the first call whose URL holds `suffix`. */
     const holdCall = (suffix: string) => {
       const g = gate();
       let held = false;
       google.before = async url => {
-        if (held || !url.endsWith(suffix)) return;
+        if (held || !url.includes(suffix)) return;
         held = true;
         await g.wait();
       };
@@ -195,6 +202,7 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       replica,
       google,
       groups,
+      hooks,
       members,
       records,
       request,
@@ -342,13 +350,109 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     await expectLicensedOnNext(s);
   });
 
+  it('stops following after three switches under one assignment: buffered', async () => {
+    const s = await setup();
+    const id = await s.request();
+    let switches = 0;
+    let busy = false;
+    s.google.before = async url => {
+      if (busy || switches >= 5 || !url.endsWith('/licensePool:assign')) return;
+      busy = true;
+      switches++;
+      s.google.add(
+        `billingAccounts/BA/orders/order-${switches + 1}`,
+        ago(10 - switches),
+        5,
+      );
+      await s.run('subscription-refresh');
+      busy = false;
+    };
+    expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+    expect(switches).toBe(3);
+    expect(await s.records()).toEqual([]);
+  });
+
+  it('a replaced order refusing the list of its users does not fail a retry', async () => {
+    const s = await setup();
+    const id = await s.request();
+    s.google.orders.get(ORDER)!.refusing = true;
+    expect(await s.submit(id)).toMatchObject({ outcome: 'BUFFERED' });
+    const g = s.holdCall(`${ORDER}/licensePool:enumerateLicensedUsers`);
+    const retry = s.run('buffer-retry');
+    await g.reached;
+    s.newOrder();
+    await s.run('subscription-refresh');
+    s.google.orders.get(ORDER)!.gone = true;
+    g.open();
+    await retry;
+    await expectLicensedOnNext(s);
+  });
+
+  it('switches even when the usage of the previous order cannot be read', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER);
+    s.google.orders.get(ORDER)!.unreadable = true;
+    s.newOrder();
+    await expectLicensedOnNext(s);
+  });
+
+  it('purge removes nothing when the usage of the current order cannot be read', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER);
+    s.google.orders.get(ORDER)!.unreadable = true;
+    expect(await s.run('purge')).toMatchObject({ status: 'FAILED' });
+    expect(await s.records()).toHaveLength(1);
+  });
+
+  /** `ME` is in the group without a license: the next reconciliation wants them out. */
+  describe('a license assigned while the group reconciliation runs', () => {
+    it.each(['the listing of the members', 'its removal'])(
+      'keeps its access when it is served during %s',
+      async during => {
+        const s = await setup();
+        const id = await s.request();
+        await s.groups.addMember(GROUP, ME);
+        let served: unknown;
+        let once = false;
+        const serve = async () => {
+          if (once) return;
+          once = true;
+          served = await s.submit(id);
+        };
+        let removals = 0;
+        if (during === 'its removal') s.hooks.duringRemoval = serve;
+        else {
+          s.hooks.duringRemoval = async () => {
+            removals++;
+          };
+          const listMembers = s.groups.listMembers.bind(s.groups);
+          jest
+            .spyOn(s.groups, 'listMembers')
+            .mockImplementation(async group => {
+              await serve();
+              return listMembers(group);
+            });
+        }
+        await s.run('subscription-refresh');
+        expect(served).toMatchObject({ outcome: 'ASSIGNED' });
+        expect(await s.members()).toContain(ME);
+        // Licensed by the time of the removal: never taken out, not even for a moment.
+        expect(removals).toBe(0);
+      },
+    );
+  });
+
   describe('a record already left on the previous order', () => {
     /** `NEXT` current, one record still on `ORDER`, its holder dropped from the group as before the fix. */
-    async function stranded(seats = 5, usedDaysAgo?: number) {
+    async function stranded(
+      seats = 5,
+      usedDaysAgo?: number,
+      extra: Record<string, unknown> = {},
+    ) {
       const s = await setup();
       s.newOrder(seats);
       await s.run('subscription-refresh');
-      await s.holder(ME, ORDER);
+      await s.holder(ME, ORDER, extra);
       if (usedDaysAgo !== undefined)
         s.google.orders.get(ORDER)!.licensed.set(ME, ago(usedDaysAgo));
       return s;
@@ -375,6 +479,108 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       ).toMatchObject([
         { user_email: ME, subscription_id: NEXT, kind: 'DB_ONLY' },
       ]);
+    });
+
+    it.each([
+      { name: 'the old order is gone', reserved: false, priority: 10 },
+      { name: 'an administrator reservation', reserved: true, priority: 15 },
+    ])(
+      'without a free seat once $name: head of the waiting list, told, and served first',
+      async ({ reserved, priority }) => {
+        const s = await stranded(
+          1,
+          undefined,
+          reserved
+            ? {
+                admin_reserved: true,
+                admin_reserved_by: 'admin@example.com',
+                admin_reserved_at: ago(10),
+              }
+            : {},
+        );
+        await s.holder(OTHER, NEXT);
+        s.google.orders.get(ORDER)!.gone = true;
+        await s.run('subscription-refresh');
+        expect(await s.records()).toEqual([]);
+        expect(await db.knex('queue_entries')).toMatchObject([
+          { user_email: ME, priority, status: 'WAITING' },
+        ]);
+        expect(await db.knex('license_requests')).toMatchObject([
+          {
+            origin: 'MIGRATION',
+            duration_code: '3M',
+            decision: reserved ? 'APPROVED' : null,
+            decision_by: reserved ? 'admin@example.com' : null,
+          },
+        ]);
+        expect(await s.members()).not.toContain(ME);
+        expect(
+          await db.knex('notifications').where({ recipient: ME }),
+        ).toMatchObject([{ event_type: 'removedSubscription' }]);
+        // The seat that frees up is theirs.
+        s.google.orders.get(NEXT)!.seats = 2;
+        await s.run('queue');
+        await expectLicensedOnNext(s);
+      },
+    );
+
+    it('keeps the approval of the request that got the license', async () => {
+      const s = await setup();
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      const [{ id }] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: ME,
+          status: 'ASSIGNED',
+          duration_code: '3M',
+          decision: 'APPROVED',
+          decision_by: 'admin@example.com',
+        })
+        .returning('id');
+      await s.holder(ME, ORDER, { request_id: id });
+      await s.holder(OTHER, NEXT);
+      s.google.orders.get(ORDER)!.gone = true;
+      await s.run('subscription-refresh');
+      expect(
+        await db.knex('license_requests').where({ origin: 'MIGRATION' }),
+      ).toMatchObject([{ status: 'QUEUED', dir_provider: 'approval' }]);
+    });
+
+    it('leaves the free seat to the assignment in progress', async () => {
+      const s = await stranded(1);
+      await db.knex('license_requests').insert({
+        user_email: OTHER,
+        status: 'DRAFT',
+        duration_code: '3M',
+        reserved_at: new Date(),
+        reserved_order: NEXT,
+      });
+      await s.run('subscription-refresh');
+      expect(await s.records()).toMatchObject([{ subscription_id: ORDER }]);
+      expect(s.google.licensed(NEXT)).toEqual([]);
+    });
+
+    it.each([
+      {
+        name: 'its old order cannot be read',
+        unreadable: true,
+        extra: {},
+      },
+      {
+        name: 'it has expired',
+        unreadable: false,
+        extra: { assigned_at: ago(90), expires_at: ago(1) },
+      },
+    ])('without a free seat, not requeued when $name', async c => {
+      const s = await stranded(1, undefined, c.extra);
+      await s.holder(OTHER, NEXT);
+      const old = s.google.orders.get(ORDER)!;
+      if (c.unreadable) old.unreadable = true;
+      else old.licensed.delete(ME);
+      await s.run('subscription-refresh');
+      expect(await s.records()).toMatchObject([{ subscription_id: ORDER }]);
+      expect(await db.knex('queue_entries')).toEqual([]);
     });
 
     it('Google refuses the move: the run still reconciles and keeps the holder in the group', async () => {
