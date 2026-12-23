@@ -13,7 +13,7 @@ import { createDirectoryRecheckJob } from './directoryRecheck';
 import { createHousekeepingJob } from './housekeeping';
 import { createPurgeJob } from './purge';
 import { createQueueJob } from './queue';
-import type { JobRunner } from './runner';
+import type { JobFn, JobRunner } from './runner';
 import { createSubscriptionRefreshJob } from './subscriptionRefresh';
 
 export function registerGcaJobs(opts: {
@@ -46,25 +46,40 @@ export function registerGcaJobs(opts: {
       .finally(() => kicks.delete(p));
     kicks.add(p);
   };
+  // The two jobs that can end a request FAILED start the notices about it (issue #43) and what is due for a retry,
+  // and do not wait for them.
+  const thenTellFailures =
+    (job: JobFn): JobFn =>
+    async ctx => {
+      try {
+        return await job(ctx);
+      } finally {
+        void services.adminAlerts.kick();
+      }
+    };
   runner.register(
     'queue',
-    createQueueJob({
-      knex,
-      fulfilment: services.fulfilment,
-      requests: services.requests,
-      shadowMode: config.shadowMode,
-    }),
+    thenTellFailures(
+      createQueueJob({
+        knex,
+        fulfilment: services.fulfilment,
+        requests: services.requests,
+        shadowMode: config.shadowMode,
+      }),
+    ),
   );
   runner.register(
     'buffer-retry',
-    createBufferRetryJob({
-      knex,
-      fulfilment: services.fulfilment,
-      requests: services.requests,
-      logger,
-      shadowMode: config.shadowMode,
-      onProgress: kickQueue('buffer-retry'),
-    }),
+    thenTellFailures(
+      createBufferRetryJob({
+        knex,
+        fulfilment: services.fulfilment,
+        requests: services.requests,
+        logger,
+        shadowMode: config.shadowMode,
+        onProgress: kickQueue('buffer-retry'),
+      }),
+    ),
   );
   runner.register(
     'purge',
