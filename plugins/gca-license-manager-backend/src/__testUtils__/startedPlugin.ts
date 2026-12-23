@@ -48,6 +48,13 @@ export function fakeGoogle() {
     down: false,
     /** HTTP status answered to `licensePool:assign`, when set. */
     assignStatus: 0,
+    /** HTTP status refusing every assignment, or the pool read. */
+    refuseAssign: undefined as number | undefined,
+    refusePool: undefined as number | undefined,
+    /** HTTP status refusing the assignment of one e-mail. */
+    refuseFor: new Map<string, number>(),
+    /** Every e-mail an assignment was asked for. */
+    assignCalls: [] as string[],
   };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
@@ -73,6 +80,8 @@ export function fakeGoogle() {
           },
         ],
       });
+    if (url.endsWith(`${ORDER}/licensePool`) && state.refusePool)
+      return new Response('{}', { status: state.refusePool });
     if (url.endsWith(`${ORDER}/licensePool`))
       return json({
         licenseAssignmentProtocol: { manualAssignmentType: {} },
@@ -80,10 +89,14 @@ export function fakeGoogle() {
         totalLicenseCount: state.seats,
       });
     if (url.endsWith(`${ORDER}/licensePool:assign`)) {
-      if (state.assignStatus)
-        return new Response('{}', { status: state.assignStatus });
-      for (const u of JSON.parse(String(init?.body)).usernames)
-        state.licensed.add(u);
+      const users: string[] = JSON.parse(String(init?.body)).usernames;
+      state.assignCalls.push(...users);
+      const status =
+        state.assignStatus ||
+        state.refuseAssign ||
+        users.map(u => state.refuseFor.get(u)).find(Boolean);
+      if (status) return new Response('{}', { status });
+      for (const u of users) state.licensed.add(u);
       return json({});
     }
     if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`))
@@ -132,6 +145,10 @@ export interface StartOptions {
   shadow?: boolean;
   /** `gcaLicenseManager.directory.mode`; `simulated` is the plugin's own simulator. */
   directory?: 'gcp-core' | 'simulated';
+  /** What obtaining a Google access token answers (default: a token). */
+  accessToken?: () => Promise<string>;
+  /** `policy.eligibility.requireTrainingAttestation`; left to `policy` or the default when absent. */
+  training?: boolean;
   /** `gcaLicenseManager.credentials.mode`; default the groups. */
   credentials?: 'none';
   /** Adopter eligibility rules, installed as a module would. */
@@ -163,7 +180,7 @@ export async function startPlugin(
 ) {
   const auth: GcpAuth = {
     mode: 'adc',
-    getAccessToken: async () => 'token',
+    getAccessToken: opts.accessToken ?? (async () => 'token'),
     getRequestHeaders: async () => ({}),
   };
   const user = (name: string, email: string) => ({
@@ -263,6 +280,17 @@ export async function startPlugin(
                 : { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
             ...(opts.policy ? { policy: opts.policy } : {}),
+            ...(opts.training === undefined
+              ? {}
+              : {
+                  policy: {
+                    ...opts.policy,
+                    eligibility: {
+                      ...opts.policy?.eligibility,
+                      requireTrainingAttestation: opts.training,
+                    },
+                  },
+                }),
             ...opts.config,
           },
         },
