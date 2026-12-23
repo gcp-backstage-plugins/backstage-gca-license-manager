@@ -111,6 +111,18 @@ for (const [name, spec] of Object.entries(
   }
 }
 
+const pinned = new Set(
+  Object.values(resolutions).flatMap(
+    spec => /backstage-gcp-core\.git#.*commit=(\w+)/.exec(spec)?.[1] ?? [],
+  ),
+);
+for (const [line, commit] of playbook.matchAll(
+  /backstage-gcp-core\.git#[^"]*commit=(\w+)/g,
+)) {
+  if (!pinned.has(commit))
+    problems.push(`HOW_TO_INTEGRATE.md pins another gcp-core commit: ${line}`);
+}
+
 if (problems.length) {
   console.error(
     `pack-check: ${problems.length} problem(s)\n  ${problems.join('\n  ')}`,
