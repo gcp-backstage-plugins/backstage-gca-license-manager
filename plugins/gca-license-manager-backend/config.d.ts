@@ -49,7 +49,16 @@ export interface Config {
       };
       simulatedCode?: string;
     };
-    /** Each user notification can be switched off (spec §10). @visibility backend */
+    /**
+     * The administrators, told by e-mail about requests (super admins excluded). Each entry is a catalog group
+     * reference (`group:default/name`, members read from the catalog) or a Cloud Identity group e-mail (members
+     * read through the gcp-core groups client); nested groups are followed. @visibility backend
+     */
+    roles?: {
+      adminGroups?: string[];
+      superAdminGroups?: string[];
+    };
+    /** Each notification can be switched off (spec §10). @visibility backend */
     notifications?: {
       events?: { [event: string]: boolean };
     };

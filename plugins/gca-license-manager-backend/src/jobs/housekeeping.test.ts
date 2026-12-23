@@ -55,6 +55,14 @@ describeWithDatabase('housekeeping job (PostgreSQL 16)', () => {
       { ...base, created_at: ago(91) },
       { ...base, created_at: ago(89) },
     ]);
+    const notice = (d: number) => ({
+      event_type: 'requestFailed',
+      audience: 'ADMINS',
+      vars_json: '{}',
+      next_attempt_at: ago(d),
+      created_at: ago(d),
+    });
+    await db.knex('notification_outbox').insert([notice(91), notice(89)]);
     const job = createHousekeepingJob({
       knex: db.knex,
       retention: { apiCallsDays: 10, jobRunsDays: 30, notificationsDays: 90 },
@@ -64,8 +72,18 @@ describeWithDatabase('housekeeping job (PostgreSQL 16)', () => {
       trigger: 'MANUAL',
       logger: undefined as never,
     });
-    expect(summary).toEqual({ apiCalls: 1, jobRuns: 1, notifications: 1 });
-    for (const t of ['api_calls', 'job_runs', 'notifications']) {
+    expect(summary).toEqual({
+      apiCalls: 1,
+      jobRuns: 1,
+      notifications: 1,
+      notices: 1,
+    });
+    for (const t of [
+      'api_calls',
+      'job_runs',
+      'notifications',
+      'notification_outbox',
+    ]) {
       expect(Number((await db.knex(t).count())[0].count)).toBe(1);
     }
   });

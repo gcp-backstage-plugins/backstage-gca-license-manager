@@ -24,6 +24,7 @@ import type {
   NotificationProvider,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import { logged } from './logged';
 
 export type NotificationStatus =
   | 'SENT'
@@ -45,15 +46,26 @@ export const NOTIFIER_ACTOR = 'system:notifier';
 export type SendSkipped = { skipped: string; unreachable?: boolean };
 
 /**
+ * A delivery failure: `failed` is the provider's text, for the journal only (it may quote the address, which that row
+ * already holds); `kind` is what may be logged.
+ */
+export type SendFailed = { failed: string; kind: string };
+
+/**
  * One send function for both provider shapes: resolves `undefined` when sent, `{ skipped }` when the provider sent
- * nothing on purpose (gcp-core shadow mode, log mode, no reachable recipient), else the error message.
+ * nothing on purpose (gcp-core shadow mode, log mode, no reachable recipient), else the failure.
  */
 export type SendFn = (msg: {
   event: GcaEvent;
   to: string;
   subject: string;
   text: string;
-}) => Promise<string | SendSkipped | undefined>;
+}) => Promise<SendFailed | SendSkipped | undefined>;
+
+const thrown = (e: unknown): SendFailed => ({
+  failed: e instanceof Error ? e.message : String(e),
+  kind: logged(e),
+});
 
 export function sendThroughExtension(p: GcaNotificationProvider): SendFn {
   return async m => {
@@ -66,7 +78,7 @@ export function sendThroughExtension(p: GcaNotificationProvider): SendFn {
       });
       return undefined;
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      return thrown(e);
     }
   };
 }
@@ -80,7 +92,11 @@ export function sendThroughGcpCore(p: NotificationProvider): SendFn {
         text: m.text,
         topic: `gca.${m.event}`,
       });
-      if (r.status === 'failed') return r.error ?? 'delivery failed';
+      if (r.status === 'failed')
+        return {
+          failed: r.error ?? 'delivery failed',
+          kind: `refused by the notification provider ${r.provider}`,
+        };
       if (r.status === 'skipped' && r.reason === 'no-recipient')
         return {
           skipped: `no reachable recipient (notification provider ${r.provider})`,
@@ -93,7 +109,7 @@ export function sendThroughGcpCore(p: NotificationProvider): SendFn {
         };
       return undefined;
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      return thrown(e);
     }
   };
 }
@@ -108,7 +124,7 @@ export class Notifier {
       logger: LoggerService;
       shadowMode: boolean;
       events: Record<GcaEvent, boolean>;
-      links: { userGuide: string };
+      links: { userGuide: string; adminGuide?: string };
       /** Clock of the journal rows (the purge reads them back to send each reminder once). */
       now?: () => Date;
       /** Where the administrator alert for an unreachable recipient goes; without it, only the warning. */
@@ -120,6 +136,8 @@ export class Notifier {
     event: GcaEvent,
     vars: NotificationVars,
     requestId?: number,
+    /** Why this notification is deliberately not sent (rate bound): journalled like any other skip. */
+    held?: string,
   ): Promise<NotificationStatus> {
     const { knex, logger } = this.options;
     const { subject, text } = renderNotification(
@@ -131,30 +149,36 @@ export class Notifier {
     let error: string | undefined;
     if (!this.options.events[event]) status = 'DISABLED';
     else if (this.options.shadowMode) status = 'SHADOW_SKIPPED';
-    else {
+    else if (held) {
+      status = 'SHADOW_SKIPPED';
+      error = `not sent: ${held}`;
+      logger.warn(`notification ${event} ${error}`);
+    } else {
       const r = await this.options.send({
         event,
         to: vars.email,
         subject,
         text,
       });
-      if (typeof r === 'object' && r.unreachable) {
+      if (r && 'skipped' in r && r.unreachable) {
         // Live, but nobody to tell: its own status, not counted as told (the purge tries again), admins alerted.
         status = 'UNREACHABLE';
         error = `not delivered: ${r.skipped}`;
         if (await this.alertUnreachable(event, vars.email, error))
           error += ALERTED;
-      } else if (typeof r === 'object') {
+      } else if (r && 'skipped' in r) {
         // Nothing left on purpose: journalled like shadow mode (told once, never retried), with the reason.
         status = 'SHADOW_SKIPPED';
         error = `not sent: ${r.skipped}`;
         logger.info(`notification ${event} ${error}`);
       } else {
-        error = r;
-        status = error === undefined ? 'SENT' : 'FAILED';
-        if (error !== undefined)
+        error = r?.failed;
+        status = r ? 'FAILED' : 'SENT';
+        if (r)
           logger.warn(
-            `notification ${event} not delivered: ${error.slice(0, MAX_ERROR)}`,
+            `notification ${event} not delivered${
+              requestId === undefined ? '' : ` (request ${requestId})`
+            }: ${r.kind}`,
           );
       }
     }
@@ -170,11 +194,7 @@ export class Notifier {
         request_id: requestId ?? null,
       });
     } catch (e) {
-      logger.error(
-        `notification journal not written: ${
-          e instanceof Error ? e.message : String(e)
-        }`,
-      );
+      logger.error(`notification journal not written: ${logged(e)}`);
     }
     return status;
   }
@@ -211,9 +231,9 @@ export class Notifier {
       return true;
     } catch (e) {
       logger.error(
-        `notification ${event}: unreachable recipient alert not audited: ${
-          e instanceof Error ? e.message : String(e)
-        }`,
+        `notification ${event}: unreachable recipient alert not audited: ${logged(
+          e,
+        )}`,
       );
       return false;
     }

@@ -218,6 +218,12 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           config: settings.config,
           extensions,
           gcpCore,
+          catalog: {
+            getEntities: async request =>
+              catalog.getEntities(request, {
+                credentials: await auth.getOwnServiceCredentials(),
+              }),
+          },
           logger,
         });
         if (!database.migrations?.skip) {

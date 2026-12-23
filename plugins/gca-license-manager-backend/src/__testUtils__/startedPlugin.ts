@@ -18,6 +18,8 @@ import {
 import {
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
+  GcaNotificationProvider,
+  gcaNotificationProviderExtensionPoint,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { Knex } from 'knex';
 import request from 'supertest';
@@ -32,7 +34,13 @@ export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
 
 /** The Consumer Procurement REST API: one order, five seats unless changed. */
 export function fakeGoogle() {
-  const state = { licensed: new Set<string>(), seats: 5, down: false };
+  const state = {
+    licensed: new Set<string>(),
+    seats: 5,
+    down: false,
+    /** HTTP status answered to `licensePool:assign`, when set. */
+    assignStatus: 0,
+  };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
       headers: { 'content-type': 'application/json' },
@@ -64,6 +72,8 @@ export function fakeGoogle() {
         totalLicenseCount: state.seats,
       });
     if (url.endsWith(`${ORDER}/licensePool:assign`)) {
+      if (state.assignStatus)
+        return new Response('{}', { status: state.assignStatus });
       for (const u of JSON.parse(String(init?.body)).usernames)
         state.licensed.add(u);
       return json({});
@@ -111,6 +121,12 @@ export interface StartOptions {
   credentials?: 'none';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** A notification provider, installed as a module would. */
+  notifications?: GcaNotificationProvider;
+  /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
+  config?: Record<string, unknown>;
+  /** Further catalog entities. */
+  entities?: Array<Record<string, any>>;
 }
 
 export async function startPlugin(
@@ -146,6 +162,24 @@ export async function startPlugin(
           });
         },
       }),
+      ...(opts.notifications
+        ? [
+            createBackendModule({
+              pluginId: 'gca-license-manager',
+              moduleId: 'test-notifications',
+              register(env) {
+                env.registerInit({
+                  deps: {
+                    notifications: gcaNotificationProviderExtensionPoint,
+                  },
+                  async init({ notifications }) {
+                    notifications.setProvider(opts.notifications!);
+                  },
+                });
+              },
+            }),
+          ]
+        : []),
       gcpCoreServiceFactory({
         overrides: {
           auth,
@@ -154,7 +188,11 @@ export async function startPlugin(
         },
       }),
       catalogServiceMock.factory({
-        entities: [user('jane', ME), user('john', OTHER)],
+        entities: [
+          user('jane', ME),
+          user('john', OTHER),
+          ...((opts.entities ?? []) as any[]),
+        ],
       }),
       mockServices.database.mock({
         getClient: async () => opts.knex,
@@ -175,6 +213,7 @@ export async function startPlugin(
                 ? { mode: 'none' }
                 : { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
+            ...opts.config,
           },
         },
       }),
@@ -201,14 +240,18 @@ export async function startPlugin(
     }
     throw new Error(`job ${job} stayed locked`);
   };
-  /** A job may start another one in the background: the pool is left idle before the test drops its database. */
-  const stop = async () => {
+  /** Waits for the work the plugin does after it answered (the database pool idle). */
+  const settled = async () => {
     const { pool } = opts.knex.client;
     for (let idle = 0, i = 0; idle < 5 && i < 500; i++) {
       idle = pool.numUsed() + pool.numPendingAcquires() === 0 ? idle + 1 : 0;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
+  };
+  /** A job may start another one in the background: the pool is left idle before the test drops its database. */
+  const stop = async () => {
+    await settled();
     await backend.stop();
   };
-  return { post, get, run, stop };
+  return { post, get, run, stop, settled };
 }

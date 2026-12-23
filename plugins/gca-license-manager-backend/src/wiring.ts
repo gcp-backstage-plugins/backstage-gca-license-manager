@@ -14,6 +14,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { GcaExtensions } from './extensions';
+import { AdminRoster, RoleCatalog } from './service/adminRoster';
 import { LiveProcurementClient, ProcurementClient } from './procurement/client';
 import {
   SIMULATED_ORDER_PREFIX,
@@ -35,6 +36,7 @@ import {
   fromGcpCoreDirectory,
 } from './service/directory';
 import { FulfilmentService } from './service/fulfilment';
+import { NoticeOutbox } from './service/noticeOutbox';
 import {
   Notifier,
   sendThroughExtension,
@@ -54,6 +56,8 @@ export interface GcaServices {
   removal: LicenseRemoval;
   notifier: Notifier;
   requests: RequestService;
+  /** E-mails sent after the fact; `alert` tells the administrators. */
+  adminAlerts: NoticeOutbox;
   recordCall: ApiCallRecorder;
 }
 
@@ -147,7 +151,10 @@ export function createGcaServices(opts: {
   gcpCore: Pick<
     GcpCoreService,
     'auth' | 'clients' | 'directory' | 'notifications'
-  >;
+  > &
+    Partial<Pick<GcpCoreService, 'settings'>>;
+  /** Reads the members of `roles.*` entries that are catalog group references. */
+  catalog?: RoleCatalog;
   logger: LoggerService;
   now?: () => Date;
 }): GcaServices {
@@ -189,7 +196,10 @@ export function createGcaServices(opts: {
     logger,
     shadowMode: config.shadowMode,
     events: config.notifications.events,
-    links: { userGuide: config.links.userGuide },
+    links: {
+      userGuide: config.links.userGuide,
+      adminGuide: config.links.adminGuide,
+    },
     now: opts.now,
     audit,
   });
@@ -203,6 +213,22 @@ export function createGcaServices(opts: {
             status:
               config.policy.eligibility.allowedAccountStatuses[0] ?? 'ACTIVE',
           });
+  const roster = new AdminRoster({
+    groups: gcpCore.clients.cloudIdentityGroups,
+    groupsSimulated: gcpCore.settings?.clientsMode === 'simulated',
+    catalog: opts.catalog,
+    roles: config.roles,
+    logger,
+  });
+  const adminAlerts = new NoticeOutbox({
+    knex,
+    notifier,
+    roster,
+    events: config.notifications.events,
+    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
+    retentionDays: config.retention.notificationsDays,
+    logger,
+  });
   const requests = new RequestService({
     knex,
     config,
@@ -214,6 +240,7 @@ export function createGcaServices(opts: {
     rules: extensions.orderedRules(),
     hooks: extensions.hooks,
     notifier,
+    adminAlerts,
     audit,
     logger,
     now: opts.now,
@@ -232,6 +259,7 @@ export function createGcaServices(opts: {
     removal,
     notifier,
     requests,
+    adminAlerts,
     recordCall,
   };
 }
