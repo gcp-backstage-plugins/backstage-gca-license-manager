@@ -5,6 +5,7 @@ import {
 import {
   GCA_LICENSE_MANAGER_CONFIG_ROOT,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
+  GcaConfig,
   gcaLicenseManagerPermissions,
   readGcaConfig,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
@@ -20,6 +21,7 @@ import {
 import { catalogServiceRef } from '@backstage/plugin-catalog-node';
 import {
   createUserIdentityResolver,
+  GcpCoreService,
   gcpCoreServiceRef,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import Router from 'express-promise-router';
@@ -31,6 +33,61 @@ import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
 import { createMeRouter } from './service/meRouter';
 import { createGcaServices, seedSimulation } from './wiring';
+
+/**
+ * A live plugin never runs on simulated Google access, nor on a gcp-core that refuses its writes. Returns what stops
+ * the start, with every key to change and no configured value.
+ *
+ * Simulated authentication makes every call to Google fail, so the queue ends waiting requests as `FAILED`. With the
+ * built-in `cloud-identity-groups`, a simulated groups client records an access that nobody gets, and gcp-core's own
+ * shadow mode refuses every group write. gcp-core does not tell whether a client is overridden, so the groups check
+ * reads its settings only; an adopter's credentials module is checked for the authentication only.
+ */
+function liveOnGcpCoreProblem(
+  config: GcaConfig,
+  extensions: GcaExtensions,
+  gcpCore: Pick<GcpCoreService, 'auth' | 'settings'>,
+): string | undefined {
+  if (config.shadowMode) return undefined;
+  // `simulated` credentials already stop a live start: their replacement may well be the groups.
+  const groups = !extensions.credentials && config.credentials.mode !== 'none';
+  // The effective mode of the service, an adopter's authentication override included.
+  const simulatedAuth = gcpCore.auth.mode === 'simulated';
+  const simulatedClients = gcpCore.settings.clientsMode === 'simulated';
+  const reasons: string[] = [];
+  const changes: string[] = [];
+  if (simulatedAuth) {
+    reasons.push(
+      'gcp-core authentication is simulated (every call to Google would be refused)',
+    );
+  }
+  if (groups && simulatedClients) {
+    reasons.push(
+      'the gcp-core groups client is simulated (no user would get access)',
+    );
+  }
+  if (simulatedClients && (groups || simulatedAuth)) {
+    changes.push(
+      groups
+        ? 'set gcpCore.clients.mode: google'
+        : 'set gcpCore.clients.mode: google (or supply a real authentication override)',
+    );
+  } else if (simulatedAuth) {
+    changes.push(
+      'replace the simulated authentication override by a real authentication override, or remove it',
+    );
+  }
+  if (groups && gcpCore.settings.shadowMode) {
+    reasons.push(
+      'gcpCore.shadowMode is true, its default (every group write would be refused)',
+    );
+    changes.push('set gcpCore.shadowMode: false');
+  }
+  if (reasons.length === 0) return undefined;
+  return `gcaLicenseManager.shadowMode is false while ${reasons.join(
+    ' and ',
+  )}: ${changes.join(' and ')}; or set gcaLicenseManager.shadowMode: true`;
+}
 
 /**
  * Backend plugin of the GCA license manager (New Backend System, ADR 0001).
@@ -108,24 +165,17 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           // The key and the rule only: a value may be a secret.
           logger.warn(`${issue.path}: ${issue.message}; the default applies`);
         }
-        if (settings.fatal) {
+        // One error for the plugin's own keys and gcp-core's, so that every key is changed in one go.
+        const problems = settings.fatal
+          ? [settings.issues.map(i => i.path).join(', ')]
+          : [];
+        const live = liveOnGcpCoreProblem(settings.config, extensions, gcpCore);
+        if (live) problems.push(live);
+        if (problems.length > 0) {
           throw new Error(
-            `gca-license-manager: invalid configuration: ${settings.issues
-              .map(i => i.path)
-              .join(', ')}`,
-          );
-        }
-        // gcp-core refuses every group write while its own switch is on (CONFIG_INVALID): a live plugin would fail
-        // each grant and empty the waiting list. An adopter's credentials module or a simulated client is not held.
-        if (
-          !settings.config.shadowMode &&
-          !extensions.credentials &&
-          settings.config.credentials.mode === 'cloud-identity-groups' &&
-          gcpCore.settings.clientsMode !== 'simulated' &&
-          gcpCore.settings.shadowMode
-        ) {
-          throw new Error(
-            'gca-license-manager: invalid configuration: gcaLicenseManager.shadowMode is false while gcpCore.shadowMode is true (its default), so every group write would be refused; set gcpCore.shadowMode: false, or gcaLicenseManager.shadowMode: true',
+            `gca-license-manager: invalid configuration: ${problems.join(
+              '; ',
+            )}`,
           );
         }
         const knex = await database.getClient();
