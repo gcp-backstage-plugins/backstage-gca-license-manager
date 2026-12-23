@@ -37,6 +37,7 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
+import type { AdminAlerts } from './adminAlerts';
 import { isRealSource, needsNewCheck } from './checkSource';
 import {
   directoryActivity,
@@ -88,6 +89,7 @@ export interface RequestServiceOptions {
   rules: GcaEligibilityRule[];
   hooks: GcaApprovalHook[];
   notifier: Notifier;
+  adminAlerts?: Pick<AdminAlerts, 'newEscalation'>;
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
@@ -809,6 +811,7 @@ export class RequestService {
       { email, at: now },
       id,
     );
+    await this.options.adminAlerts?.newEscalation(id);
     await this.hook('onEscalated', {
       requestId: id,
       userEmail: email,

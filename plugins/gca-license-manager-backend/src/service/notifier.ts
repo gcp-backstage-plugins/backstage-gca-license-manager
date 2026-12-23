@@ -108,7 +108,7 @@ export class Notifier {
       logger: LoggerService;
       shadowMode: boolean;
       events: Record<GcaEvent, boolean>;
-      links: { userGuide: string };
+      links: { userGuide: string; adminGuide?: string };
       /** Clock of the journal rows (the purge reads them back to send each reminder once). */
       now?: () => Date;
       /** Where the administrator alert for an unreachable recipient goes; without it, only the warning. */
@@ -120,6 +120,8 @@ export class Notifier {
     event: GcaEvent,
     vars: NotificationVars,
     requestId?: number,
+    /** Why this notification is deliberately not sent (rate bound): journalled like any other skip. */
+    held?: string,
   ): Promise<NotificationStatus> {
     const { knex, logger } = this.options;
     const { subject, text } = renderNotification(
@@ -131,7 +133,11 @@ export class Notifier {
     let error: string | undefined;
     if (!this.options.events[event]) status = 'DISABLED';
     else if (this.options.shadowMode) status = 'SHADOW_SKIPPED';
-    else {
+    else if (held) {
+      status = 'SHADOW_SKIPPED';
+      error = `not sent: ${held}`;
+      logger.warn(`notification ${event} ${error}`);
+    } else {
       const r = await this.options.send({
         event,
         to: vars.email,

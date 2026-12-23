@@ -2,6 +2,10 @@
  * Plain-text templates of the user notifications (spec §8.5; events of spec §10 `notifications.events`). Every e-mail
  * ends with the user guide link, hidden when the link is empty (fork-lessons-brief §6). The texts follow the oracle's
  * e-mails (oracle: internal/service/notify.go:170-297 at 1cb8855), without a company name.
+ *
+ * Plain text only, no HTML part: what a user typed is never interpreted as markup, and it is indented or kept on one
+ * line so that it cannot pose as a line of the message. E-mails to administrators end with the administrator guide
+ * link instead (ADR 0004 §9).
  */
 
 export const GCA_EVENTS = [
@@ -18,6 +22,7 @@ export const GCA_EVENTS = [
   'removedAdmin',
   'removedSubscription',
   'licenseReserved',
+  'adminNewEscalation',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
 
@@ -34,9 +39,48 @@ export interface NotificationVars {
   idleRemovalAt?: Date;
   queuePosition?: number;
   stage?: string;
+  /** In an e-mail to an administrator (`email` is theirs): who asked, and what they typed to escalate. */
+  requester?: string;
+  external?: boolean;
+  checkReason?: string;
+  orgUnit?: string;
+  project?: string;
+  comment?: string;
+  /** The last administrator alert of this kind sent to this address within the hour. */
+  lastAlert?: boolean;
 }
 
 const day = (d?: Date) => (d ? d.toISOString().slice(0, 10) : '');
+
+/** Typed text on one line. */
+const inline = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/** Typed text over several lines, each indented under its label. */
+const block = (s?: string) =>
+  (s ?? '')
+    .trim()
+    .split(/\r\n|\r|\n|\u2028|\u2029/)
+    .map(l => `    ${l}`)
+    .join('\n');
+
+function adminEscalation(v: NotificationVars): [string, string[]] {
+  return [
+    `New Gemini Code Assist request to review: ${inline(v.requester)}`,
+    [
+      `${inline(v.requester)}${
+        v.external ? ' (external account)' : ''
+      } escalated a Gemini Code Assist license request.`,
+      `Why not automatic: ${inline(v.checkReason) || 'Not provided'}`,
+      `Organization unit: ${inline(v.orgUnit) || 'Not provided'}`,
+      `Project: ${inline(v.project) || 'Not provided'}`,
+      'Reason:',
+      block(v.reason || 'Not provided'),
+      v.comment ? 'Comment:' : '',
+      v.comment ? block(v.comment) : '',
+      'It waits for the decision of an administrator.',
+    ],
+  ];
+}
 
 function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
   switch (event) {
@@ -152,6 +196,8 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
           v.reason ? `Reason: ${v.reason}` : '',
         ],
       ];
+    case 'adminNewEscalation':
+      return adminEscalation(v);
     case 'removedSubscription':
       return [
         'Your Gemini Code Assist license was not renewed: you are in the waiting list',
@@ -165,19 +211,23 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
   }
 }
 
-/** Subject and text of a notification; `links.userGuide` empty = no footer link. */
+/** Subject and text of a notification; an empty guide link = no footer link. */
 export function renderNotification(
   event: GcaEvent,
   vars: NotificationVars,
-  links: { userGuide: string },
+  links: { userGuide: string; adminGuide?: string },
 ): { subject: string; text: string } {
   const [subject, lines] = body(event, vars);
+  if (vars.lastAlert)
+    lines.push(
+      'This is the last such alert of the hour: further ones are not e-mailed until the rate drops. Look at the pending requests in the license manager.',
+    );
+  const [label, url] =
+    vars.requester === undefined
+      ? ['User guide', links.userGuide.trim()]
+      : ['Administrator guide', (links.adminGuide ?? '').trim()];
   const text = [`Hello,`, '', ...lines.filter(l => l !== ''), '']
-    .concat(
-      links.userGuide.trim() !== ''
-        ? ['--', `User guide: ${links.userGuide.trim()}`]
-        : [],
-    )
+    .concat(url !== '' ? ['--', `${label}: ${url}`] : [])
     .join('\n');
   return { subject, text };
 }

@@ -94,9 +94,35 @@ gcaLicenseManager:
       concurrency: 4
       autoRevokeLeavers: false # no effect yet: the re-check flags, it never revokes (decision #44)
     questions:
-      - { id: use_case, label: 'Main use case', type: select, required: true, options: ['Application development', 'Infrastructure as code', 'Data / ML', 'Test automation', 'Other'] }
-      - { id: project, label: 'Target project or product', type: text, required: true, maxLength: 120 }
-      - { id: justification, label: 'Business justification', type: textarea, required: true, minLength: 20, maxLength: 1000 }
+      - {
+          id: use_case,
+          label: 'Main use case',
+          type: select,
+          required: true,
+          options:
+            [
+              'Application development',
+              'Infrastructure as code',
+              'Data / ML',
+              'Test automation',
+              'Other',
+            ],
+        }
+      - {
+          id: project,
+          label: 'Target project or product',
+          type: text,
+          required: true,
+          maxLength: 120,
+        }
+      - {
+          id: justification,
+          label: 'Business justification',
+          type: textarea,
+          required: true,
+          minLength: 20,
+          maxLength: 1000,
+        }
 
   notifications:
     # Sent by gcp-core: its channel and sender are set in the `gcpCore.notifications` block (`mode`: smtp |
@@ -115,6 +141,8 @@ gcaLicenseManager:
       removedAdmin: true
       removedSubscription: true
       licenseReserved: true
+      # To the administrators: a request waits for their decision (at most 10 an hour per administrator and event).
+      adminNewEscalation: true
 
   # Scheduled jobs (spec §7.4): each runs on its built-in schedule (buffer-retry and queue every 7 min, offset;
   # subscription-refresh every 3 h; purge hourly; directory-recheck 02:00; housekeeping 03:30) under its own lock,
@@ -147,7 +175,10 @@ gcaLicenseManager:
     help: ''
     support: ''
 
-  # Who administers (Backstage permission policy decides; these groups feed the admin roster view).
+  # Who administers. The Backstage permission policy decides what they may do; these groups say who is e-mailed about
+  # requests (members of the admin groups, super admins excluded) and will feed the admin roster view. Each entry is a
+  # catalog group reference (members read from the catalog) or a Cloud Identity group e-mail (members read through
+  # gcp-core, which needs gcpCore.clients.mode: google); nested groups are followed; read at most every 15 minutes.
   roles:
     adminGroups: ['group:default/<admin-group>']
     superAdminGroups: ['group:default/<super-admin-group>']

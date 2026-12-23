@@ -18,6 +18,8 @@ import {
 import {
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
+  GcaNotificationProvider,
+  gcaNotificationProviderExtensionPoint,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { Knex } from 'knex';
 import request from 'supertest';
@@ -32,7 +34,13 @@ export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
 
 /** The Consumer Procurement REST API: one order, five seats unless changed. */
 export function fakeGoogle() {
-  const state = { licensed: new Set<string>(), seats: 5, down: false };
+  const state = {
+    licensed: new Set<string>(),
+    seats: 5,
+    down: false,
+    /** HTTP status answered to `licensePool:assign`, when set. */
+    assignStatus: 0,
+  };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
       headers: { 'content-type': 'application/json' },
@@ -64,6 +72,8 @@ export function fakeGoogle() {
         totalLicenseCount: state.seats,
       });
     if (url.endsWith(`${ORDER}/licensePool:assign`)) {
+      if (state.assignStatus)
+        return new Response('{}', { status: state.assignStatus });
       for (const u of JSON.parse(String(init?.body)).usernames)
         state.licensed.add(u);
       return json({});
@@ -109,6 +119,12 @@ export interface StartOptions {
   directory?: 'gcp-core' | 'simulated';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** A notification provider, installed as a module would. */
+  notifications?: GcaNotificationProvider;
+  /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
+  config?: Record<string, unknown>;
+  /** Further catalog entities. */
+  entities?: Array<Record<string, any>>;
 }
 
 export async function startPlugin(
@@ -144,6 +160,24 @@ export async function startPlugin(
           });
         },
       }),
+      ...(opts.notifications
+        ? [
+            createBackendModule({
+              pluginId: 'gca-license-manager',
+              moduleId: 'test-notifications',
+              register(env) {
+                env.registerInit({
+                  deps: {
+                    notifications: gcaNotificationProviderExtensionPoint,
+                  },
+                  async init({ notifications }) {
+                    notifications.setProvider(opts.notifications!);
+                  },
+                });
+              },
+            }),
+          ]
+        : []),
       gcpCoreServiceFactory({
         overrides: {
           auth,
@@ -152,7 +186,11 @@ export async function startPlugin(
         },
       }),
       catalogServiceMock.factory({
-        entities: [user('jane', ME), user('john', OTHER)],
+        entities: [
+          user('jane', ME),
+          user('john', OTHER),
+          ...((opts.entities ?? []) as any[]),
+        ],
       }),
       mockServices.database.mock({
         getClient: async () => opts.knex,
@@ -170,6 +208,7 @@ export async function startPlugin(
             gcp: { mode: 'live', billingAccountId: 'BA' },
             credentials: { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
+            ...opts.config,
           },
         },
       }),
