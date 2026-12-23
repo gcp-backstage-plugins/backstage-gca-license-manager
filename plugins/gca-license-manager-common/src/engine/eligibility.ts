@@ -96,9 +96,18 @@ export function maskEligibilityCode(code: string): string {
   );
 }
 
-/** The form in which a code is stored in the allowlist and looked up in it. */
+/** The form in which a code is stored in the allowlist: trimmed, lower case, composed (NFC). */
 export function normalizeEligibilityCode(code: string): string {
-  return code.trim().toLowerCase();
+  return code.trim().toLowerCase().normalize('NFC');
+}
+
+/**
+ * Every spelling a code is looked up under: as trimmed and lower-cased, composed and decomposed. The first keeps
+ * whatever matched as stored before codes were composed.
+ */
+export function eligibilityCodeForms(code: string): string[] {
+  const typed = code.trim().toLowerCase();
+  return [...new Set([typed, typed.normalize('NFC'), typed.normalize('NFD')])];
 }
 
 /**

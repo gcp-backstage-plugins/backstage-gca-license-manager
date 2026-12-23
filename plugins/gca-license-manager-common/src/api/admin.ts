@@ -8,6 +8,22 @@ export const CODES_PER_CALL = 200;
 export const CODE_MAX_LENGTH = 128;
 export const CODE_DESCRIPTION_MAX = 200;
 
+const count = (max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,9}$/, 'not a whole number')
+    .transform(Number)
+    .pipe(z.number().max(max));
+
+/** `limit` (50 by default) and `offset` of every administration list; anything else is refused. */
+export const pageQueryShape = (maxLimit: number) => ({
+  limit: count(maxLimit).pipe(z.number().min(1)).default(50),
+  offset: count(999_999_999).default(0),
+});
+
+/** `GET /v1/admin/allowlist`. */
+export const allowlistQuerySchema = z.strictObject(pageQueryShape(1000));
+
 /**
  * `POST /v1/admin/allowlist`: one or several codes separated by commas, semicolons or white space
  * (oracle: internal/service/admin.go:694-699), with one description.

@@ -241,7 +241,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         try {
           if (await services.allowlist.noUsableCode()) {
             logger.warn(
-              'gca-license-manager is live with no authorised eligibility code: no request is approved ' +
+              'gca-license-manager is live with no authorised eligibility code that can match: no request is approved ' +
                 'automatically; add the codes with POST /v1/admin/allowlist',
             );
           }

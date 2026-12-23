@@ -216,6 +216,8 @@ function ConfirmRemoval(props: {
     if (!busy && error) failure.current?.focus();
   }, [busy, error]);
   return (
+    // Escape closes a dialog (WAI-ARIA dialog pattern); the rule counts alertdialog as non-interactive.
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div
       role="alertdialog"
       aria-labelledby="gca-remove-title"
@@ -239,7 +241,10 @@ function ConfirmRemoval(props: {
             License holders are marked as not eligible at their next directory
             check, except licenses reserved by an administrator.
           </li>
-          <li>Waiting requests keep their place and are served as checked.</li>
+          <li>
+            Waiting requests keep their place. They, and requests already
+            validated but not submitted, are served as checked.
+          </li>
         </ul>
       </div>
       {error ? (

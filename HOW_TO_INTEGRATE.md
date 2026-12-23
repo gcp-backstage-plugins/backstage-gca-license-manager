@@ -151,26 +151,33 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
 ```
 
 - `codes` holds up to 200 codes of at most 128 characters, separated by spaces, commas, semicolons or new lines.
-  `policy.eligibility.codePattern` applies to each code as typed; codes are stored in lower case and compared without
-  case with the directory's. `description` (optional, 200 characters) is shared by the codes of the call.
+  `policy.eligibility.codePattern` applies to each code as typed; codes are stored in lower case and composed (Unicode
+  NFC), and compared without case or composition with the directory's. A code holding a control or invisible character
+  is refused. `description` (optional, 200 characters) is shared by the codes of the call.
 - The answer lists the codes `added` and those `existing` already, which are left unchanged. One invalid code rejects
   the whole call (`400`, `error.details.invalid`).
-- `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`), with the number of
-  active licenses and of waiting requests of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
+- `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`; any other parameter or
+  value answers `400`), with the number of active licenses and of waiting requests of each. A code the simulator
+  seeded that does not count is marked `ignored`: add it to make it
   yours.
 - `POST` on `.../v1/admin/allowlist/remove` with `{"codes": ["<code>", "<code>"]}` (at most 200, compared without case)
   removes codes. The answer lists each as `removed` or `notFound`; an empty or over-long code rejects the whole call
-  (`400`), and `codePattern` is not applied, so that a code of an earlier format can still be removed. It revokes
-  nothing: holders keep their license until an administrator decides, and the monthly directory re-check flags them
-  `INELIGIBLE` (reserved licenses are not re-checked). Waiting and delayed requests checked with the code are still
-  served; those no real directory had checked are checked again. The answer counts both for each removed code,
-  without naming anyone (`activeLicenses`, `waitingRequests`).
-- Every change is recorded in the audit log (`allowlist.add`, `allowlist.remove`), where a long code is masked.
+  (`400`), and `codePattern` is not applied, so that a code of an earlier format can still be removed.
+- A removal revokes nothing: holders keep their license, which still ends at its date or for inactivity, and the
+  monthly directory re-check flags them `INELIGIBLE` (reserved licenses are not re-checked). Requests checked with the
+  code are still served: waiting and delayed ones, and a validated one its user has not submitted yet. Those no real
+  directory had checked are checked again. The answer counts, for each removed code and without naming anyone, the
+  active licenses and the waiting and delayed requests (`activeLicenses`, `waitingRequests`); it does not count the
+  validated ones.
+- Every change is recorded in the audit log (`gca_audit_log`: `allowlist.add` with its description,
+  `allowlist.remove`), with the code in full. Whoever can read that table reads the codes: keep database access to the
+  operators of the plugin. No route of the plugin shows it yet; the audit view to come needs `gca.admin.audit.read`,
+  so grant that permission only to people who may read the codes. The logs never hold a code.
 
 Adding a code does not evaluate again a request already refused or waiting: its user withdraws it and checks again.
 
-A live plugin with no code that counts (an empty list, or codes seeded by the simulator only) starts, logs a warning
-and answers `noUsableCode: true` on the list.
+A live plugin with no code that can approve anyone (an empty list, codes seeded by the simulator only, or none that
+`codePattern` accepts in any casing) starts, logs a warning and answers `noUsableCode: true` on the list.
 
 While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
 as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is

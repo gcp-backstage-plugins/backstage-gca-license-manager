@@ -15,7 +15,7 @@ jest.mock('@backstage/frontend-plugin-api', () => {
   };
 });
 
-async function visit(element: ReactElement) {
+async function expectAdministration(element: ReactElement) {
   await renderInTestApp(
     <TestApiProvider apis={[[gcaLicenseManagerApiRef, adminApi()]]}>
       <Routes>
@@ -35,11 +35,11 @@ describe('the registered pages', () => {
     const { GCA_LICENSE_MANAGER_PATH } = require('./plugin');
     const { params } = jest.mocked(PageBlueprint.make).mock.calls[0][0] as any;
     expect(params.path).toBe(GCA_LICENSE_MANAGER_PATH);
-    await visit(await params.loader());
+    await expectAdministration(await params.loader());
   });
 
   it('legacy export: the routed page is the same', async () => {
     const { GcaLicenseManagerPage } = require('./plugin');
-    await visit(<GcaLicenseManagerPage />);
+    await expectAdministration(<GcaLicenseManagerPage />);
   });
 });

@@ -43,7 +43,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       { directory, groups },
     );
     started.push(plugin);
-    return { ...plugin, directory, google };
+    return { ...plugin, directory: directory.state, google };
   }
 
   const rows = () => db.knex('allowed_eligibility_codes').orderBy('code');
@@ -98,19 +98,29 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     ]);
   });
 
-  it('keeps a long code out of the audit log', async () => {
+  it('records each change in full, so that look-alike codes stay apart', async () => {
     const { post } = await start();
-    await post('/admin/allowlist').send({ codes: 'ENG-4711-X' });
-    const [row] = await audit();
-    expect(row.target).toBe('en••••••-x');
-    expect(JSON.stringify(row)).not.toContain('eng-4711-x');
+    await post('/admin/allowlist').send({
+      codes: 'ENG-4711-X ENG-4811-X',
+      description: 'Engineering',
+    });
+    await post('/admin/allowlist/remove').send({ codes: ['eng-4811-x'] });
+    expect(
+      (await audit()).map(a => [a.action, a.target, a.details_json]),
+    ).toEqual([
+      ['allowlist.add', 'eng-4711-x', { description: 'Engineering' }],
+      ['allowlist.add', 'eng-4811-x', { description: 'Engineering' }],
+      ['allowlist.remove', 'eng-4811-x', null],
+    ]);
   });
 
   it('takes over a code the simulator had seeded, which then counts', async () => {
     const { post } = await start();
-    await db
-      .knex('allowed_eligibility_codes')
-      .insert({ code: 'eng1', added_by: 'system:simulator' });
+    await db.knex('allowed_eligibility_codes').insert({
+      code: 'eng1',
+      added_by: 'system:simulator',
+      added_at: new Date('2020-01-01'),
+    });
     expect((await post('/me/requests').send(CHECK)).body).toMatchObject({
       outcome: 'DIRECTORY_KO',
     });
@@ -126,6 +136,9 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     expect((await post('/me/requests', OTHER).send(CHECK)).body).toMatchObject({
       outcome: 'DRAFT',
     });
+    expect((await rows())[0].added_at.getTime()).toBeGreaterThan(
+      Date.now() - 60_000,
+    );
   });
 
   it('lists the codes in pages, with their active licenses and the ignored ones', async () => {
@@ -238,7 +251,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
         .map(a => [a.actor, a.target]),
     ).toEqual([
       [ME, '.'],
-      [ME, 'en••••••-x'],
+      [ME, 'eng-4711-x'],
       [ME, 'ops1'],
     ]);
   });
@@ -256,6 +269,107 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     ]);
   });
 
+  it('counts delayed requests with the waiting ones', async () => {
+    const { post } = await start();
+    await post('/admin/allowlist').send({ codes: 'eng1' });
+    await db.knex('license_requests').insert({
+      user_email: OTHER,
+      status: 'BUFFERED',
+      duration_code: '1M',
+      dir_snapshot_json: JSON.stringify({ eligibilityCode: ' ENG1 ' }),
+    });
+    const res = await post('/admin/allowlist/remove').send({ codes: ['eng1'] });
+    expect(res.body.removed).toEqual([
+      { code: 'eng1', activeLicenses: 0, waitingRequests: 1 },
+    ]);
+  });
+
+  it('removes nothing when the counts fail', async () => {
+    const { post } = await start();
+    await post('/admin/allowlist').send({ codes: 'eng1' });
+    await db.knex.raw(
+      'ALTER TABLE license_requests RENAME COLUMN dir_snapshot_json TO gone',
+    );
+    const res = await post('/admin/allowlist/remove').send({ codes: ['eng1'] });
+    expect(res.status).toBe(500);
+    expect(await rows()).toHaveLength(1);
+    expect((await audit()).map(a => a.action)).toEqual(['allowlist.add']);
+  });
+
+  // "é" composed (NFC) and decomposed (NFD): two spellings that look the same.
+  const NFC = 'caf\u00e9';
+  const NFD = 'cafe\u0301';
+
+  it('matches a code whatever its Unicode composition', async () => {
+    const plugin = await start();
+    const { post } = plugin;
+    const added = await post('/admin/allowlist').send({ codes: NFD });
+    expect(added.body.added).toEqual([NFC]);
+    expect(
+      (await post('/admin/allowlist').send({ codes: NFC })).body.existing,
+    ).toEqual([NFC]);
+    plugin.directory.code = NFD.toUpperCase();
+    expect((await post('/me/requests').send(CHECK)).body).toMatchObject({
+      outcome: 'DRAFT',
+    });
+    const res = await post('/admin/allowlist/remove').send({ codes: [NFD] });
+    expect(res.body.removed).toEqual([expect.objectContaining({ code: NFC })]);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('keeps accepting a code stored decomposed or with an invisible character, and removes it', async () => {
+    const plugin = await start();
+    const { post } = plugin;
+    const hidden = 'eng\u200b1';
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert([NFD, hidden].map(code => ({ code, added_by: 'system:test' })));
+    for (const [code, user] of [
+      [NFD, ME],
+      [hidden, OTHER],
+    ]) {
+      plugin.directory.code = code;
+      expect((await post('/me/requests', user).send(CHECK)).body).toMatchObject(
+        { outcome: 'DRAFT' },
+      );
+    }
+    const res = await post('/admin/allowlist/remove').send({
+      codes: [NFC, hidden],
+    });
+    expect(res.body.notFound).toEqual([]);
+    expect(await rows()).toEqual([]);
+  });
+
+  it.each([
+    ['offset=99999999999999999999', 'offset'],
+    ['offset=-1', 'offset'],
+    ['offset=1.5', 'offset'],
+    ['offset=1&offset=2', 'offset'],
+    ['limit=0', 'limit'],
+    ['limit=1001', 'limit'],
+    ['page=2', 'page'],
+  ])('answers 400 to %s', async (query, field) => {
+    const { get } = await start();
+    const res = await get(`/admin/allowlist?${query}`);
+    expect(res.status).toBe(400);
+    expect(res.body.error.details).toEqual({ field });
+  });
+
+  it('takes the configured format into account for the empty list', async () => {
+    const policy = { eligibility: { codePattern: '^[A-Z]{3}[0-9]$' } };
+    await start({ policy });
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'old-format', added_by: 'system:test' });
+    const log = recorder();
+    const { get, post } = await start({ policy, logger: log.logger });
+    expect(log.empty()).toHaveLength(1);
+    expect((await get('/admin/allowlist')).body.noUsableCode).toBe(true);
+    // Stored in lower case: the directory's own spelling may fit.
+    await post('/admin/allowlist').send({ codes: 'ENG1' });
+    expect((await get('/admin/allowlist')).body.noUsableCode).toBe(false);
+  });
+
   it.each([
     ['no codes field', {}],
     ['an empty list', { codes: [] }],
@@ -263,6 +377,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     ['an empty code', { codes: ['eng1', ' '] }],
     ['a code over the length cap', { codes: ['eng1', 'x'.repeat(129)] }],
     ['a control character', { codes: ['eng1', 'a\u0000b'] }],
+    ['a lone surrogate', { codes: ['eng1', '\ud800'] }],
     ['too many codes', { codes: Array.from({ length: 201 }, () => 'eng1') }],
   ])('removes nothing for %s', async (_name, body) => {
     const { post } = await start();
@@ -291,6 +406,9 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     ['a list of codes', { codes: ['a'] }, 'codes'],
     ['a code over the length cap', { codes: `ok ${'x'.repeat(129)}` }, 'codes'],
     ['a control character', { codes: 'ok a\u0000b' }, 'codes'],
+    ['a lone surrogate', { codes: 'ok a\ud800' }, 'codes'],
+    ['an invisible character', { codes: 'ok a\u200bb' }, 'codes'],
+    ['a direction mark', { codes: 'ok a\u202eb' }, 'codes'],
     [
       'too many codes',
       { codes: Array.from({ length: 201 }, (_, i) => `c${i}`).join(' ') },
