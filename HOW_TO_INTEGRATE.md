@@ -217,6 +217,34 @@ as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode
 still answered as usual: _Directory KO_, with the escalation to the administrators; its user can check again once the
 codes are there.
 
+### Escalated requests
+
+A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
+with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
+
+- `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
+  `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
+  `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
+  `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
+  `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
+  unknown parameter or value answers `400` (`duration` aside, below).
+- `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
+- Both show what the directory answered when the request was checked; the directory is not asked again. The account
+  values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
+  could not answer, the last answer stays. A `null` field was not provided (`accountType` too, when the directory gives
+  no external flag and the e-mail has no external suffix). Requests checked before this version have no division, no
+  `answeredAt`, and no account type unless the e-mail has that suffix.
+- A `duration` that is no longer configured is not refused: waiting requests may still hold it. It answers an empty list
+  when none does.
+- Pages are by offset: a request decided between two calls moves the following ones up, so one can be missed. Read
+  again from the first page after deciding.
+
+- `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
+  waiting request. The requester reads the reason on *My License* and in the `requestRejected` e-mail. `404` for an
+  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
+  decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
+  where no e-mail is sent.
+
 ### Start checks of a live plugin
 
 With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured

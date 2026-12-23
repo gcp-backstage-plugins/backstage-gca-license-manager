@@ -59,6 +59,15 @@ export function parse<T extends z.ZodType>(
   });
 }
 
+export function requestId(raw: string): number {
+  const id = Number(raw);
+  if (!Number.isSafeInteger(id) || id <= 0)
+    throw new GcpCoreError('INVALID_REQUEST', 'invalid request id', {
+      field: 'id',
+    });
+  return id;
+}
+
 export function fail(res: Response, error: GcpCoreError) {
   res.status(error.status).json(toErrorBody(error));
 }

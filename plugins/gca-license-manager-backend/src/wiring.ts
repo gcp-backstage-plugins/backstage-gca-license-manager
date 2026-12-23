@@ -26,6 +26,7 @@ import {
   instrumentProcurement,
 } from './procurement/telemetry';
 import { AllowlistService } from './service/allowlist';
+import { ApprovalsService } from './service/approvals';
 import {
   createGroupsCredentials,
   createNoCredentials,
@@ -57,6 +58,7 @@ export interface GcaServices {
   notifier: Notifier;
   requests: RequestService;
   allowlist: AllowlistService;
+  approvals: ApprovalsService;
   /** E-mails sent after the fact; `alert` tells the administrators. */
   adminAlerts: NoticeOutbox;
   recordCall: ApiCallRecorder;
@@ -262,6 +264,14 @@ export function createGcaServices(opts: {
     notifier,
     requests,
     allowlist,
+    approvals: new ApprovalsService({
+      knex,
+      config,
+      notifier,
+      hooks: extensions.hooks,
+      logger,
+      now: opts.now,
+    }),
     adminAlerts,
     recordCall,
   };
