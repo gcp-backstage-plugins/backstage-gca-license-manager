@@ -210,10 +210,11 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
   let db: TestDatabase;
   let source: Source | undefined;
   let plugins: Array<Awaited<ReturnType<typeof startPlugin>>>;
+  let consumer: ReturnType<typeof fakeGoogle>;
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    fakeGoogle();
+    consumer = fakeGoogle();
     plugins = [];
   });
   afterEach(async () => {
@@ -389,6 +390,7 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       for (const person of [
         'severalEntries',
         'departed',
+        'absent',
         'eligible',
       ] as const) {
         plugin.source.add(`${person.toLowerCase()}@example.com`, person);
@@ -398,6 +400,7 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       expect(await statuses()).toEqual({
         severalentries: 'QUEUED',
         departed: 'DIRECTORY_KO',
+        absent: 'DIRECTORY_KO',
         eligible: 'ASSIGNED',
       });
     });
@@ -407,6 +410,7 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       for (const person of [
         'severalEntries',
         'departed',
+        'absent',
         'eligible',
       ] as const) {
         const email = `${person.toLowerCase()}@example.com`;
@@ -431,6 +435,7 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       expect(await statuses()).toEqual({
         severalentries: 'BUFFERED',
         departed: 'DIRECTORY_KO',
+        absent: 'DIRECTORY_KO',
         eligible: 'ASSIGNED',
       });
     });
@@ -570,10 +575,52 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       expect(
         logged.filter(l => l.includes('enterprise directory unavailable')),
       ).toEqual([expect.stringContaining('TypeError')]);
-      expect(logged.filter(l => l.includes('abc123') || l.includes(ME))).toEqual(
-        [],
-      );
+      expect(
+        logged.filter(l => l.includes('abc123') || l.includes(ME)),
+      ).toEqual([]);
     });
+  });
+
+  it('buffer: a request whose check cannot finish holds no seat, and takes one again', async () => {
+    const directory = fakeDirectory();
+    directory.state.noStatus.add(ME);
+    const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
+    const plugin = await startPlugin(
+      // The fake directory names the eligibility code as the plugin does.
+      { knex: db.knex, config: { directory: { mode: 'gcp-core' } } },
+      { directory, groups },
+    );
+    plugins.push(plugin);
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'eng1', added_by: 'system:test' });
+    await plugin.run('subscription-refresh');
+    const [row] = await db
+      .knex('license_requests')
+      .insert({
+        user_email: ME,
+        status: 'BUFFERED',
+        duration_code: '1M',
+        dir_outcome: 'OK',
+        training_ack: true,
+        reserved_at: new Date(),
+        reserved_order: ORDER,
+      })
+      .returning('id');
+    await db.knex('buffer_entries').insert({
+      request_id: row.id,
+      user_email: ME,
+      stage: 'LICENSE',
+    });
+    const request = () => db.knex('license_requests').first();
+    await plugin.run('buffer-retry');
+    expect(await request()).toMatchObject({
+      status: 'BUFFERED',
+      reserved_at: null,
+    });
+    directory.state.noStatus.clear();
+    await plugin.run('buffer-retry');
+    expect(await request()).toMatchObject({ status: 'ASSIGNED' });
   });
 
   it('google-workspace: asks for the read-only directory scope and no other', async () => {
@@ -598,12 +645,16 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
     const PRESENT = 'present@example.com';
     const GONE = 'gone@example.com';
 
-    async function live(entities: Array<Record<string, any>>) {
+    async function live(
+      entities: Array<Record<string, any>>,
+      logger?: StartOptions['logger'],
+    ) {
       const mail: Array<{ template: string; to: string }> = [];
       const plugin = await start({
         coreDirectory: { mode: 'catalog' },
         config: { directory: { mode: 'gcp-core' } },
         entities,
+        ...(logger ? { logger } : {}),
         notifications: {
           id: 'spy',
           send: async (n: any) => void mail.push(n),
@@ -680,6 +731,89 @@ describeWithDatabase('directory sources (PostgreSQL 16)', () => {
       expect(
         await db.knex('buffer_entries').where({ request_id: gone }).first(),
       ).toMatchObject({ status: 'PENDING' });
+    });
+
+    /** A buffered request that reserved its seat before its first retry. */
+    async function reserved(email: string, processingUntil?: Date) {
+      const id = await waiting(email, 0, 'BUFFERED');
+      await db.knex('license_requests').where({ id }).update({
+        reserved_at: new Date(),
+        reserved_order: ORDER,
+        processing_until: processingUntil,
+      });
+      return id;
+    }
+
+    it('buffer: an absent person holds no seat, someone else gets it', async () => {
+      const plugin = await live([labelled('present', PRESENT)]);
+      consumer.seats = 1;
+      const gone = await reserved(GONE);
+      const present = await waiting(PRESENT, 1);
+      await plugin.run('buffer-retry');
+      await plugin.run('queue');
+      expect(await request(gone)).toMatchObject({
+        status: 'BUFFERED',
+        reserved_at: null,
+      });
+      expect(await request(present)).toMatchObject({ status: 'ASSIGNED' });
+    });
+
+    it.each([
+      [
+        'Google already licenses them',
+        () => void consumer.licensed.add(GONE),
+        undefined,
+      ],
+      [
+        'Google cannot be asked',
+        () => {
+          consumer.down = true;
+        },
+        undefined,
+      ],
+      ['a worker holds the request', () => {}, new Date(Date.now() + DAY)],
+    ])(
+      'buffer: the seat stays reserved while %s',
+      async (_, arrange, until) => {
+        const plugin = await live([]);
+        const gone = await reserved(GONE, until);
+        arrange();
+        await plugin.run('buffer-retry');
+        expect(await request(gone)).toMatchObject({
+          status: 'BUFFERED',
+          reserved_at: expect.any(Date),
+        });
+      },
+    );
+
+    it('warns once, when the request is first flagged, in both jobs', async () => {
+      const logger = mockServices.logger.mock();
+      logger.child.mockReturnValue(logger);
+      const plugin = await live([], logger);
+      const queued = await waiting(GONE, 0);
+      const buffered = await waiting('lost@example.com', 1, 'BUFFERED');
+      for (let i = 0; i < 2; i++) {
+        await plugin.run('queue');
+        await plugin.run('buffer-retry');
+      }
+      await plugin.settled();
+      const warned = logger.warn.mock.calls
+        .map(c => String(c[0]))
+        .filter(m => m.includes('not in the catalog'));
+      expect(warned.sort()).toEqual(
+        [queued, buffered]
+          .map(id => expect.stringContaining(`request ${id} `))
+          .sort(),
+      );
+    });
+
+    it('queue: an absent person alone counts as an answer of the directory', async () => {
+      const plugin = await live([]);
+      const gone = await waiting(GONE, 0);
+      await plugin.run('queue');
+      expect(
+        await db.knex('queue_entries').where({ request_id: gone }).first(),
+      ).toMatchObject({ check_failed_at: expect.any(Date) });
     });
 
     it('request: an absent person is refused and may escalate', async () => {

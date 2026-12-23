@@ -90,7 +90,10 @@ departure. The plugin only flags and an administrator decides: do not expect it 
 on its own. A new request of an absent user is refused (the user can escalate it). A waiting or retried request that has
 to be checked again and whose user is absent is **not** closed: it keeps its place without holding the others back, is
 checked again at each run, and is flagged with the reason `ACCOUNT_NOT_FOUND` (a `queue` run also lists its number under
-`checkFailed`). A live plugin on it starts, with a warning. Automatic revocation of leavers needs a real directory, and is
+`checkFailed`). A kept request holds no seat (a retry takes one again), unless Google already licenses the user or
+cannot be asked. It is logged once, when first flagged. **No administrator action reaches a waiting or buffered request
+yet** (#99): today the administrator can only add the missing `User` entity to the catalog, and the next run serves the
+request. A live plugin on it starts, with a warning. Automatic revocation of leavers needs a real directory, and is
 not built yet (#44). A directory provider of your own module of the extension point is also accepted.
 
 ### Setting up a directory source
@@ -417,7 +420,8 @@ checked again too). Unless an administrator approved the request:
 - a draft is checked again when its user comes back to submit it;
 - a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
   directory refuses it, it moves to the _Directory KO_ state with the reason, leaves the list and the user is told; if the
-  directory does not answer, it keeps its place and is tried again.
+  directory does not answer, it keeps its place and is tried again. A request kept this way, or for want of a code, holds
+  no reserved seat meanwhile (a retry takes one again), unless Google already licenses the user or cannot be asked.
 
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new
