@@ -2,7 +2,7 @@
  * Administration REST endpoints (spec §9.2 `/v1/admin/*`). Every route is declared behind `requires(permission)`:
  * a signed-in user, the permission of that route, then the user's lowercased e-mail as the audit actor, all before
  * the body is read. Errors use the suite's envelope; lists are paged with `limit` (default 50) and `offset` and
- * answer `{ items, total, limit, offset }` (gcp-core `pageParams`).
+ * answer `{ items, total, limit, offset }`; an unknown or out-of-range parameter is refused.
  */
 import type {
   HttpAuthService,
@@ -14,16 +14,14 @@ import {
 } from '@backstage/plugin-permission-common';
 import {
   addCodesBodySchema,
+  allowlistQuerySchema,
   approvalsQuerySchema,
   gcaPermissions,
   rejectBodySchema,
   removeCodesBodySchema,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import {
-  pageParams,
-  UserIdentityResolver,
-} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import type { UserIdentityResolver } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { NextFunction, Request, Response } from 'express';
 import Router from 'express-promise-router';
 import type { AllowlistService } from './allowlist';
@@ -65,7 +63,7 @@ export function createAdminRouter(opts: {
   router.get(
     '/v1/admin/allowlist',
     allowlist,
-    handle(req => opts.allowlist.list(pageParams(req.query))),
+    handle(req => opts.allowlist.list(parse(allowlistQuerySchema, req.query))),
   );
   router.post(
     '/v1/admin/allowlist',

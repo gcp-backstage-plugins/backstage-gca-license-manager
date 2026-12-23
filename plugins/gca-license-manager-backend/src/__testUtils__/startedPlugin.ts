@@ -102,6 +102,8 @@ export function fakeDirectory(id = 'hr-system') {
     gone: new Set<string>(),
     /** Attributes added to every account. */
     attributes: {} as Record<string, string>,
+    /** The eligibility code of every account that has one. */
+    code: 'ENG1',
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
@@ -109,7 +111,7 @@ export function fakeDirectory(id = 'hr-system') {
       throw new Error('directory HTTP 503');
     if (state.gone.has(email)) return undefined;
     const attributes: Record<string, string> = { ...state.attributes };
-    if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
+    if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
     return { email, activity: activity as 'active' | 'unknown', attributes };
   });

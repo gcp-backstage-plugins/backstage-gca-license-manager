@@ -2,8 +2,8 @@
  * The eligibility codes approved automatically (spec §5.5), managed by the administrators. A database write only,
  * with its audit row in the same transaction: nothing is sent to Google, so it works in shadow mode.
  *
- * A code may be sensitive: the audit log and the errors carry it masked, only the answers to a holder of
- * `gca.admin.allowlist.manage` in full.
+ * A code may be sensitive: no log and no database error carries it. The audit log records it in full, as the oracle
+ * does: a removed code is nowhere else.
  *
  * Behavioural oracle: internal/service/admin.go:687-724, internal/store/role_code_notifications.go:14-33.
  */
@@ -13,7 +13,7 @@ import {
   AllowedCodesPage,
   CODE_MAX_LENGTH,
   CODES_PER_CALL,
-  maskEligibilityCode,
+  eligibilityCodeForms,
   normalizeEligibilityCode,
   RemoveCodesBody,
   RemoveCodesResult,
@@ -46,11 +46,14 @@ export function countingCodes(knex: Knex, setup: CodeSetup) {
   return codes;
 }
 
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001F\u007F-\u009F]/;
+/** Control characters and lone surrogates: not text a database keeps as given. */
+const UNSTORABLE = /[\p{Cc}\p{Cs}]/u;
+/** Characters that do not show, or break a line: a code holding one looks right and never matches. */
+const INVISIBLE = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
+/** What a removal accepts: also a code stored before the rules of an addition. */
 const isStorable = (code: string) =>
-  code.length <= CODE_MAX_LENGTH && !CONTROL.test(code);
+  code.length <= CODE_MAX_LENGTH && !UNSTORABLE.test(code);
 
 const invalidCodes = (message: string, details: Record<string, unknown> = {}) =>
   new GcpCoreError('INVALID_REQUEST', message, { field: 'codes', ...details });
@@ -87,7 +90,10 @@ export class AllowlistService {
       .orderBy('code')
       .limit(page.limit)
       .offset(page.offset);
-    const licenses = await this.activeLicenses(rows.map(r => r.code));
+    const licenses = await this.activeLicenses(
+      knex,
+      rows.map(r => r.code),
+    );
     const ignores = ignoresSimulatorCodes(this.options);
     return {
       items: rows.map(r => ({
@@ -95,7 +101,7 @@ export class AllowlistService {
         description: r.description,
         addedBy: r.added_by,
         addedAt: new Date(r.added_at).toISOString(),
-        activeLicenses: licenses.get(r.code) ?? 0,
+        activeLicenses: licenses.get(normalizeEligibilityCode(r.code)) ?? 0,
         ignored: ignores && r.added_by === SIMULATOR_ACTOR,
       })),
       total: Number(count),
@@ -104,13 +110,19 @@ export class AllowlistService {
     };
   }
 
-  /** Live, and no code counts: an empty list, or the simulator's codes only. */
+  /**
+   * Live, and no code can approve anyone: an empty list, the simulator's codes only, or none that the configured
+   * format accepts.
+   */
   async noUsableCode(): Promise<boolean> {
-    const { knex, shadowMode } = this.options;
+    const { knex, shadowMode, codePattern } = this.options;
     if (shadowMode) return false;
-    return withoutValues(
-      async () => !(await countingCodes(knex, this.options).first()),
-    );
+    // The format applies to the directory's own spelling, the list is in lower case: any casing may fit.
+    const pattern = codePattern ? new RegExp(codePattern, 'i') : undefined;
+    return withoutValues(async () => {
+      const codes = await countingCodes(knex, this.options).select('code');
+      return !codes.some(r => !pattern || pattern.test(r.code));
+    });
   }
 
   /**
@@ -139,8 +151,9 @@ export class AllowlistService {
           await auditIn(trx).append({
             actor,
             action: 'allowlist.add',
-            target: maskEligibilityCode(code),
+            target: code,
             dryRun: false,
+            details: { description: body.description },
           });
         }
         return written;
@@ -166,35 +179,35 @@ export class AllowlistService {
         `a code is empty, longer than ${CODE_MAX_LENGTH} characters or holds a control character`,
       );
     const asked = [...new Set(codes)].sort();
-    return withoutValues(async () => {
-      const gone = await this.options.knex.transaction(async trx => {
+    // Counted before the commit: a failure removes nothing.
+    return withoutValues(() =>
+      this.options.knex.transaction(async trx => {
         const rows: { code: string }[] = await trx(TABLE)
-          .whereIn('code', asked)
+          .whereIn('code', body.codes.flatMap(eligibilityCodeForms))
           .delete()
           .returning('code');
-        const deleted = new Set(rows.map(r => r.code));
-        for (const code of asked.filter(c => deleted.has(c))) {
+        const gone = new Set(rows.map(r => normalizeEligibilityCode(r.code)));
+        for (const { code } of rows) {
           await auditIn(trx).append({
             actor,
             action: 'allowlist.remove',
-            target: maskEligibilityCode(code),
+            target: code,
             dryRun: false,
           });
         }
-        return deleted;
-      });
-      const removed = asked.filter(c => gone.has(c));
-      const licenses = await this.activeLicenses(removed);
-      const waiting = await this.waitingRequests(removed);
-      return {
-        removed: removed.map(code => ({
-          code,
-          activeLicenses: licenses.get(code) ?? 0,
-          waitingRequests: waiting.get(code) ?? 0,
-        })),
-        notFound: asked.filter(c => !gone.has(c)),
-      };
-    });
+        const removed = asked.filter(c => gone.has(c));
+        const licenses = await this.activeLicenses(trx, removed);
+        const waiting = await this.waitingRequests(trx, removed);
+        return {
+          removed: removed.map(code => ({
+            code,
+            activeLicenses: licenses.get(code) ?? 0,
+            waitingRequests: waiting.get(code) ?? 0,
+          })),
+          notFound: asked.filter(c => !gone.has(c)),
+        };
+      }),
+    );
   }
 
   /** The codes of the input, checked as typed, then stored form, once each, in order. */
@@ -206,7 +219,10 @@ export class AllowlistService {
     const { codePattern } = this.options;
     const pattern = codePattern ? new RegExp(codePattern) : undefined;
     const invalid = typed.filter(
-      code => !isStorable(code) || (pattern && !pattern.test(code)),
+      code =>
+        !isStorable(code) ||
+        INVISIBLE.test(code) ||
+        (pattern && !pattern.test(code.normalize('NFC'))),
     );
     if (invalid.length > 0)
       throw invalidCodes(`invalid code(s): ${invalid.join(', ')}`, { invalid });
@@ -214,36 +230,39 @@ export class AllowlistService {
   }
 
   /** Active licenses per code, compared as a request is: the column keeps the directory's value. */
-  private activeLicenses(codes: string[]) {
-    return this.countByCode(
-      this.options.knex('license_assignments').whereNull('ended_at'),
-      'lower(trim(eligibility_code))',
+  private activeLicenses(knex: Knex, codes: string[]) {
+    return countByCode(
+      knex('license_assignments').whereNull('ended_at'),
+      knex.raw('lower(trim(eligibility_code))'),
       codes,
     );
   }
 
   /** Waiting and delayed requests per code of their check. */
-  private waitingRequests(codes: string[]) {
-    return this.countByCode(
-      this.options
-        .knex('license_requests')
-        .whereIn('status', ['QUEUED', 'BUFFERED']),
-      "lower(trim(dir_snapshot_json->>'eligibilityCode'))",
+  private waitingRequests(knex: Knex, codes: string[]) {
+    return countByCode(
+      knex('license_requests').whereIn('status', ['QUEUED', 'BUFFERED']),
+      knex.raw("lower(trim(dir_snapshot_json->>'eligibilityCode'))"),
       codes,
     );
   }
+}
 
-  private async countByCode(
-    query: Knex.QueryBuilder,
-    expression: string,
-    codes: string[],
-  ): Promise<Map<string, number>> {
-    const code = this.options.knex.raw(expression);
-    const rows: any[] = await query
-      .whereRaw(`${expression} = any(?)`, [codes])
-      .groupBy(code)
-      .select({ code })
-      .count({ count: '*' });
-    return new Map(rows.map(r => [r.code, Number(r.count)]));
+/** Rows per code, whatever the composition of the value counted. */
+async function countByCode(
+  query: Knex.QueryBuilder,
+  code: Knex.Raw,
+  codes: string[],
+): Promise<Map<string, number>> {
+  const rows: any[] = await query
+    .whereRaw('? = any(?)', [code, codes.flatMap(eligibilityCodeForms)])
+    .groupBy(code)
+    .select({ code })
+    .count({ count: '*' });
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const key = normalizeEligibilityCode(r.code);
+    counts.set(key, (counts.get(key) ?? 0) + Number(r.count));
   }
+  return counts;
 }
