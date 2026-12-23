@@ -240,6 +240,20 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
     expect(google.licensed.has(ME)).toBe(true);
   });
 
+  it('does not let a draft validated before the pattern was set be submitted', async () => {
+    const before = await start({});
+    const { requestId } = (await before.post('/me/requests').send(CHECK)).body;
+    stops.pop();
+    await before.stop();
+    const after = await start(
+      accounts({ externalEmailPatterns: ['jane.*@*'] }),
+    );
+    const res = await after.post(`/me/requests/${requestId}/submit`).send({});
+    expect(res.status).toBe(409);
+    expect(await db.knex('license_assignments')).toEqual([]);
+    expect(google.licensed.has(ME)).toBe(false);
+  });
+
   it('closes a waiting request no real directory had checked when its account is external', async () => {
     attribute(ME, RAW);
     const plugin = await start(byRule());

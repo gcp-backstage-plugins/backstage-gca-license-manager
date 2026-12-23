@@ -888,7 +888,9 @@ export class RequestService {
       !r.dir_checked_at ||
       this.now().getTime() - new Date(r.dir_checked_at).getTime() >
         DIRECTORY_CHECK_VALIDITY_MS ||
-      (!this.options.config.shadowMode && needsNewCheck(r))
+      (!this.options.config.shadowMode && needsNewCheck(r)) ||
+      // A pattern set since the check: a new one refuses it, with the way to the administrators.
+      this.recognise(email).status === 'external'
     )
       throw conflict(
         'The directory validation is too old, please validate again.',

@@ -219,7 +219,8 @@ external.
 directory re-check, never the directory value.
 
 **Current holders** who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is removed, and
-reserved licenses are not re-checked. A request already validated or waiting when you change these settings is checked
+reserved licenses are not re-checked. A request validated before an address pattern covered its user cannot be submitted:
+it has to be validated again. Otherwise a request already validated or waiting when you change these settings is checked
 again only where the plugin already checks again (a check no real directory answered).
 
 An invalid pattern or rule, or a misspelt key inside a rule, stops the start and names the key.
