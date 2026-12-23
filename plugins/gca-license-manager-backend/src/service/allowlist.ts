@@ -94,7 +94,17 @@ export class AllowlistService {
       })),
       total: Number(count),
       ...page,
+      noUsableCode: await this.noUsableCode(),
     };
+  }
+
+  /** Live, and no code counts: an empty list, or the simulator's codes only. */
+  async noUsableCode(): Promise<boolean> {
+    const { knex, shadowMode } = this.options;
+    if (shadowMode) return false;
+    return withoutValues(
+      async () => !(await countingCodes(knex, this.options).first()),
+    );
   }
 
   /**

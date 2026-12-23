@@ -46,6 +46,8 @@ export interface AllowedCodesPage {
   total: number;
   limit: number;
   offset: number;
+  /** The plugin is live and no code of the list counts: nobody is approved automatically. */
+  noUsableCode: boolean;
 }
 
 /**

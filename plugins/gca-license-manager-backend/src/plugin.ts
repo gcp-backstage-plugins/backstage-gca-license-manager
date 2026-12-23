@@ -237,6 +237,21 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
               .join(', ')}`,
           );
         }
+        // The operator has not finished going live (issue #89): said, never a reason not to start.
+        try {
+          if (await services.allowlist.noUsableCode()) {
+            logger.warn(
+              'gca-license-manager is live with no authorised eligibility code: no request is approved ' +
+                'automatically; add the codes with POST /v1/admin/allowlist',
+            );
+          }
+        } catch (e) {
+          logger.warn(
+            `the authorised eligibility codes could not be counted (${
+              (e as Error).message
+            })`,
+          );
+        }
         permissionsRegistry.addPermissions(gcaLicenseManagerPermissions);
         const router = Router();
         // SUITE.md §5: `GET /v1/health` is public.

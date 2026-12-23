@@ -1,4 +1,5 @@
 // The authorised eligibility codes through the started plugin, live (issues #87 to #89).
+import type { LoggerService } from '@backstage/backend-plugin-api';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { failAuditOf } from './__testUtils__/auditFailure';
 import {
@@ -288,6 +289,75 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       .send('{"codes":');
     expect(bad.status).toBe(400);
     expect(bad.body.error.details).toEqual({ reason: 'malformed-body' });
+  });
+
+  /** A logger that keeps the warnings of the plugin. */
+  function recorder() {
+    const warnings: string[] = [];
+    const logger: LoggerService = {
+      error: () => {},
+      warn: message => {
+        warnings.push(message);
+      },
+      info: () => {},
+      debug: () => {},
+      child: () => logger,
+    };
+    const empty = () =>
+      warnings.filter(w => w.includes('no authorised eligibility code'));
+    return { logger, warnings, empty };
+  }
+
+  it('warns at a live start, and in the list, while no code counts', async () => {
+    const log = recorder();
+    const { post, get, del } = await start({ logger: log.logger });
+    expect(log.empty()).toHaveLength(1);
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'sim1', added_by: 'system:simulator' });
+    expect((await get('/admin/allowlist')).body.noUsableCode).toBe(true);
+    await post('/admin/allowlist').send({ codes: 'eng1' });
+    expect((await get('/admin/allowlist')).body.noUsableCode).toBe(false);
+    await del('/admin/allowlist/eng1');
+    expect((await get('/admin/allowlist')).body.noUsableCode).toBe(true);
+  });
+
+  it('warns at a live start whose only codes are the simulator ones', async () => {
+    const first = await start();
+    await db
+      .knex('allowed_eligibility_codes')
+      .insert({ code: 'sim1', added_by: 'system:simulator' });
+    const log = recorder();
+    await start({ logger: log.logger });
+    expect(log.empty()).toHaveLength(1);
+
+    await first.post('/admin/allowlist').send({ codes: 'eng1' });
+    const later = recorder();
+    await start({ logger: later.logger });
+    expect(later.empty()).toEqual([]);
+  });
+
+  it('says nothing of an empty list in shadow mode', async () => {
+    const log = recorder();
+    const { get } = await start({
+      shadow: true,
+      directory: 'simulated',
+      logger: log.logger,
+    });
+    await db.knex('allowed_eligibility_codes').delete();
+    expect((await get('/admin/allowlist')).body.noUsableCode).toBe(false);
+    expect(log.empty()).toEqual([]);
+  });
+
+  it('starts although the codes cannot be counted', async () => {
+    await start();
+    await db.knex.raw('ALTER TABLE allowed_eligibility_codes RENAME TO gone');
+    const log = recorder();
+    const { get } = await start({ logger: log.logger });
+    expect(log.warnings).toContain(
+      'the authorised eligibility codes could not be counted (allowlist database error (42P01))',
+    );
+    expect((await get('/admin/allowlist')).status).toBe(500);
   });
 
   it('refuses every route without the permission, before reading the body', async () => {

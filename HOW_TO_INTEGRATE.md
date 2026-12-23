@@ -163,6 +163,9 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
 
 Adding a code does not evaluate again a request already refused or waiting: its user withdraws it and checks again.
 
+A live plugin with no code that counts (an empty list, or codes seeded by the simulator only) starts, logs a warning
+and answers `noUsableCode: true` on the list.
+
 While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
 as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is
 still answered as usual: *Directory KO*, with the escalation to the administrators; its user can check again once the
