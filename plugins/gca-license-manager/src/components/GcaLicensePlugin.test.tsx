@@ -103,14 +103,14 @@ describe('the Administration entry', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Shadow mode')).toBeInTheDocument();
     expect(
-      await screen.findByRole('cell', { name: 'eng1' }),
+      await screen.findByRole('rowheader', { name: 'eng1' }),
     ).toBeInTheDocument();
     expect(administration()).toHaveAttribute('aria-current', 'page');
   });
 
   it('shows no shadow badge when the plugin is live', async () => {
     await render(adminApi(), '/?view=admin');
-    await screen.findByRole('cell', { name: 'eng1' });
+    await screen.findByRole('rowheader', { name: 'eng1' });
     expect(screen.queryByText('Shadow mode')).toBeNull();
   });
 
@@ -170,7 +170,7 @@ describe('the Administration entry', () => {
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(
-      await screen.findByRole('cell', { name: 'eng1' }),
+      await screen.findByRole('rowheader', { name: 'eng1' }),
     ).toBeInTheDocument();
   });
 

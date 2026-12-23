@@ -1,3 +1,4 @@
+import { Alert, Button } from '@backstage/ui';
 import type { ErrorText } from './format';
 
 /** A read that failed: what it means, the error code and a retry. */
@@ -15,11 +16,16 @@ export function LoadError(props: {
       error.code
     }).`;
   return (
-    <div role="alert">
-      <p>{text}</p>
-      <button type="button" onClick={props.onRetry}>
-        Retry
-      </button>
-    </div>
+    <Alert
+      role="alert"
+      status="danger"
+      icon
+      title={text}
+      customActions={
+        <Button size="small" variant="secondary" onPress={props.onRetry}>
+          Retry
+        </Button>
+      }
+    />
   );
 }

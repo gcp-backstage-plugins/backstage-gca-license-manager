@@ -4,6 +4,7 @@
  * direct visit tells them why.
  */
 import { useApi } from '@backstage/core-plugin-api';
+import { Box, Flex } from '@backstage/ui';
 import { useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { gcaLicenseManagerApiRef } from '../api';
@@ -23,14 +24,16 @@ export function GcaLicensePlugin(props: { sections?: AdminSection[] }) {
   return (
     <>
       {allowedSections(sections, data).length > 0 ? (
-        <nav aria-label="License pages" style={{ padding: '16px 24px 0' }}>
-          <ViewLink search="" current={!admin}>
-            My license
-          </ViewLink>
-          <ViewLink search="?view=admin" current={admin}>
-            Administration
-          </ViewLink>
-        </nav>
+        <Box as="nav" aria-label="License pages" px="5" pt="4">
+          <Flex gap="2">
+            <ViewLink search="" current={!admin}>
+              My license
+            </ViewLink>
+            <ViewLink search="?view=admin" current={admin}>
+              Administration
+            </ViewLink>
+          </Flex>
+        </Box>
       ) : null}
       {admin ? (
         <AdminPage

@@ -2,6 +2,7 @@
  * The administration (issue #90): the frame of every admin view. It offers the views whose permission the user holds
  * and refuses the others in words; each route of the backend checks its permission whatever is shown here.
  */
+import { Alert, Box, Container, Flex, Text } from '@backstage/ui';
 import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { ShadowModeBadge } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { AdminSection, allowedSections } from './adminSections';
@@ -31,53 +32,76 @@ export function AdminPage(props: {
       />
     );
   } else if (!capabilities) {
-    body = <p aria-busy="true">Loading the administration…</p>;
+    body = (
+      <Text as="p" aria-busy="true">
+        Loading the administration…
+      </Text>
+    );
   } else if (allowed.length === 0) {
     body = (
-      <>
-        <p role="alert">
-          You do not have permission to administer licenses. If you need it, ask
-          a license administrator.
-        </p>
+      <Flex direction="column" align="start" gap="3">
+        <Alert
+          role="alert"
+          status="warning"
+          icon
+          title="You do not have permission to administer licenses. If you need it, ask a license administrator."
+        />
         <ViewLink search="" current={false}>
           Back to My license
         </ViewLink>
-      </>
+      </Flex>
     );
   } else {
     body = (
       <>
-        <nav aria-label="Administration views" style={{ marginBottom: 16 }}>
-          {allowed.map(s => (
-            <ViewLink
-              key={s.id}
-              search={`?view=admin&section=${s.id}`}
-              current={s.id === shown?.id}
-            >
-              {s.label}
-            </ViewLink>
-          ))}
-        </nav>
+        <Box as="nav" aria-label="Administration views">
+          <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+            {allowed.map(s => (
+              <ViewLink
+                key={s.id}
+                level="view"
+                search={`?view=admin&section=${s.id}`}
+                current={s.id === shown?.id}
+              >
+                {s.label}
+              </ViewLink>
+            ))}
+          </Flex>
+        </Box>
         {shown ? (
           shown.render(capabilities)
         ) : (
-          <p role="alert">You do not have permission to open this view.</p>
+          <Alert
+            role="alert"
+            status="warning"
+            icon
+            title="You do not have permission to open this view."
+          />
         )}
       </>
     );
   }
 
   return (
-    <main style={{ padding: '0 24px 24px' }}>
-      <header>
-        <h1>Administration</h1>
-        {capabilities ? (
-          <div style={{ marginBottom: 16 }}>
-            <ShadowModeBadge shadowMode={capabilities.shadowMode} />
-          </div>
-        ) : null}
-      </header>
-      {body}
+    <main>
+      <Container pt="4" pb="6">
+        <Flex direction="column" gap="4">
+          <Flex
+            align="center"
+            justify="between"
+            gap="3"
+            style={{ flexWrap: 'wrap' }}
+          >
+            <Text as="h1" variant="title-medium" weight="bold">
+              Administration
+            </Text>
+            {capabilities ? (
+              <ShadowModeBadge shadowMode={capabilities.shadowMode} />
+            ) : null}
+          </Flex>
+          {body}
+        </Flex>
+      </Container>
     </main>
   );
 }

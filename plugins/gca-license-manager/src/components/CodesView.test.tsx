@@ -6,17 +6,20 @@ import { CodesView } from './CodesView';
 
 type Api = ReturnType<typeof adminApi>;
 
-async function render(api: Api) {
+async function render(api: Api, shadowMode = false) {
   await renderInTestApp(
     <TestApiProvider apis={[[gcaLicenseManagerApiRef, api]]}>
-      <CodesView codeLabel="Job code" />
+      <CodesView codeLabel="Job code" shadowMode={shadowMode} />
     </TestApiProvider>,
   );
 }
 
 const codesField = () => screen.getByLabelText('Job code values to add');
 const addButton = () => screen.getByRole('button', { name: 'Add' });
-const row = (name: string) => screen.getByRole('cell', { name }).closest('tr')!;
+const row = (name: string) =>
+  screen.getByRole('rowheader', { name }).closest('tr')!;
+/** The cell of a code: the header of its row. */
+const findCode = (name: string) => screen.findByRole('rowheader', { name });
 
 async function add(value: string, description = '') {
   fireEvent.change(codesField(), { target: { value } });
@@ -39,18 +42,18 @@ describe('the authorised codes view', () => {
         ),
       }),
     );
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     expect(
       screen.getByRole('columnheader', { name: 'Job code' }),
     ).toBeInTheDocument();
     const eng = within(row('eng1'));
-    expect(eng.getByRole('cell', { name: 'Engineering' })).toBeInTheDocument();
+    expect(eng.getByRole('gridcell', { name: 'Engineering' })).toBeInTheDocument();
     expect(
-      eng.getByRole('cell', { name: 'jane.doe@example.com' }),
+      eng.getByRole('gridcell', { name: 'jane.doe@example.com' }),
     ).toBeInTheDocument();
-    expect(eng.getByRole('cell', { name: '2030-02-10' })).toBeInTheDocument();
-    expect(eng.getByRole('cell', { name: '3' })).toBeInTheDocument();
-    expect(eng.getByRole('cell', { name: '2' })).toBeInTheDocument();
+    expect(eng.getByRole('gridcell', { name: '2030-02-10' })).toBeInTheDocument();
+    expect(eng.getByRole('gridcell', { name: '3' })).toBeInTheDocument();
+    expect(eng.getByRole('gridcell', { name: '2' })).toBeInTheDocument();
     // A code that does not count says so in words, not only by a colour.
     expect(row('sim1')).toHaveTextContent('Not counted');
     expect(row('sim1')).toHaveTextContent('Simulator');
@@ -82,7 +85,7 @@ describe('the authorised codes view', () => {
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(
-      await screen.findByRole('cell', { name: 'eng1' }),
+      await findCode('eng1'),
     ).toBeInTheDocument();
   });
 
@@ -103,7 +106,7 @@ describe('the authorised codes view', () => {
     await render(adminApi({ listCodes: jest.fn(async () => codesPage([])) }));
     expect(await screen.findByText('No code yet')).toBeInTheDocument();
     expect(codesField()).toBeInTheDocument();
-    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.queryByRole('grid')).toBeNull();
   });
 
   it('warns when the live list holds no usable code', async () => {
@@ -121,8 +124,78 @@ describe('the authorised codes view', () => {
 
   it('does not warn while a code counts', async () => {
     await render(adminApi());
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     expect(screen.queryByText(/No code in this list counts/)).toBeNull();
+  });
+
+  // Review of PR #114, finding 1: the badge says "not applied", but this list is written even in shadow mode.
+  it('says that the list changes for real even in shadow mode', async () => {
+    await render(adminApi(), true);
+    expect(
+      await screen.findByText(
+        'Shadow mode is on, but this list is not simulated.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Codes added or removed here are changed for real, at once.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('says nothing about shadow mode when the plugin is live', async () => {
+    await render(adminApi());
+    await findCode('eng1');
+    expect(screen.queryByText(/not simulated/)).toBeNull();
+  });
+
+  it('moves the focus to the position in the list after paging, and announces it', async () => {
+    const listCodes = jest.fn(async ({ offset }: { offset: number }) =>
+      codesPage([code(offset === 0 ? 'a1' : 'z9')], { total: 26, offset }),
+    );
+    await render(adminApi({ listCodes }));
+    await findCode('a1');
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    const position = await screen.findByText('Codes 26 to 26 of 26');
+    await waitFor(() => expect(position).toHaveFocus());
+    expect(position).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('keeps the focus on the page after the list is read again', async () => {
+    let fail = true;
+    await render(
+      adminApi({
+        listCodes: jest.fn(async () => {
+          if (fail) throw new GcaApiError('INTERNAL_ERROR', 'boom', 500);
+          return codesPage([code('eng1')]);
+        }),
+      }),
+    );
+    await screen.findByRole('alert');
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const position = await screen.findByText('Codes 1 to 1 of 1');
+    await waitFor(() => expect(position).toHaveFocus());
+  });
+
+  it('says a description is too long in words', async () => {
+    await render(
+      adminApi({
+        addCodes: jest.fn(async () => {
+          throw new GcaApiError(
+            'INVALID_REQUEST',
+            'description: Too big: expected string to have <=200 characters',
+            400,
+            { field: 'description' },
+          );
+        }),
+      }),
+    );
+    await findCode('eng1');
+    await add('b2', 'x'.repeat(201));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nothing was added. The description is too long: 200 characters at most (INVALID_REQUEST)',
+    );
   });
 
   it('pages through the list', async () => {
@@ -130,14 +203,14 @@ describe('the authorised codes view', () => {
       codesPage([code(offset === 0 ? 'a1' : 'z9')], { total: 26, offset }),
     );
     await render(adminApi({ listCodes }));
-    await screen.findByRole('cell', { name: 'a1' });
+    await findCode('a1');
     expect(listCodes).toHaveBeenLastCalledWith({ limit: 25, offset: 0 });
     expect(screen.getByText('Codes 1 to 1 of 26')).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: 'Previous page' }),
     ).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
-    await screen.findByRole('cell', { name: 'z9' });
+    await findCode('z9');
     expect(listCodes).toHaveBeenLastCalledWith({ limit: 25, offset: 25 });
     expect(screen.getByText('Codes 26 to 26 of 26')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled();
@@ -150,7 +223,7 @@ describe('the authorised codes view', () => {
     }));
     const api = adminApi({ addCodes });
     await render(api);
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     await add('B2, c3\nENG1', 'Platform');
     await waitFor(() =>
       expect(addCodes).toHaveBeenCalledWith({
@@ -190,7 +263,7 @@ describe('the authorised codes view', () => {
       }),
     });
     await render(api);
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     await add('ok1 x! y?');
     const error = await screen.findByRole('alert');
     expect(error).toHaveTextContent(
@@ -216,7 +289,7 @@ describe('the authorised codes view', () => {
         }),
       }),
     );
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     await add(' ');
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'enter at least one code (INVALID_REQUEST)',
@@ -230,7 +303,7 @@ describe('the authorised codes view', () => {
       return { added: ['b2'], existing: [] };
     });
     await render(adminApi({ addCodes }));
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     await add('b2');
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('The codes were not added (NETWORK)');
@@ -247,7 +320,7 @@ describe('the authorised codes view', () => {
     await render(
       adminApi({ addCodes: jest.fn(() => new Promise<never>(() => {})) }),
     );
-    await screen.findByRole('cell', { name: 'eng1' });
+    await findCode('eng1');
     await add('b2');
     expect(addButton()).toBeDisabled();
     expect(
@@ -277,10 +350,75 @@ describe('the authorised codes view', () => {
       expect(dialog).toHaveTextContent('3 active licenses');
       expect(dialog).toHaveTextContent('2 waiting requests');
       expect(dialog).toHaveAccessibleDescription(/No license is removed\./);
-      expect(
-        within(dialog).getByRole('button', { name: 'Cancel' }),
-      ).toHaveFocus();
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole('button', { name: 'Cancel' }),
+        ).toHaveFocus(),
+      );
       expect(api.removeCodes).not.toHaveBeenCalled();
+    });
+
+    // Review of PR #114, finding 2: a cell of the scrolling table is wider than a narrow screen.
+    it('asks in a dialog outside the table, so that it is never cut off', async () => {
+      const api = adminApi({ listCodes: jest.fn(async () => listed()) });
+      await render(api);
+      await findCode('eng1');
+      const table = screen.getByRole('grid');
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Remove code eng1' }),
+      );
+      expect(table).not.toContainElement(screen.getByRole('alertdialog'));
+    });
+
+    it('reads the counts again when it asks', async () => {
+      let licenses = 3;
+      const api = adminApi({
+        listCodes: jest.fn(async () =>
+          codesPage([code('eng1', { activeLicenses: licenses })]),
+        ),
+      });
+      await render(api);
+      await findCode('eng1');
+      licenses = 5;
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Remove code eng1' }),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole('alertdialog')).toHaveTextContent(
+          '5 active licenses',
+        ),
+      );
+    });
+
+    it('disables the controls while the removal runs', async () => {
+      const api = adminApi({
+        removeCodes: jest.fn(() => new Promise<never>(() => {})),
+      });
+      const dialog = await open(api);
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove the code' }),
+      );
+      await waitFor(() =>
+        expect(
+          within(dialog).getByRole('button', { name: 'Cancel' }),
+        ).toBeDisabled(),
+      );
+      expect(
+        within(dialog).getByRole('button', { name: 'Remove the code' }),
+      ).toBeDisabled();
+      // Behind the dialog: hidden from assistive technology, and disabled all the same.
+      expect(
+        screen.getByRole('button', { name: 'Add', hidden: true }),
+      ).toBeDisabled();
+    });
+
+    it('says which waiting requests are checked again', async () => {
+      const dialog = await open(
+        adminApi({ listCodes: jest.fn(async () => listed()) }),
+      );
+      expect(dialog).toHaveTextContent(
+        'are served as checked. A live plugin checks again those that no real directory checked and no administrator approved.',
+      );
     });
 
     it('cancels with the button or Escape, and returns the focus', async () => {
@@ -317,8 +455,8 @@ describe('the authorised codes view', () => {
       const notice = await screen.findByText(
         'Code eng1 removed. No license was removed. Concerned: 4 active licenses and 2 waiting requests.',
       );
-      expect(notice).toHaveAttribute('role', 'status');
-      await waitFor(() => expect(notice).toHaveFocus());
+      const status = notice.closest('[role="status"]');
+      await waitFor(() => expect(status).toHaveFocus());
       expect(await screen.findByText('No code yet')).toBeInTheDocument();
       expect(screen.queryByRole('alertdialog')).toBeNull();
     });
@@ -330,14 +468,14 @@ describe('the authorised codes view', () => {
         removeCodes: jest.fn(async () => removed),
       });
       await render(api);
-      await screen.findByRole('cell', { name: 'eng1' });
+      await findCode('eng1');
       await add('b2');
       await screen.findByRole('status', { name: 'Result of the addition' });
       fireEvent.click(screen.getByRole('button', { name: 'Remove code eng1' }));
       fireEvent.click(screen.getByRole('button', { name: 'Remove the code' }));
       const notice = await screen.findByText(/Code eng1 removed\./);
       await waitFor(() => expect(addButton()).toBeEnabled());
-      expect(notice).toHaveFocus();
+      expect(notice.closest('[role="status"]')).toHaveFocus();
       await add('c3');
       await waitFor(() =>
         expect(screen.queryByText(/Code eng1 removed\./)).toBeNull(),
@@ -401,7 +539,7 @@ describe('the authorised codes view', () => {
       );
       fireEvent.click(screen.getByRole('button', { name: 'Remove the code' }));
       expect(
-        await screen.findByRole('cell', { name: 'a1' }),
+        await findCode('a1'),
       ).toBeInTheDocument();
     });
   });

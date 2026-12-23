@@ -96,6 +96,15 @@ async function render(a: GcaLicenseManagerApi) {
   await screen.findByRole('heading', { name: 'My license' });
 }
 
+/** The library's select is a button that opens a list, not a `<select>`. */
+const select = (label: string) =>
+  screen.getByRole('button', { name: new RegExp(label) });
+
+function choose(label: string, option: string) {
+  fireEvent.click(select(label));
+  fireEvent.click(screen.getByRole('option', { name: option }));
+}
+
 // Issue #18, spec §4.1-4.3: every state renders from the API state, the frontend holds no rule.
 describe('MyLicensePage', () => {
   it('shows the pool counters to everyone and the shadow badge only when the API says so', async () => {
@@ -228,9 +237,7 @@ describe('MyLicensePage', () => {
         'Reserved by an administrator: never removed for inactivity',
       ),
     ).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Renewal duration'), {
-      target: { value: '3M' },
-    });
+    choose('Renewal duration', '3 months');
     fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
     await waitFor(() => expect(renew).toHaveBeenCalledWith({ duration: '3M' }));
     await screen.findByText('Renewed.');
@@ -316,7 +323,7 @@ describe('MyLicensePage', () => {
         }),
       ),
     );
-    const table = screen.getByRole('table', { name: 'Past rejections' });
+    const table = screen.getByRole('grid', { name: 'Past rejections' });
     expect(table).toHaveTextContent('Not this quarter');
     expect(table).toHaveTextContent('admin@example.com');
   });
@@ -416,7 +423,7 @@ describe('MyLicensePage', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Google did not answer.')).toBeInTheDocument();
     expect(
-      screen.getByRole('table', { name: 'Previous licenses' }),
+      screen.getByRole('grid', { name: 'Previous licenses' }),
     ).toHaveTextContent('Removed outside portal');
   });
 
@@ -484,16 +491,12 @@ describe('MyLicensePage', () => {
       fireEvent.click(
         screen.getByLabelText('I completed the required training'),
       );
-      fireEvent.change(screen.getByLabelText('License duration'), {
-        target: { value: '3M' },
-      });
-      fireEvent.change(screen.getByLabelText('Project'), {
+      choose('License duration', '3 months');
+      fireEvent.change(screen.getByLabelText(/^Project/), {
         target: { value: 'Billing revamp' },
       });
-      fireEvent.change(screen.getByLabelText('IDE'), {
-        target: { value: 'IntelliJ' },
-      });
-      expect(screen.getByLabelText('Project')).toBeRequired();
+      choose('IDE', 'IntelliJ');
+      expect(screen.getByLabelText(/^Project/)).toBeRequired();
       fireEvent.click(check);
       await screen.findByText(
         'The directory validated your request: you can submit it.',
@@ -600,7 +603,7 @@ describe('MyLicensePage', () => {
         screen.queryByRole('button', { name: 'Submit my request' }),
       ).not.toBeInTheDocument();
       expect(screen.queryByText(/validated your request/)).toBeNull();
-      expect(screen.getByLabelText('License duration')).toHaveValue('3M');
+      expect(select('License duration')).toHaveTextContent('3 months');
       expect(screen.getByRole('button', { name: 'Withdraw' })).toBeEnabled();
       fireEvent.click(
         screen.getByRole('button', { name: 'Check my eligibility' }),
@@ -671,7 +674,9 @@ describe('MyLicensePage', () => {
       message: 'You are #2 on the waiting list.',
     });
     const notice = await screen.findByText('You are #2 on the waiting list.');
-    await waitFor(() => expect(notice).toHaveFocus());
+    await waitFor(() =>
+      expect(notice.closest('[role="status"]')).toHaveFocus(),
+    );
     expect(screen.getByRole('button', { name: 'Withdraw' })).toBeEnabled();
   });
 
@@ -702,7 +707,7 @@ describe('MyLicensePage', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
     const alert = await screen.findByText(/The action failed \(CONFLICT\)/);
-    await waitFor(() => expect(alert).toHaveFocus());
+    await waitFor(() => expect(alert.closest('[role="alert"]')).toHaveFocus());
   });
 
   it('DIRECTORY_KO: escalates with the organizational unit, the project and the justification', async () => {
@@ -736,13 +741,13 @@ describe('MyLicensePage', () => {
         { escalate },
       ),
     );
-    fireEvent.change(screen.getByLabelText('Organizational unit'), {
+    fireEvent.change(screen.getByLabelText(/^Organizational unit/), {
       target: { value: 'Platform' },
     });
-    fireEvent.change(screen.getByLabelText('Project'), {
+    fireEvent.change(screen.getByLabelText(/^Project/), {
       target: { value: 'Billing revamp' },
     });
-    const reason = screen.getByLabelText('Justification');
+    const reason = screen.getByLabelText(/^Justification/);
     expect(reason).toHaveAttribute('minLength', '10');
     expect(reason).toHaveAttribute('maxLength', '1000');
     fireEvent.change(reason, {
@@ -789,8 +794,8 @@ describe('MyLicensePage', () => {
         { createRequest },
       ),
     );
-    expect(screen.getByLabelText('Project')).toHaveValue('Billing revamp');
-    expect(screen.getByLabelText('License duration')).toHaveValue('3M');
+    expect(screen.getByLabelText(/^Project/)).toHaveValue('Billing revamp');
+    expect(select('License duration')).toHaveTextContent('3 months');
     fireEvent.click(
       screen.getByRole('button', { name: 'Check my eligibility' }),
     );

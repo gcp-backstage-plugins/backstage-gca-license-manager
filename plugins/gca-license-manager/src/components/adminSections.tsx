@@ -20,7 +20,9 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     id: 'codes',
     label: 'Approved codes',
     permission: gcaPermissions.allowlistManage.name,
-    render: c => <CodesView codeLabel={c.codeLabel} />,
+    render: c => (
+      <CodesView codeLabel={c.codeLabel} shadowMode={c.shadowMode} />
+    ),
   },
 ];
 

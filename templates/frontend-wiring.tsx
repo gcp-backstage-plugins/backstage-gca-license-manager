@@ -1,5 +1,10 @@
 // Frontend wiring of the GCA license manager. Template file: not compiled by this repository.
 //
+// Both systems: the pages use Backstage UI, whose style sheet the app loads once, in packages/app/src/index.tsx (apps
+// created by create-app on Backstage 1.57 already do):
+//
+//    import '@backstage/ui/css/styles.css';
+//
 // 1) New frontend system (packages/app/src/App.tsx): the plugin is discovered from the package once it is a
 //    dependency of packages/app, or added explicitly:
 import { createApp } from '@backstage/frontend-defaults';

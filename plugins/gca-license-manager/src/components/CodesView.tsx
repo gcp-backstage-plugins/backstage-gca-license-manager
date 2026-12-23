@@ -3,22 +3,37 @@
  * and removing one after a confirmation that says who is concerned and that no license is removed.
  */
 import { useApi } from '@backstage/core-plugin-api';
-import type {
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardBody,
+  Cell,
+  Column,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  Flex,
+  Row,
+  TableBody,
+  TableHeader,
+  TableRoot,
+  Text,
+  TextAreaField,
+  TextField,
+} from '@backstage/ui';
+import {
   AddCodesResult,
   AllowedCode,
+  CODE_DESCRIPTION_MAX,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import {
   EmptyState,
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
-import {
-  CSSProperties,
-  Fragment,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { gcaLicenseManagerApiRef } from '../api';
 import { day, errorText, ErrorText, plural } from './format';
 import { LoadError } from './LoadError';
@@ -28,31 +43,10 @@ export const CODES_PAGE_SIZE = 25;
 
 const SIMULATOR = 'system:simulator';
 
-const CELL: CSSProperties = {
-  textAlign: 'left',
-  padding: '6px 12px 6px 0',
-  borderBottom: '1px solid rgba(128, 128, 128, 0.4)',
-  verticalAlign: 'top',
-};
-const BOX: CSSProperties = {
-  border: '2px solid currentColor',
-  borderRadius: 8,
-  padding: '4px 16px 12px',
-  margin: '12px 0',
-};
-const FIELD: CSSProperties = {
-  display: 'block',
-  width: '100%',
-  maxWidth: 480,
-  margin: '4px 0',
-  font: 'inherit',
-};
-const PLAIN: CSSProperties = {
-  border: 0,
-  margin: 0,
-  padding: 0,
-  minWidth: 0,
-};
+/** A code or a description of one long word wraps instead of pushing *Remove* off the screen. */
+const WRAPPED = { overflowWrap: 'anywhere' } as const;
+const CODE = { ...WRAPPED, minWidth: '6rem', maxWidth: '14rem' };
+const DESCRIPTION = { ...WRAPPED, minWidth: '10rem', maxWidth: '24rem' };
 
 const concerned = (licenses: number, requests: number) =>
   `${plural(licenses, 'active license')} and ${plural(
@@ -60,13 +54,35 @@ const concerned = (licenses: number, requests: number) =>
     'waiting request',
   )}`;
 
-function addError(error: ErrorText): string {
+function addError(error: ErrorText, description: string): string {
   const invalid = error.details?.invalid;
-  return Array.isArray(invalid)
-    ? `Nothing was added. These codes are not valid: ${invalid.join(', ')} (${
-        error.code
-      })`
-    : `${error.message} (${error.code})`;
+  if (Array.isArray(invalid))
+    return `Nothing was added. These codes are not valid: ${invalid.join(
+      ', ',
+    )} (${error.code})`;
+  // The server's words for this one are those of its validator.
+  if (
+    error.details?.field === 'description' &&
+    description.length > CODE_DESCRIPTION_MAX
+  )
+    return `Nothing was added. The description is too long: ${CODE_DESCRIPTION_MAX} characters at most (${error.code})`;
+  return `${error.message} (${error.code})`;
+}
+
+/** The refusal of a field, under it and named by its `aria-describedby`. */
+function FieldAlert(props: { id: string; children: string }) {
+  return (
+    <Text
+      as="p"
+      id={props.id}
+      role="alert"
+      variant="body-small"
+      color="danger"
+      weight="bold"
+    >
+      {props.children}
+    </Text>
+  );
 }
 
 /** Paste several codes; the answer says what became of each, or names those that are not valid. */
@@ -85,8 +101,8 @@ function AddCodes(props: {
   const [result, setResult] = useState<AddCodesResult>();
   const [error, setError] = useState<ErrorText>();
   const field = error?.details?.field;
-  const codesRef = useRef<HTMLTextAreaElement>(null);
-  const descriptionRef = useRef<HTMLInputElement>(null);
+  const codesRef = useRef<HTMLDivElement>(null);
+  const descriptionRef = useRef<HTMLDivElement>(null);
   const answerRef = useRef<HTMLDivElement>(null);
   // Once the controls are enabled again: the answer, or the field to correct, takes the focus. Only once: the
   // controls are also disabled and enabled by the calls of the rest of the view.
@@ -94,8 +110,10 @@ function AddCodes(props: {
   useEffect(() => {
     if (busy || !answered.current) return;
     answered.current = false;
-    if (field === 'codes') codesRef.current?.focus();
-    else if (field === 'description') descriptionRef.current?.focus();
+    if (field === 'codes')
+      codesRef.current?.querySelector('textarea')?.focus();
+    else if (field === 'description')
+      descriptionRef.current?.querySelector('input')?.focus();
     else answerRef.current?.focus();
   }, [busy, field, result, error]);
 
@@ -119,150 +137,223 @@ function AddCodes(props: {
 
   const failedElsewhere = error && field !== 'codes' && field !== 'description';
   return (
-    <form
-      aria-label="Add codes"
-      onSubmit={e => {
-        e.preventDefault();
-        submit();
-      }}
-    >
-      <fieldset disabled={busy} style={PLAIN}>
-        <label htmlFor="gca-codes">{props.codeLabel} values to add</label>
-        <div id="gca-codes-hint">
-          Paste one or several, separated by spaces, commas, semicolons or new
-          lines.
-        </div>
-        <textarea
-          id="gca-codes"
-          ref={codesRef}
-          rows={3}
-          style={FIELD}
-          value={codes}
-          aria-invalid={field === 'codes'}
-          aria-describedby={`gca-codes-hint${
-            field === 'codes' ? ' gca-codes-error' : ''
-          }`}
-          onChange={e => setCodes(e.target.value)}
-        />
-        {field === 'codes' ? (
-          <p id="gca-codes-error" role="alert">
-            <strong>{addError(error!)}</strong>
-          </p>
-        ) : null}
-        <label htmlFor="gca-code-description">Description (optional)</label>
-        <input
-          id="gca-code-description"
-          ref={descriptionRef}
-          type="text"
-          style={FIELD}
-          value={description}
-          aria-invalid={field === 'description'}
-          aria-describedby={
-            field === 'description' ? 'gca-description-error' : undefined
-          }
-          onChange={e => setDescription(e.target.value)}
-        />
-        {field === 'description' ? (
-          <p id="gca-description-error" role="alert">
-            <strong>{addError(error!)}</strong>
-          </p>
-        ) : null}
-        <button type="submit">Add</button>
-      </fieldset>
+    <Flex direction="column" gap="3">
+      <Card>
+        <CardBody>
+          <form
+            aria-label="Add codes"
+            onSubmit={e => {
+              e.preventDefault();
+              submit();
+            }}
+          >
+            <Flex direction="column" gap="3" style={{ maxWidth: 560 }}>
+              <TextAreaField
+                ref={codesRef}
+                label={`${props.codeLabel} values to add`}
+                description="Paste one or several, separated by spaces, commas, semicolons or new lines."
+                rows={3}
+                value={codes}
+                onChange={setCodes}
+                isDisabled={busy}
+                isInvalid={field === 'codes'}
+                validationBehavior="aria"
+                aria-describedby={
+                  field === 'codes' ? 'gca-codes-error' : undefined
+                }
+              />
+              {field === 'codes' ? (
+                <FieldAlert id="gca-codes-error">
+                  {addError(error!, description)}
+                </FieldAlert>
+              ) : null}
+              <TextField
+                ref={descriptionRef}
+                label="Description (optional)"
+                value={description}
+                onChange={setDescription}
+                isDisabled={busy}
+                isInvalid={field === 'description'}
+                validationBehavior="aria"
+                aria-describedby={
+                  field === 'description' ? 'gca-description-error' : undefined
+                }
+              />
+              {field === 'description' ? (
+                <FieldAlert id="gca-description-error">
+                  {addError(error!, description)}
+                </FieldAlert>
+              ) : null}
+              <Flex>
+                <Button type="submit" isDisabled={busy}>
+                  Add
+                </Button>
+              </Flex>
+            </Flex>
+          </form>
+        </CardBody>
+      </Card>
       {failedElsewhere ? (
-        <div role="alert" tabIndex={-1} ref={answerRef}>
-          <p>
-            The codes were not added ({error.code}): {error.message}
-          </p>
-          <button type="button" disabled={busy} onClick={submit}>
-            Retry
-          </button>
-        </div>
+        <Alert
+          role="alert"
+          status="danger"
+          icon
+          tabIndex={-1}
+          ref={answerRef}
+          title={`The codes were not added (${error.code}): ${error.message}`}
+          customActions={
+            <Button
+              size="small"
+              variant="secondary"
+              isDisabled={busy}
+              onPress={submit}
+            >
+              Retry
+            </Button>
+          }
+        />
       ) : null}
       {result ? (
-        <div
+        <Alert
           role="status"
+          status="success"
           aria-label="Result of the addition"
           tabIndex={-1}
           ref={answerRef}
-        >
-          <ul>
-            {result.added.map(c => (
-              <li key={c}>{c}: added</li>
-            ))}
-            {result.existing.map(c => (
-              <li key={c}>{c}: already in the list, left unchanged</li>
-            ))}
-          </ul>
-        </div>
+          // Many codes scroll here, not the list off the page.
+          style={{ maxHeight: '12rem', overflowY: 'auto' }}
+          description={
+            <Box as="ul" m="0" pl="4">
+              {result.added.map(c => (
+                <li key={c}>{c}: added</li>
+              ))}
+              {result.existing.map(c => (
+                <li key={c}>{c}: already in the list, left unchanged</li>
+              ))}
+            </Box>
+          }
+        />
       ) : null}
-    </form>
+    </Flex>
   );
 }
 
 /** Asked before a removal: who the code concerns, and what removing it does and does not do. */
 function ConfirmRemoval(props: {
   item: AllowedCode;
+  /** The page of the list the code is on. */
+  offset: number;
   busy: boolean;
   error: ErrorText | undefined;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const { item, busy, error } = props;
-  const cancel = useRef<HTMLButtonElement>(null);
-  const failure = useRef<HTMLParagraphElement>(null);
-  useEffect(() => cancel.current?.focus(), []);
+  const { busy, error, offset } = props;
+  const api = useApi(gcaLicenseManagerApiRef);
+  // The list may have been read long ago: the counts are read again. A failed read leaves those of the list.
+  const [item, setItem] = useState(props.item);
+  useEffect(() => {
+    let open = true;
+    api.listCodes({ limit: CODES_PAGE_SIZE, offset }).then(
+      page => {
+        const now = page.items.find(c => c.code === props.item.code);
+        if (open && now) setItem(now);
+      },
+      () => {},
+    );
+    return () => {
+      open = false;
+    };
+  }, [api, offset, props.item.code]);
+
+  const body = useRef<HTMLDivElement>(null);
+  const failure = useRef<HTMLDivElement>(null);
+  // A confirmation is an alert dialog, described by its consequences; the library's `Dialog` takes neither.
+  useEffect(() => {
+    const dialog = body.current?.closest('[role="dialog"]');
+    dialog?.setAttribute('role', 'alertdialog');
+    dialog?.setAttribute('aria-describedby', 'gca-remove-text');
+  }, []);
   useEffect(() => {
     if (!busy && error) failure.current?.focus();
   }, [busy, error]);
   return (
-    // Escape closes a dialog (WAI-ARIA dialog pattern); the rule counts alertdialog as non-interactive.
-    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-    <div
-      role="alertdialog"
-      aria-labelledby="gca-remove-title"
-      aria-describedby="gca-remove-text"
-      style={BOX}
-      onKeyDown={e => {
-        if (e.key === 'Escape' && !busy) props.onCancel();
+    <Dialog
+      isOpen
+      onOpenChange={open => {
+        if (!open && !busy) props.onCancel();
       }}
+      isDismissable={false}
+      isKeyboardDismissDisabled={busy}
+      width={520}
     >
-      <h3 id="gca-remove-title">Remove the code {item.code}?</h3>
-      <div id="gca-remove-text">
-        <p>
-          <strong>No license is removed.</strong> This code now concerns{' '}
-          {concerned(item.activeLicenses, item.waitingRequests)}.
-        </p>
-        <ul>
-          <li>
-            New requests with this code are no longer approved automatically.
-          </li>
-          <li>
-            License holders are marked as not eligible at their next directory
-            check, except licenses reserved by an administrator.
-          </li>
-          <li>
-            Waiting requests keep their place. They, and requests already
-            validated but not submitted, are served as checked.
-          </li>
-        </ul>
-      </div>
-      {error ? (
-        <p role="alert" tabIndex={-1} ref={failure}>
-          The code was not removed ({error.code}): {error.message}
-        </p>
-      ) : null}
-      <button type="button" ref={cancel} onClick={props.onCancel}>
-        Cancel
-      </button>{' '}
-      <button type="button" onClick={props.onConfirm}>
-        {error ? 'Retry' : 'Remove the code'}
-      </button>
-    </div>
+      <DialogHeader>
+        <span style={{ overflowWrap: 'anywhere' }}>
+          Remove the code {item.code}?
+        </span>
+      </DialogHeader>
+      <DialogBody ref={body}>
+        <Flex direction="column" gap="3">
+          <div id="gca-remove-text">
+            <Text as="p">
+              <strong>No license is removed.</strong> This code now concerns{' '}
+              {concerned(item.activeLicenses, item.waitingRequests)}.
+            </Text>
+            <Box as="ul" mb="0" pl="4">
+              <li>
+                <Text>
+                New requests with this code are no longer approved
+                automatically.
+              </Text>
+              </li>
+              <li>
+                <Text>
+                License holders are marked as not eligible at their next
+                directory check, except licenses reserved by an administrator.
+              </Text>
+              </li>
+              <li>
+                <Text>
+                Waiting requests keep their place. They, and requests already
+                validated but not submitted, are served as checked. A live
+                plugin checks again those that no real directory checked and no
+                administrator approved.
+              </Text>
+              </li>
+            </Box>
+          </div>
+          {error ? (
+            <Alert
+              role="alert"
+              status="danger"
+              icon
+              tabIndex={-1}
+              ref={failure}
+              title={`The code was not removed (${error.code}): ${error.message}`}
+            />
+          ) : null}
+        </Flex>
+      </DialogBody>
+      <DialogFooter>
+        {/* The least destructive action takes the focus (WAI-ARIA alert dialog pattern). */}
+        <Button
+          variant="secondary"
+          // eslint-disable-next-line jsx-a11y/no-autofocus
+          autoFocus
+          isDisabled={busy}
+          onPress={props.onCancel}
+        >
+          Cancel
+        </Button>
+        <Button destructive isDisabled={busy} onPress={props.onConfirm}>
+          {error ? 'Retry' : 'Remove the code'}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 
-export function CodesView(props: { codeLabel: string }) {
+export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
   const api = useApi(gcaLicenseManagerApiRef);
   const [offset, setOffset] = useState(0);
   const read = useCallback(
@@ -275,10 +366,24 @@ export function CodesView(props: { codeLabel: string }) {
   const [removeError, setRemoveError] = useState<ErrorText>();
   const [notice, setNotice] = useState<string>();
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const noticeRef = useRef<HTMLParagraphElement>(null);
+  const cancelled = useRef(false);
+  const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
   }, [notice]);
+  useEffect(() => {
+    if (confirming || !cancelled.current) return;
+    cancelled.current = false;
+    trigger.current?.focus();
+  }, [confirming]);
+  // Paging or reading again disables or removes the button pressed: the position in the list takes the focus.
+  const position = useRef<HTMLParagraphElement>(null);
+  const moved = useRef(false);
+  useEffect(() => {
+    if (!moved.current || !data?.items.length) return;
+    moved.current = false;
+    position.current?.focus();
+  }, [data]);
   // The last codes of the last page are gone: show the page before.
   useEffect(() => {
     if (data && data.offset > 0 && data.items.length === 0)
@@ -286,9 +391,14 @@ export function CodesView(props: { codeLabel: string }) {
   }, [data]);
 
   const close = () => {
+    cancelled.current = true;
     setConfirming(undefined);
     setRemoveError(undefined);
-    trigger.current?.focus();
+  };
+
+  const page = (to: number) => {
+    moved.current = true;
+    setOffset(to);
   };
 
   const remove = async (name: string) => {
@@ -317,9 +427,22 @@ export function CodesView(props: { codeLabel: string }) {
 
   let list;
   if (error) {
-    list = <LoadError what="The codes" error={error} onRetry={reload} />;
+    list = (
+      <LoadError
+        what="The codes"
+        error={error}
+        onRetry={() => {
+          moved.current = true;
+          reload();
+        }}
+      />
+    );
   } else if (!data) {
-    list = <p aria-busy="true">Loading the codes…</p>;
+    list = (
+      <Text as="p" aria-busy="true">
+        Loading the codes…
+      </Text>
+    );
   } else if (data.total === 0) {
     list = (
       <EmptyState
@@ -329,144 +452,198 @@ export function CodesView(props: { codeLabel: string }) {
     );
   } else {
     list = (
-      <>
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ borderCollapse: 'collapse', width: '100%' }}>
-            <caption style={{ textAlign: 'left' }}>Authorized codes</caption>
-            <thead>
-              <tr>
-                {[
-                  props.codeLabel,
-                  'Description',
-                  'Added by',
-                  'Added on',
-                  'Active licenses',
-                  'Waiting requests',
-                  'Actions',
-                ].map(h => (
-                  <th key={h} scope="col" style={CELL}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {data.items.map(item => (
-                <Fragment key={item.code}>
-                  <tr>
-                    <td style={CELL}>{item.code}</td>
-                    <td style={CELL}>
-                      {item.description}
-                      {item.ignored ? (
-                        <div>
-                          <StatusChip status="amber" label="Not counted" />{' '}
-                          added by the simulator: add it again to make it count
-                        </div>
-                      ) : null}
-                    </td>
-                    <td style={CELL}>
-                      {item.addedBy === SIMULATOR ? 'Simulator' : item.addedBy}
-                    </td>
-                    <td style={{ ...CELL, whiteSpace: 'nowrap' }}>
-                      {day(item.addedAt)}
-                    </td>
-                    <td style={CELL}>{item.activeLicenses}</td>
-                    <td style={CELL}>{item.waitingRequests}</td>
-                    <td style={CELL}>
-                      <button
-                        type="button"
-                        aria-label={`Remove code ${item.code}`}
-                        disabled={busy}
-                        onClick={e => {
-                          trigger.current = e.currentTarget;
-                          setNotice(undefined);
-                          setRemoveError(undefined);
-                          setConfirming(item);
-                        }}
-                      >
-                        Remove
-                      </button>
-                    </td>
-                  </tr>
-                  {confirming?.code === item.code ? (
-                    <tr>
-                      <td colSpan={7}>
-                        <fieldset disabled={busy} style={PLAIN}>
-                          <ConfirmRemoval
-                            item={confirming}
-                            busy={busy}
-                            error={removeError}
-                            onConfirm={() => remove(item.code)}
-                            onCancel={close}
-                          />
-                        </fieldset>
-                      </td>
-                    </tr>
-                  ) : null}
-                </Fragment>
+      <Flex direction="column" gap="2">
+        <Text as="p" variant="body-large" weight="bold">
+          Authorized codes
+        </Text>
+        <Box style={{ overflowX: 'auto' }}>
+          <TableRoot
+            aria-label="Authorized codes"
+            style={{ tableLayout: 'auto' }}
+          >
+            <TableHeader>
+              {[
+                props.codeLabel,
+                'Description',
+                'Added by',
+                'Added on',
+                'Active licenses',
+                'Waiting requests',
+                'Actions',
+              ].map((h, i) => (
+                <Column key={h} id={h} isRowHeader={i === 0}>
+                  {h}
+                </Column>
               ))}
-            </tbody>
-          </table>
-        </div>
-        <p>
-          Codes {data.offset + 1} to {data.offset + data.items.length} of{' '}
-          {data.total}
-        </p>
-        <button
-          type="button"
-          disabled={busy || data.offset === 0}
-          onClick={() => {
-            setConfirming(undefined);
-            setOffset(Math.max(0, data.offset - CODES_PAGE_SIZE));
-          }}
+            </TableHeader>
+            <TableBody>
+              {data.items.map(item => (
+                <Row key={item.code} id={item.code}>
+                  <Cell>
+                    <Box style={CODE}>
+                      <Text weight="bold">{item.code}</Text>
+                    </Box>
+                  </Cell>
+                  <Cell>
+                    <Box style={DESCRIPTION}>
+                      <Text>{item.description}</Text>
+                      {item.ignored ? (
+                        <Flex direction="column" align="start" gap="1">
+                          <StatusChip status="amber" label="Not counted" />
+                          <Text variant="body-small" color="secondary">
+                            added by the simulator: add it again to make it
+                            count
+                          </Text>
+                        </Flex>
+                      ) : null}
+                    </Box>
+                  </Cell>
+                  <Cell>
+                    <Text>
+                      {item.addedBy === SIMULATOR ? 'Simulator' : item.addedBy}
+                    </Text>
+                  </Cell>
+                  <Cell>
+                    <Text style={{ whiteSpace: 'nowrap' }}>
+                      {day(item.addedAt)}
+                    </Text>
+                  </Cell>
+                  <Cell>
+                    <Text>{item.activeLicenses}</Text>
+                  </Cell>
+                  <Cell>
+                    <Text>{item.waitingRequests}</Text>
+                  </Cell>
+                  <Cell>
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      aria-label={`Remove code ${item.code}`}
+                      isDisabled={busy}
+                      onPress={e => {
+                        trigger.current = e.target as HTMLButtonElement;
+                        setNotice(undefined);
+                        setRemoveError(undefined);
+                        setConfirming(item);
+                      }}
+                    >
+                      Remove
+                    </Button>
+                  </Cell>
+                </Row>
+              ))}
+            </TableBody>
+          </TableRoot>
+        </Box>
+        <Flex
+          align="center"
+          justify="between"
+          gap="3"
+          style={{ flexWrap: 'wrap' }}
         >
-          Previous page
-        </button>{' '}
-        <button
-          type="button"
-          disabled={busy || data.offset + data.items.length >= data.total}
-          onClick={() => {
-            setConfirming(undefined);
-            setOffset(data.offset + CODES_PAGE_SIZE);
-          }}
-        >
-          Next page
-        </button>
-      </>
+          <Text
+            as="p"
+            color="secondary"
+            ref={position}
+            tabIndex={-1}
+            aria-live="polite"
+          >
+            {`Codes ${data.offset + 1} to ${data.offset + data.items.length} of ${
+              data.total
+            }`}
+          </Text>
+          <Flex gap="2">
+            <Button
+              size="small"
+              variant="secondary"
+              isDisabled={busy || data.offset === 0}
+              onPress={() =>
+                page(Math.max(0, data.offset - CODES_PAGE_SIZE))
+              }
+            >
+              Previous page
+            </Button>
+            <Button
+              size="small"
+              variant="secondary"
+              isDisabled={busy || data.offset + data.items.length >= data.total}
+              onPress={() => page(data.offset + CODES_PAGE_SIZE)}
+            >
+              Next page
+            </Button>
+          </Flex>
+        </Flex>
+      </Flex>
     );
   }
 
   return (
     <section aria-labelledby="gca-codes-title">
-      <h2 id="gca-codes-title">Codes approved automatically</h2>
-      <p>
-        A request from an active account whose {props.codeLabel} is in this list
-        can be approved without an administrator.
-      </p>
-      {data?.noUsableCode ? (
-        <p role="note" style={BOX}>
-          <strong>
-            No code in this list counts: no request is approved automatically.
-          </strong>{' '}
-          Add at least one code.
-        </p>
+      <Flex direction="column" gap="4">
+        <Flex direction="column" gap="1">
+          <Text
+            as="h2"
+            id="gca-codes-title"
+            variant="title-x-small"
+            weight="bold"
+          >
+            Codes approved automatically
+          </Text>
+          <Text as="p" color="secondary">
+            A request from an active account whose {props.codeLabel} is in this
+            list can be approved without an administrator.
+          </Text>
+        </Flex>
+        {props.shadowMode ? (
+          <Alert
+            role="note"
+            status="info"
+            icon
+            title="Shadow mode is on, but this list is not simulated."
+            description="Codes added or removed here are changed for real, at once."
+          />
+        ) : null}
+        {data?.noUsableCode ? (
+          <Alert
+            role="note"
+            status="warning"
+            icon
+            title="No code in this list counts: no request is approved automatically."
+            description="Add at least one code."
+          />
+        ) : null}
+        <AddCodes
+          codeLabel={props.codeLabel}
+          busy={busy}
+          setBusy={setBusy}
+          onStart={() => {
+            setNotice(undefined);
+            setConfirming(undefined);
+          }}
+          onAdded={reload}
+        />
+        {notice ? (
+          <Alert
+            role="status"
+            status="success"
+            icon
+            tabIndex={-1}
+            ref={noticeRef}
+            title={notice}
+          />
+        ) : null}
+        {list}
+      </Flex>
+      {confirming ? (
+        <ConfirmRemoval
+          item={confirming}
+          offset={offset}
+          busy={busy}
+          error={removeError}
+          onConfirm={() => remove(confirming.code)}
+          onCancel={close}
+        />
       ) : null}
-      <AddCodes
-        codeLabel={props.codeLabel}
-        busy={busy}
-        setBusy={setBusy}
-        onStart={() => {
-          setNotice(undefined);
-          setConfirming(undefined);
-        }}
-        onAdded={reload}
-      />
-      {notice ? (
-        <p role="status" tabIndex={-1} ref={noticeRef}>
-          {notice}
-        </p>
-      ) : null}
-      {list}
     </section>
   );
 }

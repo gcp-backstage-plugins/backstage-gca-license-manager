@@ -93,6 +93,11 @@ route you choose in the legacy one). The same page holds the *Administration* (`
 permission of one of its views sees an *Administration* link there (today the authorised codes,
 `gca.admin.allowlist.manage`), the others do not, and a direct visit tells them so. The page asks
 `GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
+The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
+style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
+Apps created by `create-app` on this release already do; without it the pages lose their colours, spacing and fonts.
+Checked on Backstage 1.57.4 (new and legacy frontend systems): on an older release, check the links between the
+views, which rely on the app's router being given to Backstage UI.
 Until npm publication the
 packages are consumed from git (SUITE.md §2). They depend on `@gcp-backstage/backstage-plugin-gcp-core-common`,
 `-node` (backend) and `-react` (frontend) pinned by commit: copy their three lines from the `resolutions` of this
