@@ -14,8 +14,9 @@ import {
   EligibilityDecision,
   EscalateBody,
   evaluateEligibility,
+  ExternalRecognition,
   GcaConfig,
-  isExternalEmail,
+  recogniseExternal,
   lastActivity,
   MeStatus,
   newSteps,
@@ -38,6 +39,11 @@ import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { isRealSource, needsNewCheck } from './checkSource';
+import {
+  externalAccountPolicy,
+  externalSnapshot,
+  ExternalValueWarnings,
+} from './externalAccounts';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -103,6 +109,8 @@ interface Assessment {
   account: Awaited<ReturnType<GcaDirectoryProvider['lookupUser']>>;
   /** TECHNICAL_KO because this account has no status, not because the directory failed. */
   unknownStatus?: boolean;
+  /** The recognition of an external account, when the check reached a verdict. */
+  external?: ExternalRecognition;
 }
 
 export function stepRequest(r: Row): StepRequest {
@@ -123,10 +131,12 @@ export function stepRequest(r: Row): StepRequest {
 export class RequestService {
   private readonly knex: Knex;
   private readonly now: () => Date;
+  private readonly externalWarnings: ExternalValueWarnings;
 
   constructor(private readonly options: RequestServiceOptions) {
     this.knex = options.knex;
     this.now = options.now ?? (() => new Date());
+    this.externalWarnings = new ExternalValueWarnings(options.logger, this.now);
   }
 
   private get policy() {
@@ -508,7 +518,8 @@ export class RequestService {
     trainingCompleted: boolean,
   ): Promise<Assessment> {
     // oracle: internal/service/request.go:92-99 (never auto-approved, no directory dependency)
-    if (isExternalEmail(email, this.policy.accounts.externalEmailSuffix))
+    const byEmail = this.recognise(email);
+    if (byEmail.status === 'external')
       return {
         outcome: 'FUNCTIONAL_KO',
         decision: {
@@ -517,6 +528,7 @@ export class RequestService {
           message: EXTERNAL_ACCOUNT_MESSAGE,
         },
         account: null,
+        external: byEmail,
       };
     let account: Assessment['account'] = null;
     try {
@@ -548,6 +560,7 @@ export class RequestService {
         outcome: decision.eligible ? 'OK' : 'FUNCTIONAL_KO',
         decision,
         account,
+        external: this.recognise(email, account),
       };
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
@@ -573,13 +586,14 @@ export class RequestService {
         a.outcome === 'TECHNICAL_KO'
           ? DIRECTORY_UNAVAILABLE_MESSAGE
           : a.decision.message ?? null,
-      ...(a.account
+      ...(a.account || a.external
         ? {
             dir_snapshot_json: JSON.stringify({
-              status: a.account.status,
-              site: a.account.site,
-              businessUnit: a.account.businessUnit,
-              eligibilityCode: a.account.eligibilityCode,
+              status: a.account?.status,
+              site: a.account?.site,
+              businessUnit: a.account?.businessUnit,
+              eligibilityCode: a.account?.eligibilityCode,
+              ...(a.external ? externalSnapshot(a.external) : {}),
             }),
           }
         : {}),
@@ -604,10 +618,7 @@ export class RequestService {
     if (!r || !needsNewCheck(r)) return kept('ready');
     // With an empty list everyone would be refused: the operator has not finished going live.
     if (!(await this.allowedCodes().first())) return kept('no-code');
-    const external = isExternalEmail(
-      r.user_email,
-      this.policy.accounts.externalEmailSuffix,
-    );
+    const external = this.recognise(r.user_email).status === 'external';
     const failed = (why: string, answered: boolean) => {
       this.options.logger.warn(`request ${id} could not be checked: ${why}`);
       return kept('unchecked', answered);
@@ -710,9 +721,10 @@ export class RequestService {
   ): Promise<EligibilityDecision> {
     const code = account?.eligibilityCode?.trim().toLowerCase() ?? '';
     const allowed = code !== '' && (await this.codeAllowed(code));
+    this.externalWarnings.report(this.recognise(email, account));
     const builtIn = evaluateEligibility(
       {
-        externalEmailSuffix: this.policy.accounts.externalEmailSuffix,
+        ...externalAccountPolicy(this.options.config),
         allowedAccountStatuses: this.policy.eligibility.allowedAccountStatuses,
         codePattern: this.policy.eligibility.codePattern,
         allowedBusinessUnits: this.policy.eligibility.allowedBusinessUnits,
@@ -731,6 +743,17 @@ export class RequestService {
       if (!d.eligible) return d;
     }
     return builtIn;
+  }
+
+  private recognise(
+    email: string,
+    account?: Awaited<ReturnType<GcaDirectoryProvider['lookupUser']>>,
+  ) {
+    return recogniseExternal(
+      externalAccountPolicy(this.options.config),
+      email,
+      account,
+    );
   }
 
   private get directorySource() {

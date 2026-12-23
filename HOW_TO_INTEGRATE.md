@@ -159,6 +159,71 @@ Nobody waits for these e-mails: they are written in the database, then sent in t
 tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
 `buffer-retry` run, so keep one of them enabled.
 
+### External accounts
+
+An external account (contractor) is never approved automatically: its user can escalate to the administrators. **Stop
+and ask the operator** how the organization marks external accounts, on the address, in the directory, or both. An
+account is external as soon as **one** pattern or **one** rule matches. With nothing set, only a directory flag named
+`isExternal` is read.
+
+```yaml
+gcaLicenseManager:
+  policy:
+    accounts:
+      externalEmailSuffix: '.ext' # optional: the local part ends with it (name.ext@example.com)
+      externalEmailPatterns:
+        - '*.external@*' # local part ending with .external
+        - '*@*.external.example.com' # any subdomain of external.example.com
+        - '*@partner.example.com' # one domain
+      externalDirectoryRules:
+        - attribute: employeeType
+          values: [contractor, intern] # any of these: external
+          internalValues: [employee] # optional, proposed: any other value goes to an administrator
+        - attribute: affiliation
+          values: [partner]
+```
+
+**Patterns** cover the **whole address**, whatever the case. `*` is any run of characters, `.` and `@` included; every
+other character is itself. An address holds one `@`, so ending a pattern with `@*` keeps it on the local part, and
+starting it with `*@` keeps it on the domain:
+
+| Pattern                    | Matches                                                                                            | Does not match                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `*.ext*`                   | `john.ext@example.com`, **also** `john.extra@example.com` and `john@mail.external-company.example` | `john.text@example.com`          |
+| `*.ext@*`                  | `john.ext@example.com`                                                                             | `john.extra@example.com`         |
+| `*.external*@*`            | `jane.external2@example.com`                                                                       | `jane@mail.external.example.com` |
+| `*@*.external.example.com` | `jane@a.external.example.com`                                                                      | `jane@external.example.com`      |
+| `*.ext`                    | an address whose **domain** ends with `.ext`                                                       | `john.ext@example.com`           |
+
+A pattern with neither `*` nor `@` could match no address and stops the start. For what `*` cannot say, write
+`regex:` then a JavaScript regular expression: it must match the whole address (no `^` or `$` needed) and ignores
+case: `'regex:[^@]*\.ext[0-9]*@example\.com'` (in single quotes, YAML keeps each backslash as written). A regular expression runs on every request:
+avoid nested repetitions such as `(a+)+`, which can freeze the backend.
+
+**Directory rules** read the attributes of the account as the directory source returns them (gcp-core's `attributes`;
+a directory module of your own fills `rawAttributes`). The attribute name is exact; values are compared trimmed,
+whatever the case. The mapped `directory.fieldMapping.isExternal` flag keeps working: `true`, `yes` or `1` mean
+external.
+
+**A value nobody declared** (or a missing attribute):
+
+- the rules of an attribute without `internalValues` block nothing: the account is read as internal and the backend
+  logs one warning per value and day (per replica), naming the setting and never the value;
+- with `internalValues` (proposed behaviour, `docs/DECISIONS.md` › `accounts.internal-values`), the account is not
+  approved automatically (`EXTERNAL_STATUS_UNKNOWN`) and goes to an administrator if its user escalates, with the same
+  kind of warning. The simulated directory returns no attribute, so every simulated account is then unknown;
+- a value of the `isExternal` flag other than `true`, `yes`, `1`, `false`, `no` or `0` is warned about the same way.
+
+**What people see**: the requester reads a plain message. Administrators get the setting that matched
+(`policy.accounts.externalDirectoryRules[0] (employeeType)`) in the escalation e-mail and in the reason of the monthly
+directory re-check, never the directory value.
+
+**Current holders** who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is removed, and
+reserved licenses are not re-checked. A request already validated or waiting when you change these settings is checked
+again only where the plugin already checks again (a check no real directory answered).
+
+An invalid pattern or rule, or a misspelt key inside a rule, stops the start and names the key.
+
 ### Eligibility codes
 
 A request is approved automatically only if the directory gives its user a code listed in

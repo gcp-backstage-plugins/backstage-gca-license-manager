@@ -81,7 +81,12 @@ gcaLicenseManager:
     escalationTimeoutDays: 15
     bufferMaxAttempts: 30
     accounts:
-      externalEmailSuffix: '' # e.g. '.ext' for name.ext@<domain>; empty = no external accounts
+      # An external account is never approved automatically; one match is enough. HOW_TO_INTEGRATE.md › External accounts.
+      externalEmailSuffix: '' # e.g. '.ext' for name.ext@<domain>; empty = no suffix rule
+      # On the whole address, any case, `*` any characters ('...@*': local part only; '*@...': domain); 'regex:...'.
+      externalEmailPatterns: [] # e.g. ['*.external@*', '*@*.external.example.com']
+      # On the directory answer. internalValues (optional): any other value goes to an administrator.
+      externalDirectoryRules: [] # e.g. [{ attribute: employeeType, values: [contractor], internalValues: [employee] }]
     eligibility:
       codeLabel: 'Eligibility code'
       codePattern: '^[A-Za-z0-9]{4,16}$'

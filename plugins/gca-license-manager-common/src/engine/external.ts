@@ -48,7 +48,8 @@ const FLAG_SETTING = 'directory.fieldMapping.isExternal';
 const REGEX_PREFIX = 'regex:';
 const PATTERN_MAX = 254;
 
-const normalize = (v: unknown) => String(v).trim().toLowerCase().normalize('NFC');
+const normalize = (v: unknown) =>
+  String(v).trim().toLowerCase().normalize('NFC');
 
 const anchored = (source: string) => new RegExp(`^(?:${source})$`, 'i');
 
@@ -199,7 +200,9 @@ export function recogniseExternal(
           unknownBy.push(...strict.map(r => r.setting));
         else saidInternal = true;
       } else if (values.length === 0) {
-        unrecognised.push(...rules.map(r => ({ setting: r.setting, value: '' })));
+        unrecognised.push(
+          ...rules.map(r => ({ setting: r.setting, value: '' })),
+        );
       } else {
         unrecognised.push(
           ...undeclared.map(value => ({ setting: rules[0].setting, value })),

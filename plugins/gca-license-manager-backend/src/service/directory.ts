@@ -3,9 +3,10 @@
  * http... are gcp-core modes) and the deterministic simulator with the e-mail markers of spec §11.2. A technical
  * error (timeout, 5xx, network) is a `DirectoryUnavailableError`: the request stops and is never buffered (§4.2).
  */
-import type {
+import {
   DirectoryAccount,
   DirectoryField,
+  EXTERNAL_FLAG_VALUES,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { GcaDirectoryProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import type {
@@ -123,9 +124,13 @@ export function fromGcpCoreDirectory(
       const out: DirectoryAccount = {
         email,
         status: str(a[mapping.status]) ?? gcpCoreStatus(account),
-        isExternal: ['true', 'yes', '1'].includes(
-          String(a[mapping.isExternal] ?? '').toLowerCase(),
+        isExternal: EXTERNAL_FLAG_VALUES.includes(
+          String(a[mapping.isExternal] ?? '')
+            .trim()
+            .toLowerCase(),
         ),
+        // For the directory rules of `policy.accounts`; never stored or logged.
+        rawAttributes: a,
         eligibilityCode: str(a[mapping.eligibilityCode]),
         businessUnit: str(a[mapping.businessUnit]),
         division: str(a[mapping.division]),

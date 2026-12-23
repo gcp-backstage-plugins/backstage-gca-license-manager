@@ -405,17 +405,41 @@ describe('external accounts (issue #117)', () => {
       { externalEmailPatterns: ['regex:(secretpattern'] },
       'externalEmailPatterns',
     ],
-    ['a list that is not one', { externalEmailPatterns: '*.ext@*' }, 'externalEmailPatterns'],
-    ['a rule without values', { externalDirectoryRules: [{ attribute: 'a', values: [] }] }, 'externalDirectoryRules'],
-    ['a rule without attribute', { externalDirectoryRules: [{ values: ['x'] }] }, 'externalDirectoryRules'],
+    [
+      'a list that is not one',
+      { externalEmailPatterns: '*.ext@*' },
+      'externalEmailPatterns',
+    ],
+    [
+      'a rule without values',
+      { externalDirectoryRules: [{ attribute: 'a', values: [] }] },
+      'externalDirectoryRules',
+    ],
+    [
+      'a rule without attribute',
+      { externalDirectoryRules: [{ values: ['x'] }] },
+      'externalDirectoryRules',
+    ],
     [
       'a misspelt rule key',
-      { externalDirectoryRules: [{ attribute: 'a', values: ['x'], internalValue: ['y'] }] },
+      {
+        externalDirectoryRules: [
+          { attribute: 'a', values: ['x'], internalValue: ['y'] },
+        ],
+      },
       'externalDirectoryRules',
     ],
     [
       'a value both external and internal',
-      { externalDirectoryRules: [{ attribute: 'a', values: ['secretpattern'], internalValues: [' SecretPattern'] }] },
+      {
+        externalDirectoryRules: [
+          {
+            attribute: 'a',
+            values: ['secretpattern'],
+            internalValues: [' SecretPattern'],
+          },
+        ],
+      },
       'externalDirectoryRules',
     ],
     ['accounts that is not an object', 'secretpattern', 'accounts'],

@@ -28,6 +28,10 @@ describe('e-mail patterns', () => {
     ['*.ext@*', 'john@mail.external-company.example', false],
     ['*.ext*@*', 'john.extra@example.com', true],
     ['*.ext*@*', 'john@mail.ext.example.com', false],
+    ['*.external*@*', 'jane.external2@example.com', true],
+    ['*.external*@*', 'jane@mail.external.example.com', false],
+    ['*.ext', 'john.ext@example.com', false],
+    ['*.ext', 'john@example.ext', true],
     // `*@` on the domain.
     ['*@*.external.example.com', 'john@a.external.example.com', true],
     ['*@*.external.example.com', 'john@external.example.com', false],
@@ -169,7 +173,11 @@ describe('recogniseExternal', () => {
     ['another value', { employeeType: 'apprentice' }, 'unknown'],
     ['no value', {}, 'unknown'],
     ['an empty value', { employeeType: ' ' }, 'unknown'],
-    ['one value of two undeclared', { employeeType: ['employee', 'z'] }, 'unknown'],
+    [
+      'one value of two undeclared',
+      { employeeType: ['employee', 'z'] },
+      'unknown',
+    ],
     ['an external value', { employeeType: 'contractor' }, 'external'],
   ])('with internal values, %s is %s', (_n, attributes, status) => {
     const r = recogniseExternal(

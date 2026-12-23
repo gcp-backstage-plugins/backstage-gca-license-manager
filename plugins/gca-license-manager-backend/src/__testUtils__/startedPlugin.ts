@@ -7,7 +7,10 @@ import {
   mockServices,
   startTestBackend,
 } from '@backstage/backend-test-utils';
-import { createBackendModule } from '@backstage/backend-plugin-api';
+import {
+  BackendFeature,
+  createBackendModule,
+} from '@backstage/backend-plugin-api';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createSimulatedCloudIdentityGroupsClient,
@@ -98,6 +101,8 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** Further directory attributes per e-mail. */
+    attributes: new Map<string, Record<string, string>>(),
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
@@ -106,6 +111,7 @@ export function fakeDirectory(id = 'hr-system') {
     const attributes: Record<string, string> = {};
     if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
+    Object.assign(attributes, state.attributes.get(email));
     return { email, activity: activity as 'active' | 'unknown', attributes };
   });
   return { state, provider };
@@ -123,6 +129,8 @@ export interface StartOptions {
   notifications?: GcaNotificationProvider;
   /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
   config?: Record<string, unknown>;
+  /** Further backend features, such as a logger to read. */
+  features?: BackendFeature[];
   /** Further catalog entities. */
   entities?: Array<Record<string, any>>;
 }
@@ -148,6 +156,7 @@ export async function startPlugin(
   const backend = await startTestBackend({
     features: [
       gcaLicenseManagerPlugin,
+      ...(opts.features ?? []),
       createBackendModule({
         pluginId: 'gca-license-manager',
         moduleId: 'test-rules',
