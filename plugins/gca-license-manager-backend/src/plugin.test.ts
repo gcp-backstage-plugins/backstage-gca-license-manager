@@ -5,8 +5,13 @@ import {
   startTestBackend,
 } from '@backstage/backend-test-utils';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
-import { gcaCredentialsProviderExtensionPoint } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import {
+  gcaCredentialsProviderExtensionPoint,
+  gcaDirectoryProviderExtensionPoint,
+  gcaNotificationProviderExtensionPoint,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
+import {
+  createSimulatedDirectoryProvider,
   GcpAuth,
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
@@ -233,7 +238,31 @@ describe('gcaLicenseManagerPlugin and gcp-core at start', () => {
       clients: 'google',
       auth: 'simulated',
     },
+    'no gcpCore block, simulated auth override': {
+      clients: null,
+      auth: 'simulated',
+    },
+    'simulated clients, simulated auth override': {
+      clients: 'simulated',
+      auth: 'simulated',
+    },
   } as const;
+  // A directory module, so that these tables vary gcp-core's access only (the providers have their own below).
+  const directoryModule = createBackendModule({
+    pluginId: 'gca-license-manager',
+    moduleId: 'test-directory',
+    register(env) {
+      env.registerInit({
+        deps: { directory: gcaDirectoryProviderExtensionPoint },
+        async init({ directory }) {
+          directory.setProvider({
+            id: 'test',
+            lookupUser: async () => null,
+          });
+        },
+      });
+    },
+  });
   type Core = keyof typeof CORES;
   type Credentials = 'cloud-identity-groups' | 'none' | 'module';
 
@@ -254,6 +283,7 @@ describe('gcaLicenseManagerPlugin and gcp-core at start', () => {
         gcaLicenseManagerPlugin,
         noDatabase(),
         mockServices.scheduler.mock().factory,
+        directoryModule,
         ...(auth ? [authOverride(auth)] : []),
         ...(opts.credentials === 'module' ? [credentialsModule] : []),
         mockServices.rootConfig.factory({
@@ -303,13 +333,13 @@ describe('gcaLicenseManagerPlugin and gcp-core at start', () => {
   // Live plugin: what each combination must be told to change ([] = it starts). `unset` / `off` = the value of
   // gcpCore.shadowMode (default true / false).
   const SIM = [CLIENTS, AUTH];
-  const GROUPS_SIM = [CLIENTS, WRITES];
+  const GROUPS_SIM = [CLIENTS, AUTH, WRITES];
   const LIVE: Array<[Core, Credentials, string[], string[]]> = [
     // core, credentials, keys with gcpCore.shadowMode unset, keys with it false
-    ['no gcpCore block', 'cloud-identity-groups', GROUPS_SIM, [CLIENTS]],
+    ['no gcpCore block', 'cloud-identity-groups', GROUPS_SIM, SIM],
     ['no gcpCore block', 'none', SIM, SIM],
     ['no gcpCore block', 'module', SIM, SIM],
-    ['simulated clients', 'cloud-identity-groups', GROUPS_SIM, [CLIENTS]],
+    ['simulated clients', 'cloud-identity-groups', GROUPS_SIM, SIM],
     ['simulated clients', 'none', SIM, SIM],
     ['simulated clients', 'module', SIM, SIM],
     ['google clients', 'cloud-identity-groups', [WRITES], []],
@@ -339,6 +369,22 @@ describe('gcaLicenseManagerPlugin and gcp-core at start', () => {
     ],
     ['google clients, simulated auth override', 'none', [AUTH], [AUTH]],
     ['google clients, simulated auth override', 'module', [AUTH], [AUTH]],
+    [
+      'no gcpCore block, simulated auth override',
+      'cloud-identity-groups',
+      GROUPS_SIM,
+      SIM,
+    ],
+    ['no gcpCore block, simulated auth override', 'none', SIM, SIM],
+    ['no gcpCore block, simulated auth override', 'module', SIM, SIM],
+    [
+      'simulated clients, simulated auth override',
+      'cloud-identity-groups',
+      GROUPS_SIM,
+      SIM,
+    ],
+    ['simulated clients, simulated auth override', 'none', SIM, SIM],
+    ['simulated clients, simulated auth override', 'module', SIM, SIM],
   ];
   const liveCases = LIVE.flatMap(([core, credentials, unset, off]) => [
     { core, credentials, coreShadow: undefined, keys: unset },
@@ -406,5 +452,277 @@ describe('gcaLicenseManagerPlugin and gcp-core at start', () => {
     expect(message).toContain('gcaLicenseManager.gcp.mode');
     expect(message).toContain('gcaLicenseManager.credentials.mode');
     expectNamed(message, GROUPS_SIM);
+  });
+});
+
+// The other providers of a live plugin (issue #85): the directory and the notifications.
+describe('gcaLicenseManagerPlugin providers at start', () => {
+  const PLUGIN_DIRECTORY = 'gcaLicenseManager.directory.mode: gcp-core';
+  const CORE_DIRECTORY = 'gcpCore.directory.mode: catalog or http';
+  const CORE_NOTIFICATIONS =
+    'gcpCore.notifications.mode: smtp, backstage-notifications or log';
+  const KEYS = [PLUGIN_DIRECTORY, CORE_DIRECTORY, CORE_NOTIFICATIONS];
+
+  const directoryModule = createBackendModule({
+    pluginId: 'gca-license-manager',
+    moduleId: 'test-directory',
+    register(env) {
+      env.registerInit({
+        deps: { directory: gcaDirectoryProviderExtensionPoint },
+        async init({ directory }) {
+          directory.setProvider({
+            id: 'test',
+            lookupUser: async () => null,
+          });
+        },
+      });
+    },
+  });
+  const notificationModule = createBackendModule({
+    pluginId: 'gca-license-manager',
+    moduleId: 'test-notifications',
+    register(env) {
+      env.registerInit({
+        deps: { notifications: gcaNotificationProviderExtensionPoint },
+        async init({ notifications }) {
+          notifications.setProvider({ id: 'test', send: async () => {} });
+        },
+      });
+    },
+  });
+  // Overrides of gcp-core's own providers: seen through the id of the effective provider.
+  const overrides = {
+    'real directory override': {
+      directory: { ...createSimulatedDirectoryProvider(), id: 'hr-system' },
+    },
+    'simulated directory override': {
+      directory: createSimulatedDirectoryProvider(),
+    },
+    'simulated notification override': {
+      notifications: {
+        id: 'simulated',
+        send: async () => ({
+          status: 'sent' as const,
+          provider: 'simulated',
+        }),
+      },
+    },
+  };
+
+  type Setup = {
+    /** `gcaLicenseManager.directory.mode`; undefined = absent. */
+    directory?: 'simulated' | 'gcp-core';
+    coreDirectory?: 'simulated' | 'catalog' | 'http';
+    coreNotifications?:
+      | 'simulated'
+      | 'log'
+      | 'smtp'
+      | 'backstage-notifications';
+    modules?: Array<'directory' | 'notifications'>;
+    override?: keyof typeof overrides;
+  };
+  const start = (setup: Setup, shadow = false) =>
+    startTestBackend({
+      features: [
+        gcaLicenseManagerPlugin,
+        noDatabase(),
+        mockServices.scheduler.mock().factory,
+        ...(setup.override
+          ? [gcpCoreServiceFactory({ overrides: overrides[setup.override] })]
+          : []),
+        ...(setup.modules?.includes('directory') ? [directoryModule] : []),
+        ...(setup.modules?.includes('notifications')
+          ? [notificationModule]
+          : []),
+        mockServices.rootConfig.factory({
+          data: {
+            gcpCore: {
+              shadowMode: false,
+              clients: { mode: 'google' },
+              directory: {
+                ...(setup.coreDirectory ? { mode: setup.coreDirectory } : {}),
+                http: {
+                  url: 'https://directory.example.com/users/{email}',
+                  token: 'DIRECTORY-SECRET',
+                },
+              },
+              notifications: {
+                ...(setup.coreNotifications
+                  ? { mode: setup.coreNotifications }
+                  : {}),
+                smtp: {
+                  host: 'smtp.example.com',
+                  from: 'no-reply@example.com',
+                },
+              },
+            },
+            gcaLicenseManager: {
+              shadowMode: shadow,
+              gcp: { mode: 'live', billingAccountId: 'BILLING-VALUE' },
+              credentials: {
+                mode: 'cloud-identity-groups',
+                groups: ['gca-users@example.com'],
+              },
+              ...(setup.directory
+                ? { directory: { mode: setup.directory } }
+                : {}),
+            },
+          },
+        }),
+      ],
+    });
+
+  const real = {
+    directory: 'gcp-core',
+    coreDirectory: 'catalog',
+  } as const;
+  const BOTH = [PLUGIN_DIRECTORY, CORE_DIRECTORY];
+  const cases: Array<[string, Setup, string[]]> = [
+    // directory
+    ['nothing set', {}, BOTH],
+    ['plugin absent, core simulated', { coreDirectory: 'simulated' }, BOTH],
+    [
+      'plugin absent, core catalog',
+      { coreDirectory: 'catalog' },
+      [PLUGIN_DIRECTORY],
+    ],
+    ['plugin absent, core http', { coreDirectory: 'http' }, [PLUGIN_DIRECTORY]],
+    ['plugin simulated, core absent', { directory: 'simulated' }, BOTH],
+    [
+      'plugin simulated, core catalog',
+      { directory: 'simulated', coreDirectory: 'catalog' },
+      [PLUGIN_DIRECTORY],
+    ],
+    [
+      'plugin gcp-core, core absent',
+      { directory: 'gcp-core' },
+      [CORE_DIRECTORY],
+    ],
+    [
+      'plugin gcp-core, core simulated',
+      { directory: 'gcp-core', coreDirectory: 'simulated' },
+      [CORE_DIRECTORY],
+    ],
+    ['plugin gcp-core, core catalog', real, []],
+    [
+      'plugin gcp-core, core http',
+      { directory: 'gcp-core', coreDirectory: 'http' },
+      [],
+    ],
+    [
+      'plugin gcp-core, real directory override',
+      { directory: 'gcp-core', override: 'real directory override' },
+      [],
+    ],
+    [
+      'plugin gcp-core, simulated directory override',
+      {
+        directory: 'gcp-core',
+        coreDirectory: 'catalog',
+        override: 'simulated directory override',
+      },
+      [CORE_DIRECTORY],
+    ],
+    [
+      'plugin absent, real directory override',
+      { override: 'real directory override' },
+      [PLUGIN_DIRECTORY],
+    ],
+    ['plugin absent, directory module', { modules: ['directory'] }, []],
+    [
+      'plugin simulated, directory module',
+      { directory: 'simulated', modules: ['directory'] },
+      [],
+    ],
+    [
+      'plugin gcp-core, core simulated, directory module',
+      {
+        directory: 'gcp-core',
+        coreDirectory: 'simulated',
+        modules: ['directory'],
+      },
+      [],
+    ],
+    // notifications
+    ['notifications absent', real, []],
+    ['notifications log', { ...real, coreNotifications: 'log' }, []],
+    ['notifications smtp', { ...real, coreNotifications: 'smtp' }, []],
+    [
+      'notifications backstage',
+      { ...real, coreNotifications: 'backstage-notifications' },
+      [],
+    ],
+    [
+      'notifications simulated',
+      { ...real, coreNotifications: 'simulated' },
+      [CORE_NOTIFICATIONS],
+    ],
+    [
+      'notifications simulated by an override',
+      { ...real, override: 'simulated notification override' },
+      [CORE_NOTIFICATIONS],
+    ],
+    [
+      'notifications simulated, notification module',
+      { ...real, coreNotifications: 'simulated', modules: ['notifications'] },
+      [],
+    ],
+    // one message for all
+    ['both simulated', { coreNotifications: 'simulated' }, KEYS],
+    [
+      'both simulated, directory module',
+      { coreNotifications: 'simulated', modules: ['directory'] },
+      [CORE_NOTIFICATIONS],
+    ],
+    [
+      'both modules, core simulated',
+      {
+        coreDirectory: 'simulated',
+        coreNotifications: 'simulated',
+        modules: ['directory', 'notifications'],
+      },
+      [],
+    ],
+  ];
+
+  const starts = async (setup: Setup, shadow = false) => {
+    const { server } = await start(setup, shadow);
+    const res = await request(server).get('/api/gca-license-manager/v1/health');
+    expect(res.status).toBe(200);
+  };
+
+  it.each(cases.filter(c => c[2].length > 0))(
+    'live, %s: refuses',
+    async (_name, setup, keys) => {
+      const error = await start(setup).then(
+        () => undefined,
+        (e: Error) => e,
+      );
+      const message = String(error?.message);
+      expect(message).toContain('gcaLicenseManager.shadowMode');
+      for (const key of KEYS) {
+        expect([key, message.includes(key)]).toEqual([key, keys.includes(key)]);
+      }
+      for (const value of [
+        'BILLING-VALUE',
+        'gca-users@example.com',
+        'DIRECTORY-SECRET',
+        'directory.example.com',
+        'smtp.example.com',
+      ]) {
+        expect(message).not.toContain(value);
+      }
+    },
+  );
+
+  it.each(cases.filter(c => c[2].length === 0))(
+    'live, %s: starts',
+    async (_name, setup) => {
+      await starts(setup);
+    },
+  );
+
+  it.each(cases)('shadow, %s: starts', async (_name, setup) => {
+    await starts(setup, true);
   });
 });

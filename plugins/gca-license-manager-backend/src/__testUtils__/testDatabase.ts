@@ -50,3 +50,10 @@ export async function createTestDatabase(): Promise<TestDatabase> {
     },
   };
 }
+
+/** The simulated accounts' code, allowed as an administrator would: a live plugin ignores the simulator's own. */
+export const allowSimulatedCode = (knex: Knex) =>
+  knex('allowed_eligibility_codes')
+    .insert({ code: 'sim0001', added_by: 'system:test' })
+    .onConflict('code')
+    .ignore();

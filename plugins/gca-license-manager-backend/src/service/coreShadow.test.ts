@@ -17,6 +17,7 @@ import {
   createTestDatabase,
   describeWithDatabase,
   TestDatabase,
+  allowSimulatedCode,
 } from '../__testUtils__/testDatabase';
 import { applyMigrations } from '../database/migrations';
 import { GcaExtensions } from '../extensions';
@@ -88,6 +89,7 @@ describeWithDatabase('group writes through the real gcp-core service', () => {
       logger,
     });
     await seedSimulation(db.knex, config, services.procurement);
+    await allowSimulatedCode(db.knex);
     return { services, google, coreRows };
   }
 

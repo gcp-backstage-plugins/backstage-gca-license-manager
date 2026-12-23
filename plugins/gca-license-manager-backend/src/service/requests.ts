@@ -50,7 +50,7 @@ import {
 } from './fulfilment';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
-import { auditIn } from './writes';
+import { auditIn, SIMULATOR_ACTOR } from './writes';
 
 // oracle: internal/service/request.go:145-147
 export const DIRECTORY_UNAVAILABLE_MESSAGE =
@@ -554,9 +554,7 @@ export class RequestService {
     trainingCompleted: boolean,
   ): Promise<EligibilityDecision> {
     const code = account?.eligibilityCode?.trim().toLowerCase() ?? '';
-    const allowed =
-      code !== '' &&
-      !!(await this.knex('allowed_eligibility_codes').where({ code }).first());
+    const allowed = code !== '' && (await this.codeAllowed(code));
     const builtIn = evaluateEligibility(
       {
         externalEmailSuffix: this.policy.accounts.externalEmailSuffix,
@@ -578,6 +576,14 @@ export class RequestService {
       if (!d.eligible) return d;
     }
     return builtIn;
+  }
+
+  /** A live plugin ignores the codes seeded with the simulated directory: an earlier local run leaves them. */
+  private async codeAllowed(code: string): Promise<boolean> {
+    const codes = this.knex('allowed_eligibility_codes').where({ code });
+    if (!this.options.config.shadowMode)
+      void codes.whereNot({ added_by: SIMULATOR_ACTOR });
+    return !!(await codes.first());
   }
 
   /** oracle: internal/service/request.go:203-215 */

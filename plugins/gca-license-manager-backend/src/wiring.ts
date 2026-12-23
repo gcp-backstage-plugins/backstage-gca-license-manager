@@ -38,11 +38,9 @@ import {
 } from './service/notifier';
 import { LicenseRemoval } from './service/removal';
 import { RequestService } from './service/requests';
-import { AUDIT_TABLE } from './service/writes';
+import { AUDIT_TABLE, SIMULATOR_ACTOR } from './service/writes';
 
-export { AUDIT_TABLE };
-
-export const SIMULATOR_ACTOR = 'system:simulator';
+export { AUDIT_TABLE, SIMULATOR_ACTOR };
 
 export interface GcaServices {
   procurement: ProcurementClient;
@@ -99,13 +97,16 @@ export function selectCredentials(
   }
 }
 
-/** In simulated mode the simulated accounts' code is allowed, and the simulated order is the current one. */
+/**
+ * In simulated mode the simulated accounts' code is allowed (never by a live plugin), and the simulated order is the
+ * current one.
+ */
 export async function seedSimulation(
   knex: Knex,
   config: GcaConfig,
   procurement: ProcurementClient,
 ): Promise<void> {
-  if (config.directory.mode === 'simulated') {
+  if (config.directory.mode === 'simulated' && config.shadowMode) {
     await knex('allowed_eligibility_codes')
       .insert({
         code: config.directory.simulatedCode.trim().toLowerCase(),

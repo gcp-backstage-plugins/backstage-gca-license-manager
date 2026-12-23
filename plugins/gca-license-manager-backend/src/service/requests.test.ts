@@ -163,6 +163,22 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
     ).toMatchObject({ eligible: false });
   });
 
+  // Issue #85: the eligibility codes added by the simulator count only while the plugin is not live.
+  it.each([
+    ['live', 'DIRECTORY_KO', false],
+    ['in shadow mode', 'DRAFT', true],
+  ])(
+    'plugin %s, an eligibility code added by the simulator: %s',
+    async (_name, outcome, shadowMode) => {
+      const { service } = await setup({ raw: { shadowMode } });
+      await db
+        .knex('allowed_eligibility_codes')
+        .where({ code: 'sim0001' })
+        .update({ added_by: 'system:simulator' });
+      expect((await service.directoryCheck(ME, body)).outcome).toBe(outcome);
+    },
+  );
+
   it('directory OK then submit assigns the license and sends the confirmation', async () => {
     const { service, outbox, hooks } = await setup();
     const check = await service.directoryCheck(ME, body);

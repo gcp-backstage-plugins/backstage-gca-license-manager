@@ -113,7 +113,8 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 **Do**, only on the operator's written decision: stop the previous tool's writes, set `shadowMode: false` (an absent key
 keeps shadow mode on; a value other than `true` / `false`, also as a string, stops the start; `false` with a simulated
 `gcp.mode` or `credentials.mode` stops the start too). In the same change, set `gcpCore.clients.mode: google` (absent =
-`simulated`) and `gcpCore.shadowMode: false`: the group
+`simulated`) and `gcpCore.shadowMode: false`, and use a real directory
+([Start checks of a live plugin](#start-checks-of-a-live-plugin)): the group
 writes of `cloud-identity-groups` go through gcp-core, which has its own switch (`true` by default, even without a
 `gcpCore` block; it also governs what gcp-core itself sends for every plugin of the suite, such as notifications).
 Then watch the next `purge` summary (`reclaimAborted` means more
@@ -131,14 +132,20 @@ journalled `SHADOW_SKIPPED`.
 ### Start checks of a live plugin
 
 With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured
-value, when gcp-core would not reach Google for real. It reads gcp-core's effective settings, defaults included (also
-without a `gcpCore` block):
+value, unless it has real access and real providers, on a gcp-core that sends its writes. It reads the effective
+values, defaults included (also without a `gcpCore` block):
 
-| gcp-core | Refused for | Change |
+| Setup | Refused for | Change |
 | --- | --- | --- |
-| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials), or a real authentication override |
+| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
 | `gcpCore.clients.mode` is `simulated` | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google` |
 | `gcpCore.shadowMode` is `true` (its default) | `credentials.mode: cloud-identity-groups`: every group write would be refused | `gcpCore.shadowMode: false` |
+| `gcaLicenseManager.directory.mode` is `simulated` (its default) | every setup without a directory module of your own | `gcaLicenseManager.directory.mode: gcp-core` |
+| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override) | every setup without a directory module of your own | `gcpCore.directory.mode: catalog` or `http` |
+| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override) | every setup without a notification module of your own | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log` |
+
+The eligibility codes added with the simulated directory (`added_by: system:simulator` in
+`allowed_eligibility_codes`) are ignored by a live plugin, which adds none.
 
 A plugin in shadow mode always starts, fully simulated included (local demo).
 

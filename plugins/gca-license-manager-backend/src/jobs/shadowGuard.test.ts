@@ -8,6 +8,7 @@ import {
   createTestDatabase,
   describeWithDatabase,
   TestDatabase,
+  allowSimulatedCode,
 } from '../__testUtils__/testDatabase';
 import { applyMigrations } from '../database/migrations';
 import { GcaExtensions } from '../extensions';
@@ -115,6 +116,7 @@ describeWithDatabase('shadow mode guard (PostgreSQL 16 + simulators)', () => {
       logger,
     });
     await seedSimulation(db.knex, config, services.procurement);
+    await allowSimulatedCode(db.knex);
     // The simulator behind the instrumented client (to add an order): the instance that answered the seed.
     const simulator = () => {
       const seen = listOrders.mock.contexts.at(-1) as SimulatedProcurement;

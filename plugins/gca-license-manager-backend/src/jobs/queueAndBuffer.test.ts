@@ -5,6 +5,7 @@ import {
   createTestDatabase,
   describeWithDatabase,
   TestDatabase,
+  allowSimulatedCode,
 } from '../__testUtils__/testDatabase';
 import { applyMigrations } from '../database/migrations';
 import { GcaExtensions } from '../extensions';
@@ -56,6 +57,7 @@ describeWithDatabase(
         logger: mockServices.logger.mock(),
       });
       await seedSimulation(db.knex, config, s.procurement);
+      await allowSimulatedCode(db.knex);
       const [order] = await s.procurement.listOrders('JOB');
       const shadow = opts.shadowMode ?? false;
       const queue = createQueueJob({

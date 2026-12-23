@@ -41,11 +41,8 @@ describe('provider selection', () => {
       revoke: async () => undefined,
     } as any);
     expect(
-      selectCredentials(
-        cfg({ credentials: { mode: 'none' } }),
-        ext,
-        gcpCore,
-      ).id,
+      selectCredentials(cfg({ credentials: { mode: 'none' } }), ext, gcpCore)
+        .id,
     ).toBe('mine');
   });
   it.each([
@@ -83,6 +80,12 @@ describeWithDatabase('wiring (PostgreSQL 16)', () => {
     await db.drop();
   });
 
+  it('a live plugin adds no eligibility code of the simulator', async () => {
+    const config = cfg({ shadowMode: false, gcp: { mode: 'live' } });
+    await seedSimulation(db.knex, config, {} as never);
+    expect(await db.knex('allowed_eligibility_codes')).toEqual([]);
+  });
+
   it('simulated mode: seeds the allowed code and the current order once, records calls', async () => {
     const config = cfg({ gcp: { simulatedSeats: 4 } });
     const s = createGcaServices({
@@ -94,9 +97,9 @@ describeWithDatabase('wiring (PostgreSQL 16)', () => {
     });
     await seedSimulation(db.knex, config, s.procurement);
     await seedSimulation(db.knex, config, s.procurement);
-    expect(await db.knex('allowed_eligibility_codes').select('code', 'added_by')).toEqual([
-      { code: 'sim0001', added_by: 'system:simulator' },
-    ]);
+    expect(
+      await db.knex('allowed_eligibility_codes').select('code', 'added_by'),
+    ).toEqual([{ code: 'sim0001', added_by: 'system:simulator' }]);
     expect(
       await db.knex('subscriptions').select('is_current', 'seats_total'),
     ).toEqual([{ is_current: true, seats_total: 4 }]);
