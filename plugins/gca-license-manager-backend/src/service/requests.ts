@@ -49,6 +49,7 @@ import {
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
+import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
 import { auditIn, SIMULATOR_ACTOR } from './writes';
@@ -88,6 +89,7 @@ export interface RequestServiceOptions {
   rules: GcaEligibilityRule[];
   hooks: GcaApprovalHook[];
   notifier: Notifier;
+  adminAlerts?: Pick<NoticeOutbox, 'escalated' | 'kick'>;
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
@@ -790,8 +792,8 @@ export class RequestService {
   ): Promise<RequestResult> {
     await this.owned(email, id);
     const now = this.now();
-    const n = await inPool(this.knex, trx =>
-      trx('license_requests')
+    const n = await inPool(this.knex, async trx => {
+      const changed = await trx('license_requests')
         .where({ id, status: 'DIRECTORY_KO' })
         .update({
           status: 'PENDING_ADMIN',
@@ -801,14 +803,18 @@ export class RequestService {
           escalation_project: body.project,
           escalation_comment: body.comment || null,
           updated_at: now,
-        }),
-    );
+        });
+      // Recorded with the escalation, sent after the answer.
+      if (changed === 1) await this.options.adminAlerts?.escalated(trx, id);
+      return changed;
+    });
     if (n !== 1) throw conflict('This request cannot be escalated anymore.');
     await this.options.notifier.notify(
       'requestEscalated',
       { email, at: now },
       id,
     );
+    void this.options.adminAlerts?.kick();
     await this.hook('onEscalated', {
       requestId: id,
       userEmail: email,

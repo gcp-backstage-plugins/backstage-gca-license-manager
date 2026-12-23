@@ -89,4 +89,18 @@ describe('notification templates', () => {
       ).text,
     ).toContain('2030-03-10');
   });
+  it('ends an alert to an administrator with their guide, also when it is about nobody', () => {
+    const { text } = renderNotification(
+      'removedAdmin',
+      { email: 'admin@example.com', at, toAdmin: true },
+      {
+        userGuide: 'https://docs.portal.test/user',
+        adminGuide: 'https://docs.portal.test/admin',
+      },
+    );
+    expect(text).toMatch(
+      /Administrator guide: https:\/\/docs\.portal\.test\/admin\s*$/,
+    );
+    expect(text).not.toMatch(/User guide/);
+  });
 });
