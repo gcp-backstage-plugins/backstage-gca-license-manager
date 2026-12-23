@@ -25,14 +25,14 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in review, the admin pages are not built yet. See [Progress](#progress).
+> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet. See [Progress](#progress).
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
 Backstage: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer, admin operations
 (approvals, **Assign / reserve**, transfers, deviations and back-port, re-date), and observability. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released**: the domain
-core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in review, the admin pages are not built yet (see [Progress](#progress)).
+core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet (see [Progress](#progress)).
 
 ## What it changes, concretely
 
@@ -60,8 +60,8 @@ core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in
 <!-- harness:begin progress -->
 | Lot | State | Done | Issue / PR |
 |---|---|---|---|
-| LOT-001 — M1 Foundation & Domain Core | 🟢 shipped | 12/12 | [#1](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/1) · [#42](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/42) · [#105](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/105) |
-| LOT-002 — M2 End-User Self-Service UI & Lifecycle Jobs | 🔴 blocked | 8/9 | [#2](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/2) |
+| LOT-001 — M1 Foundation & Domain Core | 🟢 shipped | 12/12 | [#1](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/1) · [#42](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/42) |
+| LOT-002 — M2 End-User Self-Service UI & Lifecycle Jobs | ⚪ to do | 8/9 | [#2](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/2) |
 | LOT-003 — M3 Admin Operations UI | 🔴 blocked | 0/21 | [#3](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/3) · [#100](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/100) |
 | LOT-004 — M4 Admin BI / KPI / Reporting & OSS Hardening | 🔴 blocked | 0/5 | [#4](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/4) |
 <!-- harness:end progress -->
@@ -71,7 +71,7 @@ States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 
 ## Quick start
 
 **Not yet released.** There is nothing to install in a Backstage app yet: the code of LOT-001 is delivered and
-that of LOT-002 is in review; nothing is published to npm. What you can do today (Node `^24.15.0 || ^26.13.0`; Yarn is the release committed in
+that of LOT-002 is in progress; nothing is published to npm. What you can do today (Node `^24.15.0 || ^26.13.0`; Yarn is the release committed in
 `.yarn/releases`, so Corepack is not required):
 
 ```bash
