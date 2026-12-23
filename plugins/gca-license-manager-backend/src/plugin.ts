@@ -31,6 +31,7 @@ import { createJobsRouter } from './jobs/router';
 import { registerGcaJobs } from './jobs/registry';
 import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
+import { createAdminRouter } from './service/adminRouter';
 import { createMeRouter } from './service/meRouter';
 import { createGcaServices, seedSimulation } from './wiring';
 
@@ -261,6 +262,15 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         });
         router.use(
           createJobsRouter({ runner, httpAuth, permissions, identity }),
+        );
+        // Before the user routes, whose body parser would otherwise read an admin body before the permission check.
+        router.use(
+          createAdminRouter({
+            allowlist: services.allowlist,
+            httpAuth,
+            permissions,
+            identity,
+          }),
         );
         router.use(
           createMeRouter({

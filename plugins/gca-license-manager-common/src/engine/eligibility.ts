@@ -96,6 +96,11 @@ export function maskEligibilityCode(code: string): string {
   );
 }
 
+/** The form in which a code is stored in the allowlist and looked up in it. */
+export function normalizeEligibilityCode(code: string): string {
+  return code.trim().toLowerCase();
+}
+
 /**
  * Applies the built-in rules in order: external account, directory presence, account status, code present,
  * code format, business unit, allowlist, training. The first failing rule gives the reason.

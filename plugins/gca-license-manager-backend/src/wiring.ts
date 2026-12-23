@@ -24,6 +24,7 @@ import {
   createApiCallRecorder,
   instrumentProcurement,
 } from './procurement/telemetry';
+import { AllowlistService } from './service/allowlist';
 import {
   createGroupsCredentials,
   createNoCredentials,
@@ -53,6 +54,7 @@ export interface GcaServices {
   removal: LicenseRemoval;
   notifier: Notifier;
   requests: RequestService;
+  allowlist: AllowlistService;
   recordCall: ApiCallRecorder;
 }
 
@@ -202,14 +204,21 @@ export function createGcaServices(opts: {
             status:
               config.policy.eligibility.allowedAccountStatuses[0] ?? 'ACTIVE',
           });
+  const directorySource = extensions.directory
+    ? `module:${directory.id}`
+    : directory.id;
+  const allowlist = new AllowlistService({
+    knex,
+    codePattern: config.policy.eligibility.codePattern,
+    shadowMode: config.shadowMode,
+    directorySource,
+  });
   const requests = new RequestService({
     knex,
     config,
     fulfilment,
     directory,
-    directorySource: extensions.directory
-      ? `module:${directory.id}`
-      : directory.id,
+    directorySource,
     rules: extensions.orderedRules(),
     hooks: extensions.hooks,
     notifier,
@@ -225,6 +234,7 @@ export function createGcaServices(opts: {
     removal,
     notifier,
     requests,
+    allowlist,
     recordCall,
   };
 }

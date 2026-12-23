@@ -7,7 +7,13 @@ import {
   mockServices,
   startTestBackend,
 } from '@backstage/backend-test-utils';
-import { createBackendModule } from '@backstage/backend-plugin-api';
+import {
+  coreServices,
+  createBackendModule,
+  createServiceFactory,
+  LoggerService,
+} from '@backstage/backend-plugin-api';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createSimulatedCloudIdentityGroupsClient,
@@ -109,6 +115,9 @@ export interface StartOptions {
   directory?: 'gcp-core' | 'simulated';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** Permissions the policy refuses; every other one is allowed. */
+  denied?: string[];
+  logger?: LoggerService;
 }
 
 export async function startPlugin(
@@ -159,6 +168,23 @@ export async function startPlugin(
         migrations: { skip: false },
       }).factory,
       mockServices.scheduler.mock().factory,
+      mockServices.permissions.mock({
+        authorize: async requests =>
+          requests.map(r => ({
+            result: opts.denied?.includes(r.permission.name)
+              ? AuthorizeResult.DENY
+              : AuthorizeResult.ALLOW,
+          })),
+      }).factory,
+      ...(opts.logger
+        ? [
+            createServiceFactory({
+              service: coreServices.logger,
+              deps: {},
+              factory: () => opts.logger!,
+            }),
+          ]
+        : []),
       mockServices.rootConfig.factory({
         data: {
           gcpCore: {
@@ -187,6 +213,12 @@ export async function startPlugin(
     request(backend.server)
       .get(`${BASE}${path}`)
       .set('authorization', as(email));
+  const del = (path: string, email = ME) =>
+    request(backend.server)
+      .delete(`${BASE}${path}`)
+      .set('authorization', as(email));
+  /** Without credentials. */
+  const anonymous = () => request(backend.server);
   /** *Run now*, waiting while a run started by another job holds the lock. */
   const run = async (job: string) => {
     for (let i = 0; i < 100; i++) {
@@ -205,5 +237,5 @@ export async function startPlugin(
     }
     await backend.stop();
   };
-  return { post, get, run, stop };
+  return { post, get, del, anonymous, run, stop };
 }

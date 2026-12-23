@@ -14,6 +14,7 @@ import {
   EligibilityDecision,
   EscalateBody,
   evaluateEligibility,
+  normalizeEligibilityCode,
   GcaConfig,
   isExternalEmail,
   lastActivity,
@@ -37,7 +38,7 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
-import { isRealSource, needsNewCheck } from './checkSource';
+import { needsNewCheck } from './checkSource';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -51,7 +52,8 @@ import {
 } from './fulfilment';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
-import { auditIn, SIMULATOR_ACTOR } from './writes';
+import { countingCodes } from './allowlist';
+import { auditIn } from './writes';
 
 // oracle: internal/service/request.go:145-147
 export const DIRECTORY_UNAVAILABLE_MESSAGE =
@@ -706,7 +708,7 @@ export class RequestService {
     answers: Record<string, string>,
     trainingCompleted: boolean,
   ): Promise<EligibilityDecision> {
-    const code = account?.eligibilityCode?.trim().toLowerCase() ?? '';
+    const code = normalizeEligibilityCode(account?.eligibilityCode ?? '');
     const allowed = code !== '' && (await this.codeAllowed(code));
     const builtIn = evaluateEligibility(
       {
@@ -735,15 +737,11 @@ export class RequestService {
     return this.options.directorySource ?? this.options.directory.id;
   }
 
-  /**
-   * The codes that count. Those seeded with the simulated directory count only with it, in shadow mode: an earlier
-   * local run leaves them in the table.
-   */
   private allowedCodes() {
-    const codes = this.knex('allowed_eligibility_codes');
-    if (!this.options.config.shadowMode || isRealSource(this.directorySource))
-      void codes.whereNot({ added_by: SIMULATOR_ACTOR });
-    return codes;
+    return countingCodes(this.knex, {
+      shadowMode: this.options.config.shadowMode,
+      directorySource: this.directorySource,
+    });
   }
 
   private async codeAllowed(code: string): Promise<boolean> {

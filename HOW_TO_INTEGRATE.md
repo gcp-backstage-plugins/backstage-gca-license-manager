@@ -133,16 +133,30 @@ journalled `SHADOW_SKIPPED`.
 
 ### Eligibility codes
 
-A request is approved automatically only if the directory gives its user a code listed in
-`allowed_eligibility_codes`. No screen or route manages that list yet (issue #87 will bring the admin API): until then
-an operator adds the codes in the plugin's database, after a first start (in shadow mode) has created the table. Codes
-are stored in lower case:
+A request is approved automatically only if the directory gives its user a code of the plugin's list of authorised
+codes. Administrators manage that list through the REST API (the admin page is issue #90), which needs the Backstage
+permission `gca.admin.allowlist.manage`.
 
-```sql
-INSERT INTO allowed_eligibility_codes (code, description, added_by)
-VALUES ('<code-in-lower-case>', '<what it stands for>', '<who adds it>')
-ON CONFLICT (code) DO UPDATE SET description = excluded.description, added_by = excluded.added_by;
+**Do**: grant that permission in your permission policy to the group of the license administrators only, then add the
+codes, signed in as one of them:
+
+```bash
+curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
+  -H "Authorization: Bearer $BACKSTAGE_USER_TOKEN" -H "Content-Type: application/json" \
+  -d '{"codes": "<code> <code>", "description": "<what they stand for>"}'
 ```
+
+- `codes` holds up to 200 codes of at most 128 characters, separated by spaces, commas, semicolons or new lines.
+  `policy.eligibility.codePattern` applies to each code as typed; codes are stored in lower case and compared without
+  case with the directory's. `description` (optional, 200 characters) is shared by the codes of the call.
+- The answer lists the codes `added` and those `existing` already, which are left unchanged. One invalid code rejects
+  the whole call (`400`, `error.details.invalid`).
+- `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`), with the number of
+  active licenses of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
+  yours.
+- Every change is recorded in the audit log (`allowlist.add`), where a long code is masked.
+
+Adding a code does not evaluate again a request already refused or waiting: its user withdraws it and checks again.
 
 While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
 as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is

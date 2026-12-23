@@ -1,0 +1,74 @@
+/**
+ * Administration REST endpoints (spec §9.2 `/v1/admin/*`). Every route is declared behind `requires(permission)`:
+ * a signed-in user, the permission of that route, then the user's lowercased e-mail as the audit actor, all before
+ * the body is read. Errors use the suite's envelope; lists are paged with `limit` (default 50) and `offset` and
+ * answer `{ items, total, limit, offset }` (gcp-core `pageParams`).
+ */
+import type {
+  HttpAuthService,
+  PermissionsService,
+} from '@backstage/backend-plugin-api';
+import {
+  AuthorizeResult,
+  BasicPermission,
+} from '@backstage/plugin-permission-common';
+import {
+  addCodesBodySchema,
+  gcaPermissions,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  pageParams,
+  UserIdentityResolver,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import type { NextFunction, Request, Response } from 'express';
+import Router from 'express-promise-router';
+import type { AllowlistService } from './allowlist';
+import { fail, handle, jsonBody, parse } from './http';
+
+export function createAdminRouter(opts: {
+  allowlist: AllowlistService;
+  httpAuth: HttpAuthService;
+  permissions: PermissionsService;
+  identity: UserIdentityResolver;
+}) {
+  const router = Router();
+
+  const requires =
+    (permission: BasicPermission) =>
+    async (req: Request<any>, res: Response, next: NextFunction) => {
+      const credentials = await opts.httpAuth.credentials(req, {
+        allow: ['user'],
+      });
+      const [decision] = await opts.permissions.authorize([{ permission }], {
+        credentials,
+      });
+      try {
+        if (decision.result !== AuthorizeResult.ALLOW)
+          throw new GcpCoreError('FORBIDDEN', `${permission.name} required`);
+        const { email } = await opts.identity.resolve(credentials);
+        res.locals.actor = email.trim().toLowerCase();
+      } catch (e) {
+        if (!(e instanceof GcpCoreError)) throw e;
+        fail(res, e);
+        return;
+      }
+      next();
+    };
+
+  const allowlist = requires(gcaPermissions.allowlistManage);
+  router.get(
+    '/v1/admin/allowlist',
+    allowlist,
+    handle(req => opts.allowlist.list(pageParams(req.query))),
+  );
+  router.post(
+    '/v1/admin/allowlist',
+    allowlist,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.allowlist.add(res.locals.actor, parse(addCodesBodySchema, req.body)),
+    ),
+  );
+  return router;
+}
