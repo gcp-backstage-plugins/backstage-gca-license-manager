@@ -110,6 +110,8 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 
 ## Phase 6. Leave shadow mode
 
+**Do, before going live: add your eligibility codes** ([Eligibility codes](#eligibility-codes)).
+
 **Do**, only on the operator's written decision: stop the previous tool's writes, set `shadowMode: false` (an absent key
 keeps shadow mode on; a value other than `true` / `false`, also as a string, stops the start; `false` with a simulated
 `gcp.mode` or `credentials.mode` stops the start too). In the same change, set `gcpCore.clients.mode: google` (absent =
@@ -128,6 +130,24 @@ the administrators are alerted by an audit row `notification.unreachable` (and a
 recipient and notice until one gets through (an alert whose audit row could not be stored is raised again at the next
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
+
+### Eligibility codes
+
+A request is approved automatically only if the directory gives its user a code listed in
+`allowed_eligibility_codes`. No screen or route manages that list yet (issue #87 will bring the admin API): until then
+an operator adds the codes in the plugin's database, after a first start (in shadow mode) has created the table. Codes
+are stored in lower case:
+
+```sql
+INSERT INTO allowed_eligibility_codes (code, description, added_by)
+VALUES ('<code-in-lower-case>', '<what it stands for>', '<who adds it>')
+ON CONFLICT (code) DO UPDATE SET description = excluded.description, added_by = excluded.added_by;
+```
+
+While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
+as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is
+still answered as usual: *Directory KO*, with the escalation to the administrators; its user can check again once the
+codes are there.
 
 ### Start checks of a live plugin
 
@@ -157,6 +177,12 @@ checked again too). Unless an administrator approved the request:
 - a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
   directory refuses it, it moves to the *Directory KO* state with the reason, leaves the list and the user is told; if the
   directory does not answer, it keeps its place and is tried again.
+
+A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
+throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new
+requests included. It is served once its check succeeds. The `queue` run lists these request ids under `checkFailed`
+(`job_runs`), and the log says why. While the directory answers for nobody, the list is left as it is. A run retries
+five of the recorded ones at most, in turn.
 
 With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
 (*Run now*, or within three hours) selects the order of the billing account.

@@ -58,6 +58,17 @@ export const DIRECTORY_UNAVAILABLE_MESSAGE =
   'The enterprise directory is unavailable. Your request was not sent: please try again in a few minutes.';
 const TECHNICAL_FAILURE_MESSAGE =
   'A technical error prevented the assignment. Please contact an administrator.';
+/** The outcome of the new check a job makes before it serves a request. */
+export interface Recheck {
+  /**
+   * `ready`: serve it. `refused`: closed. `unchecked`: the check failed, the request is kept. `no-code`: kept, no
+   * eligibility code is allowed yet. `busy`: changed by another worker.
+   */
+  result: 'ready' | 'refused' | 'unchecked' | 'no-code' | 'busy';
+  /** A directory lookup was answered during this check. */
+  answered: boolean;
+}
+
 /** A directory validation older than this must be done again (oracle: internal/service/request.go:336-338). */
 export const DIRECTORY_CHECK_VALIDITY_MS = 60 * 60 * 1000;
 const HISTORY_ROWS = 10;
@@ -538,7 +549,7 @@ export class RequestService {
       };
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
-      this.options.logger.warn(`enterprise directory unavailable for ${email}`);
+      this.options.logger.warn('enterprise directory unavailable');
       return {
         outcome: 'TECHNICAL_KO',
         decision: { eligible: true },
@@ -552,7 +563,8 @@ export class RequestService {
   private checkColumns(a: Assessment, now: Date) {
     return {
       dir_outcome: a.outcome,
-      dir_provider: this.options.directorySource ?? this.options.directory.id,
+      dir_provider: this.directorySource,
+      dir_provider_at: now,
       dir_checked_at: now,
       dir_reason_code: a.decision.reasonCode ?? null,
       dir_reason:
@@ -574,26 +586,50 @@ export class RequestService {
 
   /**
    * Before a job serves a waiting or buffered request on a live plugin: a check that no real directory answered is
-   * done again. Refused: the request is closed with its reason, leaves the list and the user is told. No answer: the
-   * request and its place are kept (`unavailable`: the directory; `unknown`: this account only).
+   * done again. Refused: the request is closed with its reason, leaves the list and the user is told. Otherwise the
+   * request and its place are kept, also when the check itself fails.
    */
-  async recheckRequest(
-    id: number,
-  ): Promise<'ready' | 'refused' | 'unavailable' | 'unknown'> {
-    if (this.options.config.shadowMode) return 'ready';
+  async recheckRequest(id: number): Promise<Recheck> {
+    const kept = (result: Recheck['result'], answered = false): Recheck => ({
+      result,
+      answered,
+    });
+    if (this.options.config.shadowMode) return kept('ready');
     const r: Row | undefined = await this.knex('license_requests')
       .where({ id })
       .whereIn('status', ['QUEUED', 'BUFFERED'])
       .first();
-    if (!r || !needsNewCheck(r)) return 'ready';
-    const checked = await this.assess(
+    if (!r || !needsNewCheck(r)) return kept('ready');
+    // With an empty list everyone would be refused: the operator has not finished going live.
+    if (!(await this.allowedCodes().first())) return kept('no-code');
+    const external = isExternalEmail(
       r.user_email,
-      r.form_answers_json ?? {},
-      // A holder moved to a new order attested the training with the request that got the license.
-      r.origin === 'MIGRATION' || r.training_ack,
+      this.policy.accounts.externalEmailSuffix,
     );
+    const failed = (why: string, answered: boolean) => {
+      this.options.logger.warn(`request ${id} could not be checked: ${why}`);
+      return kept('unchecked', answered);
+    };
+    let checked: Assessment;
+    try {
+      checked = await this.assess(
+        r.user_email,
+        r.form_answers_json ?? {},
+        // A holder moved to a new order attested the training with the request that got the license.
+        r.origin === 'MIGRATION' || r.training_ack,
+      );
+    } catch (e) {
+      // An adopter rule that throws concerns this request only. Its message may name the user: not logged.
+      return failed(
+        `the eligibility check threw ${(e as Error)?.name}`,
+        !external,
+      );
+    }
     if (checked.outcome === 'TECHNICAL_KO')
-      return checked.unknownStatus ? 'unknown' : 'unavailable';
+      return checked.unknownStatus
+        ? failed('its account has no status', true)
+        : failed('the directory lookup failed', false);
+    const answered = !external;
     const now = this.now();
     const refused = checked.outcome === 'FUNCTIONAL_KO';
     const changed = await inPool(this.knex, async trx => {
@@ -623,8 +659,8 @@ export class RequestService {
       return true;
     });
     // Changed by someone else meanwhile: left for the next run.
-    if (!changed) return 'unknown';
-    if (!refused) return 'ready';
+    if (!changed) return kept('busy', answered);
+    if (!refused) return kept('ready', answered);
     await this.options.notifier.notify(
       'requestRejected',
       {
@@ -634,7 +670,22 @@ export class RequestService {
       },
       id,
     );
-    return 'refused';
+    return kept('refused', answered);
+  }
+
+  /** Whether the directory answers a lookup, whatever it says of the account. */
+  async directoryAnswers(email: string): Promise<boolean> {
+    try {
+      await lookupWithTimeout(
+        this.options.directory,
+        email,
+        this.options.config.directory.timeoutMs,
+      );
+      return true;
+    } catch (e) {
+      if (e instanceof DirectoryUnavailableError) return false;
+      throw e;
+    }
   }
 
   /**
@@ -680,16 +731,23 @@ export class RequestService {
     return builtIn;
   }
 
+  private get directorySource() {
+    return this.options.directorySource ?? this.options.directory.id;
+  }
+
   /**
-   * The codes seeded with the simulated directory count only with it, in shadow mode: an earlier local run leaves
-   * them in the table.
+   * The codes that count. Those seeded with the simulated directory count only with it, in shadow mode: an earlier
+   * local run leaves them in the table.
    */
-  private async codeAllowed(code: string): Promise<boolean> {
-    const codes = this.knex('allowed_eligibility_codes').where({ code });
-    const source = this.options.directorySource ?? this.options.directory.id;
-    if (!this.options.config.shadowMode || isRealSource(source))
+  private allowedCodes() {
+    const codes = this.knex('allowed_eligibility_codes');
+    if (!this.options.config.shadowMode || isRealSource(this.directorySource))
       void codes.whereNot({ added_by: SIMULATOR_ACTOR });
-    return !!(await codes.first());
+    return codes;
+  }
+
+  private async codeAllowed(code: string): Promise<boolean> {
+    return !!(await this.allowedCodes().where({ code }).first());
   }
 
   /** oracle: internal/service/request.go:203-215 */

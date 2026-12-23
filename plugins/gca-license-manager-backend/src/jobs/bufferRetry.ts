@@ -11,6 +11,7 @@ import type { LoggerService } from '@backstage/backend-plugin-api';
 import { Knex } from 'knex';
 import type { FulfilmentService } from '../service/fulfilment';
 import type { RequestService } from '../service/requests';
+import { noCodeWarning } from './queue';
 import type { JobFn } from './runner';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -47,9 +48,11 @@ export function createBufferRetryJob(opts: {
       }
       try {
         const check = await opts.requests.recheckRequest(Number(e.request_id));
-        if (check !== 'ready') {
-          // Refused: closed. Not answered: kept as it is, no attempt counted.
-          add(check === 'refused' ? 'refused' : 'unchecked');
+        if (check.result !== 'ready') {
+          // Refused: closed. Otherwise kept as it is, no attempt counted.
+          if (check.result === 'refused') add('refused');
+          else if (check.result === 'no-code') add('keptNoEligibilityCode');
+          else add('unchecked');
           continue;
         }
         const res = await opts.fulfilment.submit(Number(e.request_id), {
@@ -67,6 +70,8 @@ export function createBufferRetryJob(opts: {
         add('error');
       }
     }
+    if (counts.keptNoEligibilityCode)
+      opts.logger.warn(noCodeWarning(counts.keptNoEligibilityCode));
     // Confirmation e-mails that could not be sent (oracle: notify.go:298-320).
     let emailsResent = 0;
     const since = new Date(now().getTime() - EMAIL_RETRY_DAYS * DAY_MS);

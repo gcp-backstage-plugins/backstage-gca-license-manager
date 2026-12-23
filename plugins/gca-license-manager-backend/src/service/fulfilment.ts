@@ -94,6 +94,8 @@ interface RequestRow {
   decision: string | null;
   decision_by: string | null;
   dir_provider: string | null;
+  dir_provider_at: Date | null;
+  dir_checked_at: Date | null;
   admin_reservation: boolean;
   reserved_at: Date | null;
   credentials_at: Date | null;
@@ -404,8 +406,10 @@ export class FulfilmentService {
         // Defect class 4: while anyone waits, a free seat goes to the head of the waiting list (served by the
         // queue job), never to a newcomer. A queued or buffered request is the one being served.
         if (req.status !== 'QUEUED' && req.status !== 'BUFFERED') {
+          // An entry that cannot be checked holds nobody back: it keeps its place for when it can.
           const waiting = await trx('queue_entries')
             .where({ status: 'WAITING' })
+            .whereNull('check_failed_at')
             .first('id');
           if (waiting) return true;
         }

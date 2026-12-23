@@ -46,7 +46,7 @@ import type { Notifier } from '../service/notifier';
 import { lockPool } from '../service/pool';
 import { UNASSIGN_CHUNK } from '../service/removal';
 import { auditIn, guardedShadowWrite } from '../service/writes';
-import { APPROVAL_SOURCE } from '../service/checkSource';
+import { APPROVAL_SOURCE, recordedSource } from '../service/checkSource';
 import type { JobFn } from './runner';
 
 export const REFRESH_ACTOR = 'system:subscription-refresh';
@@ -467,14 +467,19 @@ export function createSubscriptionRefreshJob(
     const origin = license.request_id
       ? await trx('license_requests')
           .where({ id: license.request_id })
-          .first('decision', 'dir_provider')
+          .first(
+            'decision',
+            'dir_provider',
+            'dir_provider_at',
+            'dir_checked_at',
+          )
       : undefined;
     const [req] = await trx('license_requests')
       .insert({
         dir_provider:
           origin?.decision === 'APPROVED'
             ? APPROVAL_SOURCE
-            : origin?.dir_provider ?? null,
+            : origin && recordedSource(origin),
         user_email: license.user_email,
         status: 'QUEUED',
         origin: 'MIGRATION',

@@ -7,6 +7,7 @@ import {
   mockServices,
   startTestBackend,
 } from '@backstage/backend-test-utils';
+import { createBackendModule } from '@backstage/backend-plugin-api';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createSimulatedCloudIdentityGroupsClient,
@@ -14,6 +15,10 @@ import {
   GcpAuth,
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  GcaEligibilityRule,
+  gcaEligibilityRuleExtensionPoint,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { Knex } from 'knex';
 import request from 'supertest';
 import { gcaLicenseManagerPlugin } from '../plugin';
@@ -73,18 +78,21 @@ export function fakeGoogle() {
 }
 
 /** The enterprise directory: an active account with the code `ENG1`, unless changed per e-mail. */
-export function fakeDirectory() {
+export function fakeDirectory(id = 'hr-system') {
   const state = {
     down: false,
     /** E-mails without an eligibility code. */
     noCode: new Set<string>(),
     /** E-mails the directory knows without saying whether they are active. */
     noStatus: new Set<string>(),
+    /** E-mails whose lookup always errors, the directory answering for the others. */
+    broken: new Set<string>(),
     lookups: [] as string[],
   };
-  const provider = directoryFromLookup('hr-system', async email => {
+  const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
-    if (state.down) throw new Error('directory HTTP 503');
+    if (state.down || state.broken.has(email))
+      throw new Error('directory HTTP 503');
     const attributes: Record<string, string> = {};
     if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
@@ -99,6 +107,8 @@ export interface StartOptions {
   shadow?: boolean;
   /** `gcaLicenseManager.directory.mode`; `simulated` is the plugin's own simulator. */
   directory?: 'gcp-core' | 'simulated';
+  /** Adopter eligibility rules, installed as a module would. */
+  rules?: GcaEligibilityRule[];
 }
 
 export async function startPlugin(
@@ -122,6 +132,18 @@ export async function startPlugin(
   const backend = await startTestBackend({
     features: [
       gcaLicenseManagerPlugin,
+      createBackendModule({
+        pluginId: 'gca-license-manager',
+        moduleId: 'test-rules',
+        register(env) {
+          env.registerInit({
+            deps: { rules: gcaEligibilityRuleExtensionPoint },
+            async init({ rules }) {
+              for (const rule of opts.rules ?? []) rules.addRule(rule);
+            },
+          });
+        },
+      }),
       gcpCoreServiceFactory({
         overrides: {
           auth,

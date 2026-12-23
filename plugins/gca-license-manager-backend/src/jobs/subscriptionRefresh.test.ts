@@ -306,6 +306,8 @@ describeWithDatabase(
       [{ dir_provider: 'gcp-core:hr' }, 'gcp-core:hr'],
       [{ decision: 'APPROVED' }, 'approval'],
       [{ dir_provider: null }, null],
+      // A later check written without its directory.
+      [{ dir_provider: 'gcp-core:hr', dir_checked_at: new Date() }, null],
     ])(
       'a requeued holder keeps what grounded the license: %j',
       async (grounds, expected) => {
