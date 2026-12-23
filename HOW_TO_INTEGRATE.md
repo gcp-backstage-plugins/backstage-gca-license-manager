@@ -135,17 +135,26 @@ install (a commit of `master`, or the one of the pull request you were asked to 
     "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>"
 ```
 
-4. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
+4. Wire them: add `backend.add(import('@gcp-backstage/backstage-plugin-gca-license-manager-backend'));` to
+   `packages/backend/src/index.ts`. A dependency alone loads nothing in the backend (health then answers `404`). The
+   frontend needs no code when `app.packages` is `all`, else see [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
    `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
 **To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's
-root `package.json` at the new commit, run `yarn install`,; database migrations run when the backend starts.
+root `package.json` at the new commit, run `yarn install`; database migrations run when the backend starts.
 
 | What you see | What to do |
 | --- | --- |
 | `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
 | `yarn install`: `Node … does not satisfy …` | Install and build with a Node of the range above |
 | `yarn install`: `prepack-git: the build of … failed`, or `Packing … failed` | Read the log file Yarn names; check the commit you pinned passed CI |
+
+**To try it without cloud access**: use PostgreSQL (`backend.database.client: pg`; a new application comes with
+SQLite, which the plugin refuses) and copy the `gcaLicenseManager` block of Phase 2 as it is: everything is simulated,
+in shadow mode, and no `gcpCore` block is needed. The _My license_ page answers once the signed-in user's `User`
+entity has `spec.profile.email`; with guest sign-in, also set `auth.providers.guest.userEntityRef` to that entity
+(the guest of a new application is `user:default/guest` in `examples/org.yaml`, with no e-mail).
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.
