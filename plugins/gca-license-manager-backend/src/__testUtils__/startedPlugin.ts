@@ -22,8 +22,12 @@ import {
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  GcaApprovalHook,
+  gcaApprovalHookExtensionPoint,
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
+  GcaNotificationProvider,
+  gcaNotificationProviderExtensionPoint,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { Knex } from 'knex';
 import request from 'supertest';
@@ -120,6 +124,9 @@ export interface StartOptions {
   directory?: 'gcp-core' | 'simulated';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** Lifecycle hooks and notification provider, installed as a module would. */
+  hooks?: GcaApprovalHook[];
+  notifications?: GcaNotificationProvider;
   /** Permissions the policy refuses; every other one is allowed. */
   denied?: string[];
   logger?: LoggerService;
@@ -153,9 +160,16 @@ export async function startPlugin(
         moduleId: 'test-rules',
         register(env) {
           env.registerInit({
-            deps: { rules: gcaEligibilityRuleExtensionPoint },
-            async init({ rules }) {
+            deps: {
+              rules: gcaEligibilityRuleExtensionPoint,
+              hooks: gcaApprovalHookExtensionPoint,
+              notifications: gcaNotificationProviderExtensionPoint,
+            },
+            async init({ rules, hooks, notifications }) {
               for (const rule of opts.rules ?? []) rules.addRule(rule);
+              for (const hook of opts.hooks ?? []) hooks.addHook(hook);
+              if (opts.notifications)
+                notifications.setProvider(opts.notifications);
             },
           });
         },

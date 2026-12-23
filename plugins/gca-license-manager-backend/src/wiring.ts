@@ -237,7 +237,14 @@ export function createGcaServices(opts: {
     notifier,
     requests,
     allowlist,
-    approvals: new ApprovalsService({ knex, config }),
+    approvals: new ApprovalsService({
+      knex,
+      config,
+      notifier,
+      hooks: extensions.hooks,
+      logger,
+      now: opts.now,
+    }),
     recordCall,
   };
 }

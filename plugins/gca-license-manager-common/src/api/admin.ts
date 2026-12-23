@@ -1,7 +1,7 @@
 /** Payloads of the administration REST API `/api/gca-license-manager/v1/admin/*` (spec §9.2). */
 import { z } from 'zod';
 import type { RequestStatus } from '../engine/domain';
-import { cleanFreeText } from './schemas';
+import { cleanFreeText, ESCALATION_REASON_MAX } from './schemas';
 
 /** Most codes one call adds. */
 export const CODES_PER_CALL = 200;
@@ -180,3 +180,20 @@ export interface ApprovalsPage {
   limit: number;
   offset: number;
 }
+
+/** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */
+export const rejectBodySchema = z.object({
+  reason: z
+    .string()
+    .transform(cleanFreeText)
+    .pipe(
+      z
+        .string()
+        .min(1, 'the reason is required')
+        .max(
+          ESCALATION_REASON_MAX,
+          `at most ${ESCALATION_REASON_MAX} characters`,
+        ),
+    ),
+});
+export type RejectBody = z.infer<typeof rejectBodySchema>;

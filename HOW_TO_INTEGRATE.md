@@ -189,6 +189,12 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   field was not provided; requests checked before this version have no division, and no account type unless the
   e-mail has the external suffix.
 
+- `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
+  waiting request. The requester reads the reason on *My License* and in the `requestRejected` e-mail. `404` for an
+  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
+  decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
+  where no e-mail is sent.
+
 ### Start checks of a live plugin
 
 With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured

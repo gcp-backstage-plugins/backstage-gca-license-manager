@@ -1,5 +1,7 @@
 // Waiting escalations through the started plugin, live (issues #91 and #92). ME administers, OTHER asks.
+import type { LoggerService } from '@backstage/backend-plugin-api';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { failAuditOf } from './__testUtils__/auditFailure';
 import {
   CHECK,
   fakeDirectory,
@@ -278,15 +280,213 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect((await get('/admin/approvals/abc')).status).toBe(400);
   });
 
+  /** Records what reaches the hooks, the mail provider and the logs. */
+  function recorders(failing = false) {
+    const rejected: unknown[] = [];
+    const sent: { event: string; to: string[]; text: string }[] = [];
+    const logged: string[] = [];
+    const log = (message: string) => {
+      logged.push(message);
+    };
+    const logger: LoggerService = {
+      error: log,
+      warn: log,
+      info: log,
+      debug: log,
+      child: () => logger,
+    };
+    const hooks = [
+      {
+        id: 'ticketing',
+        async onRejected(event: unknown) {
+          rejected.push(event);
+          if (failing) throw new Error(`no ticket for ${OTHER}`);
+        },
+      },
+    ];
+    const notifications = {
+      id: 'mail',
+      async send(message: { event: string; to: string[]; text: string }) {
+        sent.push(message);
+        if (failing) throw new Error('relay down');
+      },
+    };
+    return {
+      options: { hooks, notifications, logger },
+      rejected,
+      logged,
+      mails: () => sent.filter(m => m.event === 'requestRejected'),
+    };
+  }
+
+  const REASON = 'No budget for <i>this</i> team.';
+  const reject = (plugin: Plugin, id: number, email = ME, reason = REASON) =>
+    plugin.post(`/admin/approvals/${id}/reject`, email).send({ reason });
+  const audit = () =>
+    db.knex('gca_audit_log').where({ action: 'request.reject' });
+
+  it('rejects with a reason the requester reads, told once', async () => {
+    const spy = recorders();
+    const plugin = await start(spy.options);
+    const id = await escalate(plugin);
+    plugin.directory.gone.add(OTHER);
+
+    const res = await reject(plugin, id, ME, `  ${REASON}  `);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      id,
+      status: 'REJECTED',
+      decision: { decision: 'REJECTED', by: ME, reason: REASON },
+    });
+    const mine = await plugin.get('/me/status', OTHER);
+    expect(mine.body).toMatchObject({
+      state: 'REJECTED',
+      rejections: [expect.objectContaining({ reason: REASON, decidedBy: ME })],
+    });
+    expect(spy.mails()).toEqual([
+      expect.objectContaining({
+        to: [OTHER],
+        text: expect.stringContaining(`Reason: ${REASON}`),
+      }),
+    ]);
+    expect(spy.rejected).toEqual([
+      {
+        requestId: id,
+        userEmail: OTHER,
+        actor: ME,
+        reason: REASON,
+        at: expect.any(Date),
+      },
+    ]);
+    expect(await audit()).toEqual([
+      expect.objectContaining({
+        actor: ME,
+        target: OTHER,
+        reason: REASON,
+        details_json: { requestId: id, ownRequest: false },
+      }),
+    ]);
+    expect((await plugin.get('/admin/approvals')).body.total).toBe(0);
+
+    const again = await reject(plugin, id, OTHER);
+    expect(again.status).toBe(409);
+    expect(again.body.error.message).toBe(
+      `this request was already rejected by ${ME}`,
+    );
+    expect(spy.mails()).toHaveLength(1);
+  });
+
+  it('lets one of two administrators deciding at once win', async () => {
+    const spy = recorders();
+    const plugin = await start(spy.options);
+    const id = await escalate(plugin);
+    const answers = await Promise.all([
+      reject(plugin, id, ME),
+      reject(plugin, id, OTHER),
+    ]);
+    expect(answers.map(a => a.status).sort()).toEqual([200, 409]);
+    expect(await audit()).toHaveLength(1);
+    expect(spy.mails()).toHaveLength(1);
+    expect(spy.rejected).toHaveLength(1);
+  });
+
+  it('marks an administrator deciding on their own request', async () => {
+    const plugin = await start();
+    const id = await escalate(plugin, ME);
+    expect((await reject(plugin, id)).status).toBe(200);
+    expect(await audit()).toEqual([
+      expect.objectContaining({
+        details_json: { requestId: id, ownRequest: true },
+      }),
+    ]);
+  });
+
+  it.each(['EXPIRED', 'ABANDONED'])(
+    'answers 409 once the request is %s',
+    async status => {
+      const plugin = await start();
+      const id = await escalate(plugin);
+      await db.knex('license_requests').where({ id }).update({ status });
+      const res = await reject(plugin, id);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toBe(
+        'this request is not waiting for a decision anymore',
+      );
+      expect(await audit()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['no reason', {}],
+    ['a blank reason', { reason: ' \n\u0000 ' }],
+    ['a reason too long', { reason: 'x'.repeat(1001) }],
+  ])('answers 400 to %s', async (_name, body) => {
+    const plugin = await start();
+    const id = await escalate(plugin);
+    const res = await plugin.post(`/admin/approvals/${id}/reject`).send(body);
+    expect(res.status).toBe(400);
+    expect(res.body.error.details).toEqual({ field: 'reason' });
+    expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
+  });
+
+  it('answers 404 to the rejection of an unknown request or a draft', async () => {
+    const plugin = await start();
+    const draft = await request({ user_email: OTHER, status: 'DRAFT' });
+    for (const id of [draft, 999])
+      expect((await reject(plugin, id)).status).toBe(404);
+  });
+
+  it('decides nothing when the audit entry cannot be written', async () => {
+    const spy = recorders();
+    const plugin = await start(spy.options);
+    const id = await escalate(plugin);
+    await failAuditOf(db.knex, 'request.reject');
+    expect((await reject(plugin, id)).status).toBe(500);
+    expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
+    expect(spy.mails()).toEqual([]);
+    expect(spy.rejected).toEqual([]);
+  });
+
+  it('keeps the decision when the hook and the e-mail fail, naming no address in the log', async () => {
+    const spy = recorders(true);
+    const plugin = await start(spy.options);
+    const id = await escalate(plugin);
+    spy.logged.length = 0;
+    expect((await reject(plugin, id)).status).toBe(200);
+    expect(
+      await db.knex('license_requests').where({ id }).first(),
+    ).toMatchObject({ status: 'REJECTED' });
+    expect(spy.logged.join('\n')).toContain('ticketing.onRejected failed');
+    expect(spy.logged.join('\n')).not.toContain('@example.com');
+  });
+
+  it('rejects in shadow mode, without sending anything', async () => {
+    const spy = recorders();
+    const plugin = await start({ ...spy.options, shadow: true });
+    const id = await escalate(plugin);
+    expect((await reject(plugin, id)).status).toBe(200);
+    expect(spy.mails()).toEqual([]);
+    expect(
+      await db
+        .knex('notifications')
+        .where({ event_type: 'requestRejected' })
+        .select('status'),
+    ).toEqual([{ status: 'SHADOW_SKIPPED' }]);
+  });
+
   it('refuses every route without the permission', async () => {
     const plugin = await start({ denied: [MANAGE] });
     const id = await escalate(plugin);
     for (const res of [
       await plugin.get('/admin/approvals'),
       await plugin.get(`/admin/approvals/${id}`),
+      await plugin.post(`/admin/approvals/${id}/reject`).send({ reason: 'no' }),
     ]) {
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('FORBIDDEN');
     }
+    expect(
+      await db.knex('license_requests').where({ id }).first(),
+    ).toMatchObject({ status: 'PENDING_ADMIN' });
   });
 });

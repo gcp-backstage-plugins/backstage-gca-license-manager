@@ -16,6 +16,7 @@ import {
   addCodesBodySchema,
   approvalsQuerySchema,
   gcaPermissions,
+  rejectBodySchema,
   removeCodesBodySchema,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
@@ -102,6 +103,18 @@ export function createAdminRouter(opts: {
     approvals,
     handle((req, res) =>
       opts.approvals.detail(res.locals.actor, requestId(req.params.id)),
+    ),
+  );
+  router.post(
+    '/v1/admin/approvals/:id/reject',
+    approvals,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.approvals.reject(
+        res.locals.actor,
+        requestId(req.params.id),
+        parse(rejectBodySchema, req.body),
+      ),
     ),
   );
   return router;

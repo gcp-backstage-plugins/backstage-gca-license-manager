@@ -9,9 +9,17 @@ import type {
   ApprovalsPage,
   ApprovalsQuery,
   GcaConfig,
+  RejectBody,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import type {
+  GcaApprovalHook,
+  GcaLifecycleEvent,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
+import type { LoggerService } from '@backstage/backend-plugin-api';
+import type { Notifier } from './notifier';
+import { auditIn } from './writes';
 
 const TABLE = 'license_requests';
 /** Earlier requests given with the detail. */
@@ -23,6 +31,9 @@ type Row = Record<string, any>;
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
 const like = (s: string) => `%${s.replace(/[\\%_]/g, '\\$&')}%`;
+
+const notFound = () =>
+  new GcpCoreError('NOT_FOUND', 'no such escalated request');
 
 const decisionOf = (r: Row): ApprovalDecision | null =>
   r.decision
@@ -39,6 +50,10 @@ export class ApprovalsService {
     private readonly options: {
       knex: Knex;
       config: GcaConfig;
+      notifier: Pick<Notifier, 'notify'>;
+      hooks: GcaApprovalHook[];
+      logger: LoggerService;
+      now?: () => Date;
     },
   ) {}
 
@@ -77,7 +92,7 @@ export class ApprovalsService {
             .orWhereNotNull('decision'),
         ),
     ).first();
-    if (!row) throw new GcpCoreError('NOT_FOUND', 'no such escalated request');
+    if (!row) throw notFound();
     const history: Row[] = await knex(TABLE)
       .where({ user_email: row.user_email })
       .where('id', '<', id)
@@ -94,6 +109,89 @@ export class ApprovalsService {
         failureReason: h.failure_reason,
       })),
     };
+  }
+
+  /**
+   * Rejects a waiting request (oracle: internal/service/admin.go:61-108). One conditional update decides: a second
+   * administrator, an expiry or a closed request finds nothing to change. The e-mail and the hooks follow the commit
+   * and never undo it. Works in shadow mode, where the notifier sends nothing.
+   */
+  async reject(
+    actor: string,
+    id: number,
+    body: RejectBody,
+  ): Promise<ApprovalDetail> {
+    const at = this.options.now?.() ?? new Date();
+    const userEmail = await this.options.knex.transaction(async trx => {
+      const [row] = await trx(TABLE)
+        .where({ id, status: 'PENDING_ADMIN' })
+        .whereNull('decision')
+        .update({
+          status: 'REJECTED',
+          decision: 'REJECTED',
+          decided_at: at,
+          decision_by: actor,
+          decision_reason: body.reason,
+          completed_at: at,
+          updated_at: at,
+        })
+        .returning('user_email');
+      if (!row) return undefined;
+      await auditIn(trx).append({
+        actor,
+        action: 'request.reject',
+        target: row.user_email,
+        reason: body.reason,
+        dryRun: false,
+        details: { requestId: id, ownRequest: row.user_email === actor },
+      });
+      return row.user_email as string;
+    });
+    if (userEmail === undefined) throw await this.undecidable(id);
+    await this.options.notifier.notify(
+      'requestRejected',
+      { email: userEmail, at, actor, reason: body.reason },
+      id,
+    );
+    await this.rejected({
+      requestId: id,
+      userEmail,
+      actor,
+      reason: body.reason,
+      at,
+    });
+    return this.detail(actor, id);
+  }
+
+  /** Why a decision changed nothing: unknown, decided by someone, or closed. */
+  private async undecidable(id: number) {
+    const r: Row | undefined = await this.options
+      .knex(TABLE)
+      .where({ id })
+      .first();
+    if (!r || (!r.escalated_at && !r.decision && r.status !== 'PENDING_ADMIN'))
+      return notFound();
+    return new GcpCoreError(
+      'CONFLICT',
+      r.decision
+        ? `this request was already ${r.decision.toLowerCase()} by ${
+            r.decision_by
+          }`
+        : 'this request is not waiting for a decision anymore',
+    );
+  }
+
+  /** A hook's message may name the user: only the class of its error is logged. */
+  private async rejected(event: GcaLifecycleEvent) {
+    for (const hook of this.options.hooks) {
+      try {
+        await hook.onRejected?.(event);
+      } catch (e) {
+        this.options.logger.warn(
+          `approval hook ${hook.id}.onRejected failed: ${(e as Error)?.name}`,
+        );
+      }
+    }
   }
 
   private withCounts(query: Knex.QueryBuilder) {
