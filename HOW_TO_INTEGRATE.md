@@ -61,7 +61,8 @@ Read only. Record a source for each fact (file, command output, or "told by the 
 ## Phase 2. Configure
 
 **Do**: copy the `gcaLicenseManager` block of [`templates/app-config.example.yaml`](templates/app-config.example.yaml)
-into the adopter's `app-config.yaml` (or a production overlay), keep `shadowMode: true`, set `gcp.mode: live`, the
+into the adopter's `app-config.yaml` (or a production overlay), keep `shadowMode: true`, set `gcp.mode: live` (with
+`gcpCore.clients.mode: google`, else gcp-core's authentication stays simulated and Google refuses every call), the
 billing account from an environment variable, the directory mode (`gcp-core` reads the directory configured in the
 `gcpCore` block; `directory.fieldMapping` names its attributes) and the credentials mode with its `groups`, the links (absolute `https`, empty
 = hidden; placeholder domains refuse to start in production), the `retention` days of the operational tables, and the `jobs` schedules only where the built-in ones
@@ -111,7 +112,8 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 
 **Do**, only on the operator's written decision: stop the previous tool's writes, set `shadowMode: false` (an absent key
 keeps shadow mode on; a value other than `true` / `false`, also as a string, stops the start; `false` with a simulated
-`gcp.mode` or `credentials.mode` stops the start too). In the same change, set `gcpCore.shadowMode: false`: the group
+`gcp.mode` or `credentials.mode` stops the start too). In the same change, set `gcpCore.clients.mode: google` (absent =
+`simulated`) and `gcpCore.shadowMode: false`: the group
 writes of `cloud-identity-groups` go through gcp-core, which has its own switch (`true` by default, even without a
 `gcpCore` block; it also governs what gcp-core itself sends for every plugin of the suite, such as notifications).
 Then watch the next `purge` summary (`reclaimAborted` means more
@@ -126,6 +128,26 @@ recipient and notice until one gets through (an alert whose audit row could not 
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
 
+### Start checks of a live plugin
+
+With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured
+value, when gcp-core would not reach Google for real. It reads gcp-core's effective settings, defaults included (also
+without a `gcpCore` block):
+
+| gcp-core | Refused for | Change |
+| --- | --- | --- |
+| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials), or a real authentication override |
+| `gcpCore.clients.mode` is `simulated` | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google` |
+| `gcpCore.shadowMode` is `true` (its default) | `credentials.mode: cloud-identity-groups`: every group write would be refused | `gcpCore.shadowMode: false` |
+
+A plugin in shadow mode always starts, fully simulated included (local demo).
+
+What the check cannot see: gcp-core does not tell whether one of its clients is replaced, and a credentials module of
+your own is checked for the authentication only. If you replace `clients.cloudIdentityGroups`, still set
+`gcpCore.clients.mode: google` (your client keeps priority; the other gcp-core clients you did not replace then call
+Google). In such a setup, a grant that gcp-core refuses at run time (for example `CONFIG_INVALID` from its shadow
+boundary) ends the waiting request as `FAILED`.
+
 ### Upgrading to gcp-core 0.2.0
 
 Move the three gcp-core lines of your `resolutions` to the commit pinned by this repository. From gcp-core 0.2.0 on,
@@ -133,10 +155,7 @@ Move the three gcp-core lines of your `resolutions` to the commit pinned by this
 `simulated`):
 
 - A live deployment (`gcaLicenseManager.shadowMode: false`) must set `gcpCore.shadowMode: false` with the upgrade.
-  Until it does, the backend refuses to start and names both keys. This applies with `credentials.mode:
-  cloud-identity-groups`, `gcpCore.clients.mode` other than `simulated` and no credentials module of your own (a
-  module that writes through `gcpCore.clients` is not checked at start: each of its writes fails with
-  `CONFIG_INVALID`).
+  Until it does, the backend refuses to start ([Start checks of a live plugin](#start-checks-of-a-live-plugin)).
 - A deployment in shadow mode changes nothing.
 - gcp-core also refuses ambiguous user resolution: an e-mail carried by more than one catalog `User` entity gets
   `UNAUTHENTICATED`.
