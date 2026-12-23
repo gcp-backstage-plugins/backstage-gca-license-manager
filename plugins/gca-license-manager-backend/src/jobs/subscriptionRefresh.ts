@@ -9,8 +9,11 @@
  *    overflow is requeued (priority 10, 15 for an admin reservation) and told its position. The switch is one
  *    transaction: a Google refusal rolls it back and the next run tries again (the Google assignments it made are
  *    then seen as already in the new pool).
- * 3. Reconciles the current pool with the database: deviations, last usage, pool counters, daily snapshot, and the
- *    target credentials groups (engine `reconcile`).
+ * 3. Moves the active licenses left on another order (issue #46) to the current one, without ever requeuing them:
+ *    with no free seat they stay where they are, as a DB_ONLY deviation.
+ * 4. Reconciles the current pool with the database: deviations, last usage, pool counters, daily snapshot, and the
+ *    target credentials groups (engine `reconcile`). A holder of an active license, whatever its order, is never
+ *    removed from a group.
  *
  * Shadow mode (fork-lessons-brief §2, §9): the records follow the switch with their dates, nobody is assigned,
  * requeued, notified or added to / removed from a group; each skipped write is audited `shadow_skip`.
@@ -20,6 +23,7 @@
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
+  effectiveAvailableSeats,
   flattenOrder,
   holdsReservation,
   isGcaOrder,
@@ -254,149 +258,10 @@ export function createSubscriptionRefreshJob(
     to: string,
     at: Date,
   ): Promise<{ moved: number; requeued: string[] }> {
-    // The audit rows of the Google writes are written once the transaction ends, committed or not: a Google write
-    // happened even if the switch rolls back, and writing them from inside would need a second connection while
-    // the transaction holds one (the job lock holds a third).
-    const googleWrites = bufferedAudit();
-    try {
-      return await switchInTransaction(from, to, at, googleWrites.audit);
-    } finally {
-      await googleWrites.flushTo(opts.audit, logger);
-    }
-  }
-
-  async function switchInTransaction(
-    from: string | null,
-    to: string,
-    at: Date,
-    googleWrites: AuditLog,
-  ): Promise<{ moved: number; requeued: string[] }> {
-    return knex.transaction(async trx => {
-      await lockPool(trx);
-      const audit = auditIn(trx);
-      let moved = 0;
-      const requeued: string[] = [];
-      if (from !== null) {
-        const active: ActiveRow[] = await trx('license_assignments')
-          .where({ subscription_id: from })
-          .whereNull('ended_at')
-          .orderBy('id')
-          .select(
-            'id',
-            'user_email',
-            'assigned_at',
-            'last_usage_at',
-            'admin_reserved',
-            'admin_reserved_at',
-            'admin_reserved_by',
-            'assigned_by',
-            'request_id',
-            'duration_code',
-            'site',
-            'business_unit',
-            'eligibility_code',
-          );
-        // Freshest usage known: Google on the old pool, best effort (oracle: subscription.go:161-174).
-        const googleUsage = new Map<string, Date>();
-        try {
-          for (const u of await procurement.enumerateLicensedUsers(from, 'JOB'))
-            if (u.recentUsageTime) googleUsage.set(u.email, u.recentUsageTime);
-        } catch (e) {
-          logger.warn(
-            `usage of the previous order not read, stored usage only: ${String(
-              e,
-            )}`,
-          );
-        }
-        const pool = await procurement.getLicensePool(to, 'JOB');
-        const already = new Set(
-          (await procurement.enumerateLicensedUsers(to, 'JOB')).map(
-            u => u.email,
-          ),
-        );
-        const plan = planRollover(
-          active.map(a => ({
-            ...a,
-            id: Number(a.id),
-            userEmail: a.user_email,
-            assignedAt: new Date(a.assigned_at),
-            lastUsageAt: a.last_usage_at ? new Date(a.last_usage_at) : null,
-            adminReserved: a.admin_reserved,
-            adminReservedAt: a.admin_reserved_at
-              ? new Date(a.admin_reserved_at)
-              : null,
-          })),
-          googleUsage,
-          { available: pool.available, alreadyInNewPool: already },
-          opts.shadowMode,
-        );
-        if (plan.shadowPending.length > 0) {
-          // The other tool moves these licenses at its own pace: the skipped assignment is audited.
-          await guardedShadowWrite({
-            shadowMode: true,
-            logger,
-            audit: googleWrites,
-            action: 'license.assign',
-            target: to,
-            actor: REFRESH_ACTOR,
-            details: { users: plan.shadowPending },
-            write: async () => undefined,
-          });
-        }
-        const keep = [...plan.keep];
-        for (let i = 0; i < plan.toAssign.length; i += UNASSIGN_CHUNK) {
-          const chunk = plan.toAssign.slice(i, i + UNASSIGN_CHUNK);
-          await guardedShadowWrite({
-            shadowMode: opts.shadowMode,
-            logger,
-            audit: googleWrites,
-            action: 'license.assign',
-            target: to,
-            actor: REFRESH_ACTOR,
-            reason: 'subscription rollover',
-            details: { users: chunk.length },
-            write: () =>
-              procurement.assign(
-                to,
-                chunk.map(l => l.userEmail),
-                'JOB',
-              ),
-          });
-          keep.push(...chunk);
-        }
-        if (keep.length > 0) {
-          // The dates stay; `migrated_at` restarts the idle counter (Google's usage does not survive the switch).
-          moved = await trx('license_assignments')
-            .whereIn(
-              'id',
-              keep.map(l => l.id),
-            )
-            .whereNull('ended_at')
-            .update({ subscription_id: to, migrated_at: at });
-        }
-        for (const { license, priority } of plan.requeue) {
-          await requeue(trx, license, priority, at);
-          requeued.push(license.userEmail);
-        }
-        if (plan.requeuedAdminReserved.length > 0)
-          logger.warn(
-            `${plan.requeuedAdminReserved.length} admin reservation(s) requeued: they exceed the new pool`,
-          );
-        await audit.append({
-          actor: REFRESH_ACTOR,
-          action: 'subscription.migrate',
-          target: to,
-          dryRun: false,
-          details: {
-            from,
-            moved,
-            requeued: requeued.length,
-            ...(plan.requeuedAdminReserved.length > 0
-              ? { requeued_admin_reserved: plan.requeuedAdminReserved }
-              : {}),
-          },
-        });
-      }
+    return inSwitchTransaction(async (trx, audit, googleWrites) => {
+      let result = { moved: 0, requeued: [] as string[] };
+      if (from !== null)
+        result = await moveLicenses(trx, googleWrites, to, at, from);
       await trx('subscriptions')
         .where({ is_current: true })
         .whereNot({ id: to })
@@ -413,8 +278,230 @@ export function createSubscriptionRefreshJob(
         dryRun: false,
         details: { previous: from },
       });
-      return { moved, requeued };
+      return result;
     });
+  }
+
+  /**
+   * A transaction under the pool lock. The audit rows of the Google writes are written once it ends, committed or
+   * not: a Google write happened even if it rolls back, and writing them from inside would need a second connection
+   * while the transaction holds one (the job lock holds a third).
+   */
+  async function inSwitchTransaction<T>(
+    fn: (
+      trx: Knex.Transaction,
+      audit: AuditLog,
+      googleWrites: AuditLog,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const googleWrites = bufferedAudit();
+    try {
+      return await knex.transaction(async trx => {
+        await lockPool(trx);
+        return fn(trx, auditIn(trx), googleWrites.audit);
+      });
+    } finally {
+      await googleWrites.flushTo(opts.audit, logger);
+    }
+  }
+
+  /**
+   * Moves every active license that is not on `to` there, whatever order it is on (issue #46). `from` is the order
+   * being replaced: the licenses that do not fit are then requeued (spec §7.2). Without it (a repair of records left
+   * behind) nobody loses a license: those that do not fit stay where they are.
+   */
+  async function moveLicenses(
+    trx: Knex.Transaction,
+    googleWrites: AuditLog,
+    to: string,
+    at: Date,
+    from?: string,
+  ): Promise<{ moved: number; requeued: string[] }> {
+    let moved = 0;
+    const requeued: string[] = [];
+    const active: Array<ActiveRow & { subscription_id: string }> = await trx(
+      'license_assignments',
+    )
+      .whereNot({ subscription_id: to })
+      .whereNull('ended_at')
+      .orderBy('id')
+      .select(
+        'id',
+        'user_email',
+        'assigned_at',
+        'last_usage_at',
+        'admin_reserved',
+        'admin_reserved_at',
+        'admin_reserved_by',
+        'assigned_by',
+        'request_id',
+        'duration_code',
+        'site',
+        'business_unit',
+        'eligibility_code',
+        'subscription_id',
+      );
+    // Freshest usage known: Google on the previous orders, best effort (oracle: subscription.go:161-174).
+    const googleUsage = await usageOn(
+      new Set(active.map(a => a.subscription_id)),
+    );
+    const pool = await procurement.getLicensePool(to, 'JOB');
+    const already = new Set(
+      (await procurement.enumerateLicensedUsers(to, 'JOB')).map(u => u.email),
+    );
+    const plan = planRollover(
+      active.map(a => ({
+        ...a,
+        id: Number(a.id),
+        userEmail: a.user_email,
+        assignedAt: new Date(a.assigned_at),
+        lastUsageAt: a.last_usage_at ? new Date(a.last_usage_at) : null,
+        adminReserved: a.admin_reserved,
+        adminReservedAt: a.admin_reserved_at
+          ? new Date(a.admin_reserved_at)
+          : null,
+      })),
+      googleUsage,
+      {
+        available:
+          from === undefined
+            ? effectiveAvailableSeats(
+                pool.available,
+                await reservations(trx),
+                at,
+              )
+            : pool.available,
+        alreadyInNewPool: already,
+      },
+      opts.shadowMode,
+    );
+    if (plan.shadowPending.length > 0) {
+      // The other tool moves these licenses at its own pace: the skipped assignment is audited.
+      await guardedShadowWrite({
+        shadowMode: true,
+        logger,
+        audit: googleWrites,
+        action: 'license.assign',
+        target: to,
+        actor: REFRESH_ACTOR,
+        details: { users: plan.shadowPending },
+        write: async () => undefined,
+      });
+    }
+    const keep = [...plan.keep];
+    for (let i = 0; i < plan.toAssign.length; i += UNASSIGN_CHUNK) {
+      const chunk = plan.toAssign.slice(i, i + UNASSIGN_CHUNK);
+      await guardedShadowWrite({
+        shadowMode: opts.shadowMode,
+        logger,
+        audit: googleWrites,
+        action: 'license.assign',
+        target: to,
+        actor: REFRESH_ACTOR,
+        reason: 'subscription rollover',
+        details: { users: chunk.length },
+        write: () =>
+          procurement.assign(
+            to,
+            chunk.map(l => l.userEmail),
+            'JOB',
+          ),
+      });
+      keep.push(...chunk);
+    }
+    if (keep.length > 0) {
+      // The dates stay; `migrated_at` restarts the idle counter (Google's usage does not survive the switch).
+      moved = await trx('license_assignments')
+        .whereIn(
+          'id',
+          keep.map(l => l.id),
+        )
+        .whereNull('ended_at')
+        .update({ subscription_id: to, migrated_at: at });
+    }
+    for (const { license, priority } of from === undefined
+      ? []
+      : plan.requeue) {
+      await requeue(trx, license, priority, at);
+      requeued.push(license.userEmail);
+    }
+    if (from !== undefined && plan.requeuedAdminReserved.length > 0)
+      logger.warn(
+        `${plan.requeuedAdminReserved.length} admin reservation(s) requeued: they exceed the new pool`,
+      );
+    // A repair that could move nobody says nothing: it is tried again at every run.
+    if (from !== undefined || moved > 0)
+      await auditIn(trx).append({
+        actor: REFRESH_ACTOR,
+        action: 'subscription.migrate',
+        target: to,
+        dryRun: false,
+        details: {
+          from: from ?? [...new Set(active.map(a => a.subscription_id))],
+          moved,
+          requeued: requeued.length,
+          ...(from !== undefined && plan.requeuedAdminReserved.length > 0
+            ? { requeued_admin_reserved: plan.requeuedAdminReserved }
+            : {}),
+        },
+      });
+    return { moved, requeued };
+  }
+
+  /** Google's last usage on the given orders, the most recent per user; an order it cannot read is skipped. */
+  async function usageOn(orders: Set<string>): Promise<Map<string, Date>> {
+    const out = new Map<string, Date>();
+    for (const order of orders) {
+      try {
+        for (const u of await procurement.enumerateLicensedUsers(order, 'JOB'))
+          if (
+            u.recentUsageTime &&
+            u.recentUsageTime > (out.get(u.email) ?? new Date(0))
+          )
+            out.set(u.email, u.recentUsageTime);
+      } catch (e) {
+        logger.warn(
+          `usage of a previous order not read, stored usage only: ${String(e)}`,
+        );
+      }
+    }
+    return out;
+  }
+
+  async function reservations(trx: Knex.Transaction) {
+    const rows = await trx('license_requests')
+      .whereNotNull('reserved_at')
+      .whereNull('license_at')
+      .select('id', 'status', 'reserved_at');
+    return rows.map(r => ({
+      requestId: Number(r.id),
+      status: r.status as RequestStatus,
+      reservedAt: new Date(r.reserved_at),
+      licenseAt: null,
+    }));
+  }
+
+  /** Records left on another order than the current one (issue #46). Never fails the run. */
+  async function repair(
+    current: string,
+    at: Date,
+  ): Promise<Record<string, unknown>> {
+    const stranded = () =>
+      knex('license_assignments')
+        .whereNot({ subscription_id: current })
+        .whereNull('ended_at');
+    if (!(await stranded().first('id'))) return {};
+    try {
+      const { moved } = await inSwitchTransaction((trx, _audit, googleWrites) =>
+        moveLicenses(trx, googleWrites, current, at),
+      );
+      return { repaired: moved, stranded: (await stranded()).length };
+    } catch (e) {
+      logger.warn(
+        `licenses left on a previous order were not moved: ${String(e)}`,
+      );
+      return { repairFailed: true };
+    }
   }
 
   /**
@@ -550,10 +637,16 @@ export function createSubscriptionRefreshJob(
   async function reconcile(current: string, at: Date) {
     const pool = await procurement.getLicensePool(current, 'JOB');
     const users = await procurement.enumerateLicensedUsers(current, 'JOB');
-    const active = await knex('license_assignments')
-      .where({ subscription_id: current })
+    // Every active license, whatever its order: a holder never loses the group for being on the wrong one, and one
+    // the current pool does not have is a DB_ONLY deviation.
+    const active: Array<{
+      id: string;
+      user_email: string;
+      last_usage_at: Date | null;
+      subscription_id: string;
+    }> = await knex('license_assignments')
       .whereNull('ended_at')
-      .select('id', 'user_email', 'last_usage_at');
+      .select('id', 'user_email', 'last_usage_at', 'subscription_id');
     const flight = await inFlight(at);
     const plan = planReconcile({
       google: users,
@@ -618,9 +711,26 @@ export function createSubscriptionRefreshJob(
       })
       .onConflict('day')
       .merge(['seats_total', 'seats_assigned']);
+    // A license still on another order is seated there: its holder gets the group back too.
+    const seated = new Set(users.map(u => u.email));
+    const elsewhere = active.filter(a => a.subscription_id !== current);
+    for (const order of new Set(elsewhere.map(a => a.subscription_id))) {
+      try {
+        const there = new Set(
+          (await procurement.enumerateLicensedUsers(order, 'JOB')).map(
+            u => u.email,
+          ),
+        );
+        for (const a of elsewhere)
+          if (a.subscription_id === order && there.has(a.user_email))
+            seated.add(a.user_email);
+      } catch (e) {
+        logger.warn(`a previous order was not read: ${String(e)}`);
+      }
+    }
     const credentials = await reconcileCredentials(
       new Set(active.map(a => a.user_email)),
-      new Set(users.map(u => u.email)),
+      seated,
       flight,
     );
     return {
@@ -757,7 +867,10 @@ export function createSubscriptionRefreshJob(
     const cur = await knex('subscriptions')
       .where({ is_current: true, state: 'ACTIVE' })
       .first('id');
-    if (cur) Object.assign(summary, await reconcile(cur.id, at));
+    if (cur) {
+      Object.assign(summary, await repair(cur.id, at));
+      Object.assign(summary, await reconcile(cur.id, at));
+    }
     opts.onRefreshed?.();
     return summary;
   };
