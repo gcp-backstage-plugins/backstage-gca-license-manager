@@ -10,6 +10,7 @@ import {
   configNumber,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { z } from 'zod';
+import { emailPatternProblem } from '../engine/external';
 import { GCA_EVENTS, GcaEvent } from '../notifications/templates';
 
 const ROOT = 'gcaLicenseManager';
@@ -89,6 +90,39 @@ const regex = z.string().refine(
 const bool = configBoolean;
 const days = (d: number) => configNumber(d, { min: 0, int: true });
 const posInt = (d: number) => configNumber(d, { min: 1, int: true });
+
+// External accounts (issue #117). No message holds a pattern or a value.
+const emailPatternsSchema = z
+  .array(z.string().trim())
+  .superRefine((patterns, ctx) => {
+    patterns.forEach((pattern, i) => {
+      const problem = emailPatternProblem(pattern);
+      if (problem)
+        ctx.addIssue({ code: 'custom', message: `item ${i + 1}: ${problem}` });
+    });
+  });
+const attributeValues = z
+  .array(
+    z
+      .union([z.string(), z.number(), z.boolean()])
+      .transform(v => String(v).trim())
+      .pipe(z.string().min(1)),
+  )
+  .min(1);
+// Strict: a misspelt `internalValues` must not be dropped in silence.
+const externalRuleSchema = z
+  .strictObject({
+    attribute: z.string().trim().min(1),
+    values: attributeValues,
+    internalValues: attributeValues.optional(),
+  })
+  .refine(
+    r => {
+      const external = new Set(r.values.map(v => v.toLowerCase()));
+      return !r.internalValues?.some(v => external.has(v.toLowerCase()));
+    },
+    { message: 'a value is both external and internal' },
+  );
 
 const durationSchema = z.object({
   code: z.string().min(1),
@@ -177,7 +211,11 @@ const schema = z.object({
       escalationTimeoutDays: days(15),
       bufferMaxAttempts: posInt(30),
       accounts: z
-        .object({ externalEmailSuffix: z.string().default('') })
+        .object({
+          externalEmailSuffix: z.string().default(''),
+          externalEmailPatterns: emailPatternsSchema.default([]),
+          externalDirectoryRules: z.array(externalRuleSchema).default([]),
+        })
         .prefault({} as never),
       eligibility: z
         .object({
@@ -332,7 +370,15 @@ export function readGcaConfig(
     parsed = schema.safeParse(input);
   }
   const config = parsed.success ? parsed.data : schema.parse({});
-  let fatal = !parsed.success || malformedBoolean;
+  // Dropping a wrong list of external accounts would approve them: the start stops instead.
+  let fatal =
+    !parsed.success ||
+    malformedBoolean ||
+    issues.some(i =>
+      /\.policy\.accounts(\.external(EmailPatterns|DirectoryRules)(\..*)?)?$/.test(
+        i.path,
+      ),
+    );
 
   if (
     !config.policy.durations.some(d => d.code === config.policy.defaultDuration)

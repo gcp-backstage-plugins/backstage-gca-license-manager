@@ -365,3 +365,64 @@ describe('readGcaConfig providers (spec §7.3, §8.1, §10)', () => {
     expect(r.config.policy.reclaimMaxShare).toBe(0.25);
   });
 });
+
+describe('external accounts (issue #117)', () => {
+  const read = (accounts: unknown) =>
+    readGcaConfig({ policy: { accounts } }, { production: false });
+
+  it('defaults to no pattern and no rule', () => {
+    expect(read({}).config.policy.accounts).toEqual({
+      externalEmailSuffix: '',
+      externalEmailPatterns: [],
+      externalDirectoryRules: [],
+    });
+  });
+
+  it('reads patterns and rules, values given as numbers or booleans included', () => {
+    const r = read({
+      externalEmailPatterns: [' *.ext@* '],
+      externalDirectoryRules: [
+        { attribute: ' type ', values: ['Y', 1], internalValues: [false] },
+      ],
+    });
+    expect(r.issues).toEqual([]);
+    expect(r.config.policy.accounts).toMatchObject({
+      externalEmailPatterns: ['*.ext@*'],
+      externalDirectoryRules: [
+        { attribute: 'type', values: ['Y', '1'], internalValues: ['false'] },
+      ],
+    });
+  });
+
+  it.each<[string, unknown, string]>([
+    [
+      'a pattern that matches no address',
+      { externalEmailPatterns: ['*.ext@*', '.secretpattern'] },
+      'externalEmailPatterns',
+    ],
+    [
+      'a wrong regular expression',
+      { externalEmailPatterns: ['regex:(secretpattern'] },
+      'externalEmailPatterns',
+    ],
+    ['a list that is not one', { externalEmailPatterns: '*.ext@*' }, 'externalEmailPatterns'],
+    ['a rule without values', { externalDirectoryRules: [{ attribute: 'a', values: [] }] }, 'externalDirectoryRules'],
+    ['a rule without attribute', { externalDirectoryRules: [{ values: ['x'] }] }, 'externalDirectoryRules'],
+    [
+      'a misspelt rule key',
+      { externalDirectoryRules: [{ attribute: 'a', values: ['x'], internalValue: ['y'] }] },
+      'externalDirectoryRules',
+    ],
+    [
+      'a value both external and internal',
+      { externalDirectoryRules: [{ attribute: 'a', values: ['secretpattern'], internalValues: [' SecretPattern'] }] },
+      'externalDirectoryRules',
+    ],
+    ['accounts that is not an object', 'secretpattern', 'accounts'],
+  ])('stops the start on %s, naming the key', (_name, accounts, key) => {
+    const r = read(accounts);
+    expect(r.fatal).toBe(true);
+    expect(r.issues.map(i => i.path).join()).toContain(key);
+    expect(JSON.stringify(r.issues)).not.toContain('secretpattern');
+  });
+});
