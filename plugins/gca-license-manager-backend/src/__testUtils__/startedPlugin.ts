@@ -107,6 +107,8 @@ export interface StartOptions {
   shadow?: boolean;
   /** `gcaLicenseManager.directory.mode`; `simulated` is the plugin's own simulator. */
   directory?: 'gcp-core' | 'simulated';
+  /** `gcaLicenseManager.credentials.mode`; default the groups. */
+  credentials?: 'none';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
 }
@@ -168,7 +170,10 @@ export async function startPlugin(
           gcaLicenseManager: {
             shadowMode: Boolean(opts.shadow),
             gcp: { mode: 'live', billingAccountId: 'BA' },
-            credentials: { mode: 'cloud-identity-groups', groups: [GROUP] },
+            credentials:
+              opts.credentials === 'none'
+                ? { mode: 'none' }
+                : { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
           },
         },
