@@ -60,8 +60,8 @@ core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in
 <!-- harness:begin progress -->
 | Lot | State | Done | Issue / PR |
 |---|---|---|---|
-| LOT-001 — M1 Foundation & Domain Core | 🟢 shipped | 12/12 | [#1](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/1) · [#42](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/42) |
-| LOT-002 — M2 End-User Self-Service UI & Lifecycle Jobs | 🔵 in progress (1 waiting) | 2/9 | [#2](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/2) |
+| LOT-001 — M1 Foundation & Domain Core | 🟢 shipped | 12/12 | [#1](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/1) · [#42](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/42) · [#105](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/105) |
+| LOT-002 — M2 End-User Self-Service UI & Lifecycle Jobs | 🔴 blocked | 8/9 | [#2](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/2) |
 | LOT-003 — M3 Admin Operations UI | 🔴 blocked | 0/21 | [#3](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/3) · [#100](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/100) |
 | LOT-004 — M4 Admin BI / KPI / Reporting & OSS Hardening | 🔴 blocked | 0/5 | [#4](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/4) |
 <!-- harness:end progress -->
