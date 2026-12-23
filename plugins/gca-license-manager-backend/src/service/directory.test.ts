@@ -1,3 +1,7 @@
+import {
+  DIRECTORY_FIELDS,
+  DirectoryField,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { createSimulatedDirectoryProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   createSimulatedDirectory,
@@ -128,5 +132,32 @@ describe('gcp-core directory adapter (spec §8.1 field mapping)', () => {
       ) as never,
     );
     expect((await d.lookupUser('a@example.com'))?.status).toBe('');
+  });
+});
+
+describe('the external flag of a gcp-core account', () => {
+  const mapping = Object.fromEntries(
+    DIRECTORY_FIELDS.map(f => [f, f]),
+  ) as Record<DirectoryField, string>;
+
+  it.each([
+    [undefined, undefined],
+    ['', undefined],
+    ['false', false],
+    ['yes', true],
+  ])('reads %s as %s', async (value, expected) => {
+    const directory = fromGcpCoreDirectory(
+      {
+        id: 'hr',
+        getAccount: async (email: string) => ({
+          email,
+          activity: 'active',
+          attributes: value === undefined ? {} : { isExternal: value },
+        }),
+      } as any,
+      mapping,
+    );
+    const account = await directory.lookupUser('jane@example.com');
+    expect(account?.isExternal).toBe(expected);
   });
 });

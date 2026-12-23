@@ -4,6 +4,7 @@
  */
 import type { CloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
+import type { EntitlementLister } from './accessHealth';
 
 /** A credentials failure; `retryable` sends the request to the recovery buffer. */
 export class CredentialsError extends Error {
@@ -25,9 +26,22 @@ function strongest(roles: readonly string[]): Role {
 export function createGroupsCredentials(
   client: CloudIdentityGroupsClient,
   groups: string[],
-): GcaCredentialsProvider {
+): GcaCredentialsProvider & EntitlementLister {
   return {
     id: 'cloud-identity-groups',
+    // Who is in every target group: a member of only some of them lacks part of the access.
+    async listEntitled() {
+      let entitled: string[] | undefined;
+      for (const g of groups) {
+        const members = new Set(
+          (await client.listMembers(g)).map(m => m.email.toLowerCase()),
+        );
+        entitled = entitled
+          ? entitled.filter(e => members.has(e))
+          : [...members];
+      }
+      return entitled ?? [];
+    },
     async grantAccess(email) {
       for (const g of groups) await client.addMember(g, email);
     },

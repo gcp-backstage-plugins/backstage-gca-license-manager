@@ -9,6 +9,7 @@ repository of the company that owns the Backstage instance and the Gemini Code A
 phases in order. Each step has the same shape: **Inputs**, **Do**, **Outputs**, **Stop and ask the operator if**.
 
 Rules for the agent, all phases:
+
 - You are in the **adopter's** repository, not in this one. Write only files the step names, on a branch, in a draft PR.
 - Never write a credential (key, token, client secret) in a file, a PR, a comment or a log. Google access uses the
   backend's attached identity (ADC / Workload Identity); other secrets come from the company's secret store as
@@ -22,20 +23,21 @@ Rules for the agent, all phases:
 
 ## Overview
 
-| Phase | Goal | Main output |
-|---|---|---|
-| 0 | Prerequisites are met | A go / no-go from the operator |
-| 1 | Inspect | A written inventory (no files in the repository yet) |
-| 2 | Configure | `gcaLicenseManager` block in `app-config.yaml` (shadow mode on) |
-| 3 | Grant least-privilege IAM | Terraform from `templates/terraform/`, applied by the company's CI |
-| 4 | Wire the packages | Backend and frontend wired (new or legacy frontend system) |
-| 5 | Verify | A checklist, all green or explained |
-| 6 | Leave shadow mode | The plugin becomes the writer, on the operator's decision |
-| 7 | Report upstream | An issue here, if anything general came up |
+| Phase | Goal                      | Main output                                                        |
+| ----- | ------------------------- | ------------------------------------------------------------------ |
+| 0     | Prerequisites are met     | A go / no-go from the operator                                     |
+| 1     | Inspect                   | A written inventory (no files in the repository yet)               |
+| 2     | Configure                 | `gcaLicenseManager` block in `app-config.yaml` (shadow mode on)    |
+| 3     | Grant least-privilege IAM | Terraform from `templates/terraform/`, applied by the company's CI |
+| 4     | Wire the packages         | Backend and frontend wired (new or legacy frontend system)         |
+| 5     | Verify                    | A checklist, all green or explained                                |
+| 6     | Leave shadow mode         | The plugin becomes the writer, on the operator's decision          |
+| 7     | Report upstream           | An issue here, if anything general came up                         |
 
 ## Phase 0. Prerequisites
 
 **Do**: confirm with the operator, in writing:
+
 1. The Backstage instance runs the **New Backend System** on a release compatible with `backstage.json` of this
    repository, on **PostgreSQL** (SQLite is not supported).
 2. Sign-in resolves users by **e-mail** (the lowercased e-mail is the license key), and the permission framework is
@@ -49,14 +51,14 @@ Rules for the agent, all phases:
 
 Read only. Record a source for each fact (file, command output, or "told by the operator on <date>").
 
-| Item | How to find it | Stop and ask if |
-|---|---|---|
-| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy) | the backend still uses the legacy system |
-| Database | `backend.database` in `app-config*.yaml` | not PostgreSQL |
-| Directory source | the catalog `User` entities and their annotations, or an HTTP directory | eligibility attributes (status, code, business unit) are unknown |
-| Billing account and GCA orders | `gcloud billing accounts list`; the operator | several billing accounts hold GCA orders |
-| Target groups and projects | the IaC of the landing zone | no group is bound to `roles/cloudaicompanion.user` |
-| Mail | the company's SMTP relay or Backstage notifications | none is allowed |
+| Item                                            | How to find it                                                                                                                                | Stop and ask if                                                  |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy) | the backend still uses the legacy system                         |
+| Database                                        | `backend.database` in `app-config*.yaml`                                                                                                      | not PostgreSQL                                                   |
+| Directory source                                | the catalog `User` entities and their annotations, or an HTTP directory                                                                       | eligibility attributes (status, code, business unit) are unknown |
+| Billing account and GCA orders                  | `gcloud billing accounts list`; the operator                                                                                                  | several billing accounts hold GCA orders                         |
+| Target groups and projects                      | the IaC of the landing zone                                                                                                                   | no group is bound to `roles/cloudaicompanion.user`               |
+| Mail                                            | the company's SMTP relay or Backstage notifications                                                                                           | none is allowed                                                  |
 
 ## Phase 2. Configure
 
@@ -64,9 +66,9 @@ Read only. Record a source for each fact (file, command output, or "told by the 
 into the adopter's `app-config.yaml` (or a production overlay), keep `shadowMode: true`, set `gcp.mode: live` (with
 `gcpCore.clients.mode: google`, else gcp-core's authentication stays simulated and Google refuses every call), the
 billing account from an environment variable, the directory mode (`gcp-core` reads the directory configured in the
-`gcpCore` block; `directory.fieldMapping` names its attributes) and the credentials mode with its `groups`, the links (absolute `https`, empty
+`gcpCore` block; `directory.fieldMapping` names its attributes) and the credentials mode with its `groups`, the administrator groups ([Who is told](#who-is-told-the-administrators)), the links (absolute `https`, empty
 = hidden; placeholder domains refuse to start in production), the `retention` days of the operational tables, and the `jobs` schedules only where the built-in ones
-do not suit (every job runs once at a time across replicas; *Run now* needs `gca.superadmin.jobs.trigger`). Every key
+do not suit (every job runs once at a time across replicas; _Run now_ needs `gca.superadmin.jobs.trigger`). Every key
 is commented in the template.
 
 **Stop and ask the operator if**: an eligibility rule, a duration list or a link is not known.
@@ -85,7 +87,7 @@ owners refuse a MANAGER membership for the backend identity.
 
 **Do**: add `@gcp-backstage/backstage-plugin-gca-license-manager-backend` to `packages/backend` and wire it as in
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
-`packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the *My License* page is served
+`packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the _My License_ page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
 route you choose in the legacy one). Until npm publication the
 packages are consumed from git (SUITE.md §2). They depend on `@gcp-backstage/backstage-plugin-gcp-core-common`,
@@ -103,7 +105,7 @@ such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 - `GET /api/gca-license-manager/v1/health` answers `200` without credentials.
 - A signed-in user (with `gca.license.self.read`) gets `200` from `GET /api/gca-license-manager/v1/me/status`;
   their catalog `User` entity needs `spec.profile.email` (the license key is that e-mail, lowercased).
-- An admin sees the *Shadow mode* badge on the *My license* page while `shadowMode` is on (`GET /v1/me/status`
+- An admin sees the _Shadow mode_ badge on the _My license_ page while `shadowMode` is on (`GET /v1/me/status`
   reports it to administrators only, so other users never see it).
 - The subscriptions history lists the GCA orders of the billing account, and only them (`🚧 Planned`, LOT-004).
 - The deviations list matches what the current tool shows (`🚧 Planned`, LOT-003).
@@ -131,23 +133,107 @@ recipient and notice until one gets through (an alert whose audit row could not 
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
 
+### Who is told: the administrators
+
+`gcaLicenseManager.roles.adminGroups` lists the groups whose members are e-mailed when a request waits for a decision
+(`adminNewEscalation`); members of `roles.superAdminGroups` are left out. An entry is a catalog group reference
+(`group:default/name`: the `spec.profile.email` of its members, read from the catalog) or a Cloud Identity group e-mail
+(read through the gcp-core groups client, which needs `gcpCore.clients.mode: google`, also with `credentials.mode:
+none`; the backend identity must be allowed to list its members). Nested groups are followed, the read is kept 15
+minutes (1 minute after a failure), and each address gets its own e-mail. Whoever can write the catalog groups you name
+chooses who receives these e-mails, which quote what requesters typed: name only groups whose definition you control.
+
+A group that cannot be read hides nobody else: those read are told, the others once the read succeeds. When a super
+administrator group cannot be read, its members last read stay excluded; if it was never read, nobody is excluded, so
+that an escalation does not go unseen.
+
+With no recipient (nothing configured, a simulated groups client, only super admins, or a failed read) the request
+goes through all the same: an error is logged (once an hour), nothing is journalled as sent, and the alert waits. One address receives at most 10
+alerts of one kind an hour; the tenth says so, the next ones are journalled `SHADOW_SKIPPED` with the reason. In shadow
+mode they are journalled, not sent. E-mails are plain text and end with `links.adminGuide`.
+
+A request that the `queue` or `buffer-retry` job ends as `FAILED` is e-mailed once to its requester and to the
+administrators (`requestFailed`).
+
+Nobody waits for these e-mails: they are written in the database, then sent in the background. What cannot be sent is
+tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
+`buffer-retry` run, so keep one of them enabled.
+
 ### Eligibility codes
 
-A request is approved automatically only if the directory gives its user a code listed in
-`allowed_eligibility_codes`. No screen or route manages that list yet (issue #87 will bring the admin API): until then
-an operator adds the codes in the plugin's database, after a first start (in shadow mode) has created the table. Codes
-are stored in lower case:
+A request is approved automatically only if the directory gives its user a code of the plugin's list of authorised
+codes. Administrators manage that list through the REST API (the admin page is issue #90), which needs the Backstage
+permission `gca.admin.allowlist.manage`.
 
-```sql
-INSERT INTO allowed_eligibility_codes (code, description, added_by)
-VALUES ('<code-in-lower-case>', '<what it stands for>', '<who adds it>')
-ON CONFLICT (code) DO UPDATE SET description = excluded.description, added_by = excluded.added_by;
+**Do**: grant that permission in your permission policy to the group of the license administrators only, then add the
+codes, signed in as one of them:
+
+```bash
+curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
+  -H "Authorization: Bearer $BACKSTAGE_USER_TOKEN" -H "Content-Type: application/json" \
+  -d '{"codes": "<code> <code>", "description": "<what they stand for>"}'
 ```
+
+- `codes` holds up to 200 codes of at most 128 characters, separated by spaces, commas, semicolons or new lines.
+  `policy.eligibility.codePattern` applies to each code as typed; codes are stored in lower case and composed (Unicode
+  NFC), and compared without case or composition with the directory's. A code holding a control or invisible character
+  is refused. `description` (optional, 200 characters) is shared by the codes of the call.
+- The answer lists the codes `added` and those `existing` already, which are left unchanged. One invalid code rejects
+  the whole call (`400`, `error.details.invalid`).
+- `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`; any other parameter or
+  value answers `400`), with the number of active licenses of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
+  yours.
+- `POST` on `.../v1/admin/allowlist/remove` with `{"codes": ["<code>", "<code>"]}` (at most 200, compared without case)
+  removes codes. The answer lists each as `removed` or `notFound`; an empty or over-long code rejects the whole call
+  (`400`), and `codePattern` is not applied, so that a code of an earlier format can still be removed.
+- A removal revokes nothing: holders keep their license, which still ends at its date or for inactivity, and the
+  monthly directory re-check flags them `INELIGIBLE` (reserved licenses are not re-checked). Requests checked with the
+  code are still served: waiting and delayed ones, and a validated one its user has not submitted yet. Those no real
+  directory had checked are checked again. The answer counts, for each removed code and without naming anyone, the
+  active licenses and the waiting and delayed requests (`activeLicenses`, `waitingRequests`); it does not count the
+  validated ones.
+- Every change is recorded in the audit log (`gca_audit_log`: `allowlist.add` with its description,
+  `allowlist.remove`), with the code in full. Whoever can read that table reads the codes: keep database access to the
+  operators of the plugin. No route of the plugin shows it yet; the audit view to come needs `gca.admin.audit.read`,
+  so grant that permission only to people who may read the codes. The logs never hold a code.
+
+Adding a code does not evaluate again a request already refused or waiting: its user withdraws it and checks again.
+
+A live plugin with no code that can approve anyone (an empty list, codes seeded by the simulator only, or none that
+`codePattern` accepts in any casing) starts, logs a warning and answers `noUsableCode: true` on the list.
 
 While a live plugin has no code to count, the `queue` and `buffer-retry` jobs keep the requests that need a new check
 as they are (nobody refused, nobody told), report them as `keptNoEligibilityCode` and log a warning. A new request is
-still answered as usual: *Directory KO*, with the escalation to the administrators; its user can check again once the
+still answered as usual: _Directory KO_, with the escalation to the administrators; its user can check again once the
 codes are there.
+
+### Escalated requests
+
+A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
+with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
+
+- `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
+  `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
+  `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
+  `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
+  `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
+  unknown parameter or value answers `400` (`duration` aside, below).
+- `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
+- Both show what the directory answered when the request was checked; the directory is not asked again. The account
+  values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
+  could not answer, the last answer stays. A `null` field was not provided (`accountType` too, when the directory gives
+  no external flag and the e-mail has no external suffix). Requests checked before this version have no division, no
+  `answeredAt`, and no account type unless the e-mail has that suffix.
+- A `duration` that is no longer configured is not refused: waiting requests may still hold it. It answers an empty list
+  when none does.
+- Pages are by offset: a request decided between two calls moves the following ones up, so one can be missed. Read
+  again from the first page after deciding.
+
+- `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
+  waiting request. The requester reads the reason on *My License* and in the `requestRejected` e-mail. `404` for an
+  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
+  decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
+  where no e-mail is sent.
 
 ### Start checks of a live plugin
 
@@ -155,14 +241,14 @@ With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming
 value, unless it has real access and real providers, on a gcp-core that sends its writes. It reads the effective
 values, defaults included (also without a `gcpCore` block):
 
-| Setup | Refused for | Change |
-| --- | --- | --- |
-| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
-| `gcpCore.clients.mode` is `simulated` | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google` |
-| `gcpCore.shadowMode` is `true` (its default) | `credentials.mode: cloud-identity-groups`: every group write would be refused | `gcpCore.shadowMode: false` |
-| `gcaLicenseManager.directory.mode` is `simulated` (its default) | every setup without a directory module of your own | `gcaLicenseManager.directory.mode: gcp-core` |
-| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override) | every setup without a directory module of your own | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override |
-| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override) | every setup without a notification module of your own | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override |
+| Setup                                                                                                                       | Refused for                                                                                                       | Change                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused                                                                 | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
+| `gcpCore.clients.mode` is `simulated`                                                                                       | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google`                                                                                             |
+| `gcpCore.shadowMode` is `true` (its default)                                                                                | `credentials.mode: cloud-identity-groups`: every group write would be refused                                     | `gcpCore.shadowMode: false`                                                                                                |
+| `gcaLicenseManager.directory.mode` is `simulated` (its default)                                                             | every setup without a directory module of your own                                                                | `gcaLicenseManager.directory.mode: gcp-core`                                                                               |
+| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override)                 | every setup without a directory module of your own                                                                | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override                                                   |
+| gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override)                   | every setup without a notification module of your own                                                             | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override                        |
 
 The eligibility codes added with the simulated directory (`added_by: system:simulator` in
 `allowed_eligibility_codes`) count only with it, in shadow mode; a live plugin adds none.
@@ -175,7 +261,7 @@ checked again too). Unless an administrator approved the request:
 
 - a draft is checked again when its user comes back to submit it;
 - a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
-  directory refuses it, it moves to the *Directory KO* state with the reason, leaves the list and the user is told; if the
+  directory refuses it, it moves to the _Directory KO_ state with the reason, leaves the list and the user is told; if the
   directory does not answer, it keeps its place and is tried again.
 
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
@@ -189,7 +275,7 @@ order from the next `queue` run; a request submitted between the end of the outa
 recorded.
 
 With `gcp.mode: live`, an order left by the Google simulator is no longer current; the next `subscription-refresh`
-(*Run now*, or within three hours) selects the order of the billing account.
+(_Run now_, or within three hours) selects the order of the billing account.
 
 A plugin in shadow mode always starts, fully simulated included (local demo).
 

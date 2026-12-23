@@ -14,6 +14,7 @@ import {
   EligibilityDecision,
   EscalateBody,
   evaluateEligibility,
+  eligibilityCodeForms,
   GcaConfig,
   isExternalEmail,
   lastActivity,
@@ -37,7 +38,8 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
-import { isRealSource, needsNewCheck } from './checkSource';
+import type { AccessHealth } from './accessHealth';
+import { needsNewCheck } from './checkSource';
 import {
   directoryActivity,
   DirectoryUnavailableError,
@@ -49,9 +51,11 @@ import {
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
+import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
-import { auditIn, SIMULATOR_ACTOR } from './writes';
+import { countingCodes } from './allowlist';
+import { auditIn } from './writes';
 
 // oracle: internal/service/request.go:145-147
 export const DIRECTORY_UNAVAILABLE_MESSAGE =
@@ -88,9 +92,12 @@ export interface RequestServiceOptions {
   rules: GcaEligibilityRule[];
   hooks: GcaApprovalHook[];
   notifier: Notifier;
+  adminAlerts?: Pick<NoticeOutbox, 'escalated' | 'kick'>;
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
+  /** Without it the state of the target credentials is unknown. */
+  access?: AccessHealth;
 }
 
 type Row = Record<string, any>;
@@ -116,6 +123,23 @@ export function stepRequest(r: Row): StepRequest {
     emailDone: !!r.email_at,
     failureReason: r.failure_reason ?? null,
   };
+}
+
+/** No account: nothing old stays as current. An outage keeps the last answer, with its date. */
+function snapshotColumn(a: Assessment, now: Date) {
+  if (a.account)
+    return {
+      dir_snapshot_json: JSON.stringify({
+        status: a.account.status,
+        site: a.account.site,
+        businessUnit: a.account.businessUnit,
+        eligibilityCode: a.account.eligibilityCode,
+        division: a.account.division,
+        isExternal: a.account.isExternal,
+        at: now,
+      }),
+    };
+  return a.outcome === 'TECHNICAL_KO' ? {} : { dir_snapshot_json: null };
 }
 
 export class RequestService {
@@ -252,9 +276,8 @@ export class RequestService {
         renewable: now.getTime() >= opensAt.getTime(),
         renewalOpensAt: opensAt.toISOString(),
         credentials:
-          req?.credentials_at || cfg.credentials.mode === 'none'
-            ? 'OK'
-            : 'UNKNOWN',
+          (await this.options.access?.(email, new Date(active.assigned_at))) ??
+          'UNKNOWN',
       };
       return out;
     }
@@ -571,16 +594,7 @@ export class RequestService {
         a.outcome === 'TECHNICAL_KO'
           ? DIRECTORY_UNAVAILABLE_MESSAGE
           : a.decision.message ?? null,
-      ...(a.account
-        ? {
-            dir_snapshot_json: JSON.stringify({
-              status: a.account.status,
-              site: a.account.site,
-              businessUnit: a.account.businessUnit,
-              eligibilityCode: a.account.eligibilityCode,
-            }),
-          }
-        : {}),
+      ...snapshotColumn(a, now),
     };
   }
 
@@ -735,19 +749,17 @@ export class RequestService {
     return this.options.directorySource ?? this.options.directory.id;
   }
 
-  /**
-   * The codes that count. Those seeded with the simulated directory count only with it, in shadow mode: an earlier
-   * local run leaves them in the table.
-   */
   private allowedCodes() {
-    const codes = this.knex('allowed_eligibility_codes');
-    if (!this.options.config.shadowMode || isRealSource(this.directorySource))
-      void codes.whereNot({ added_by: SIMULATOR_ACTOR });
-    return codes;
+    return countingCodes(this.knex, {
+      shadowMode: this.options.config.shadowMode,
+      directorySource: this.directorySource,
+    });
   }
 
   private async codeAllowed(code: string): Promise<boolean> {
-    return !!(await this.allowedCodes().where({ code }).first());
+    return !!(await this.allowedCodes()
+      .whereIn('code', eligibilityCodeForms(code))
+      .first());
   }
 
   /** oracle: internal/service/request.go:203-215 */
@@ -790,8 +802,8 @@ export class RequestService {
   ): Promise<RequestResult> {
     await this.owned(email, id);
     const now = this.now();
-    const n = await inPool(this.knex, trx =>
-      trx('license_requests')
+    const n = await inPool(this.knex, async trx => {
+      const changed = await trx('license_requests')
         .where({ id, status: 'DIRECTORY_KO' })
         .update({
           status: 'PENDING_ADMIN',
@@ -801,14 +813,18 @@ export class RequestService {
           escalation_project: body.project,
           escalation_comment: body.comment || null,
           updated_at: now,
-        }),
-    );
+        });
+      // Recorded with the escalation, sent after the answer.
+      if (changed === 1) await this.options.adminAlerts?.escalated(trx, id);
+      return changed;
+    });
     if (n !== 1) throw conflict('This request cannot be escalated anymore.');
     await this.options.notifier.notify(
       'requestEscalated',
       { email, at: now },
       id,
     );
+    void this.options.adminAlerts?.kick();
     await this.hook('onEscalated', {
       requestId: id,
       userEmail: email,

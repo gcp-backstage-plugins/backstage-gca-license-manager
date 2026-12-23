@@ -7,7 +7,13 @@ import {
   mockServices,
   startTestBackend,
 } from '@backstage/backend-test-utils';
-import { createBackendModule } from '@backstage/backend-plugin-api';
+import {
+  coreServices,
+  createBackendModule,
+  createServiceFactory,
+  LoggerService,
+} from '@backstage/backend-plugin-api';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import {
   createSimulatedCloudIdentityGroupsClient,
@@ -16,8 +22,12 @@ import {
   gcpCoreServiceFactory,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  GcaApprovalHook,
+  gcaApprovalHookExtensionPoint,
   GcaEligibilityRule,
   gcaEligibilityRuleExtensionPoint,
+  GcaNotificationProvider,
+  gcaNotificationProviderExtensionPoint,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { Knex } from 'knex';
 import request from 'supertest';
@@ -36,6 +46,8 @@ export function fakeGoogle() {
     licensed: new Set<string>(),
     seats: 5,
     down: false,
+    /** HTTP status answered to `licensePool:assign`, when set. */
+    assignStatus: 0,
     /** HTTP status refusing every assignment, or the pool read. */
     refuseAssign: undefined as number | undefined,
     refusePool: undefined as number | undefined,
@@ -80,7 +92,8 @@ export function fakeGoogle() {
       const users: string[] = JSON.parse(String(init?.body)).usernames;
       state.assignCalls.push(...users);
       const status =
-        state.refuseAssign ??
+        state.assignStatus ||
+        state.refuseAssign ||
         users.map(u => state.refuseFor.get(u)).find(Boolean);
       if (status) return new Response('{}', { status });
       for (const u of users) state.licensed.add(u);
@@ -106,13 +119,20 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** E-mails the directory does not know. */
+    gone: new Set<string>(),
+    /** Attributes added to every account. */
+    attributes: {} as Record<string, string>,
+    /** The eligibility code of every account that has one. */
+    code: 'ENG1',
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
-    const attributes: Record<string, string> = {};
-    if (!state.noCode.has(email)) attributes.eligibilityCode = 'ENG1';
+    if (state.gone.has(email)) return undefined;
+    const attributes: Record<string, string> = { ...state.attributes };
+    if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
     const activity = state.noStatus.has(email) ? 'unknown' : 'active';
     return { email, activity: activity as 'active' | 'unknown', attributes };
   });
@@ -127,12 +147,25 @@ export interface StartOptions {
   directory?: 'gcp-core' | 'simulated';
   /** What obtaining a Google access token answers (default: a token). */
   accessToken?: () => Promise<string>;
-  /** `policy.eligibility.requireTrainingAttestation`. */
+  /** `policy.eligibility.requireTrainingAttestation`; left to `policy` or the default when absent. */
   training?: boolean;
-  /** The root logger of the started backend. */
-  logger?: ReturnType<typeof mockServices.logger.mock>;
+  /** `gcaLicenseManager.credentials.mode`; default the groups. */
+  credentials?: 'none';
   /** Adopter eligibility rules, installed as a module would. */
   rules?: GcaEligibilityRule[];
+  /** Lifecycle hooks, installed as a module would. */
+  hooks?: GcaApprovalHook[];
+  /** Permissions the policy refuses; every other one is allowed. */
+  denied?: string[];
+  logger?: LoggerService;
+  /** `gcaLicenseManager.policy`. */
+  policy?: any;
+  /** A notification provider, installed as a module would. */
+  notifications?: GcaNotificationProvider;
+  /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
+  config?: Record<string, unknown>;
+  /** Further catalog entities. */
+  entities?: Array<Record<string, any>>;
 }
 
 export async function startPlugin(
@@ -161,13 +194,35 @@ export async function startPlugin(
         moduleId: 'test-rules',
         register(env) {
           env.registerInit({
-            deps: { rules: gcaEligibilityRuleExtensionPoint },
-            async init({ rules }) {
+            deps: {
+              rules: gcaEligibilityRuleExtensionPoint,
+              hooks: gcaApprovalHookExtensionPoint,
+            },
+            async init({ rules, hooks }) {
               for (const rule of opts.rules ?? []) rules.addRule(rule);
+              for (const hook of opts.hooks ?? []) hooks.addHook(hook);
             },
           });
         },
       }),
+      ...(opts.notifications
+        ? [
+            createBackendModule({
+              pluginId: 'gca-license-manager',
+              moduleId: 'test-notifications',
+              register(env) {
+                env.registerInit({
+                  deps: {
+                    notifications: gcaNotificationProviderExtensionPoint,
+                  },
+                  async init({ notifications }) {
+                    notifications.setProvider(opts.notifications!);
+                  },
+                });
+              },
+            }),
+          ]
+        : []),
       gcpCoreServiceFactory({
         overrides: {
           auth,
@@ -176,14 +231,34 @@ export async function startPlugin(
         },
       }),
       catalogServiceMock.factory({
-        entities: [user('jane', ME), user('john', OTHER)],
+        entities: [
+          user('jane', ME),
+          user('john', OTHER),
+          ...((opts.entities ?? []) as any[]),
+        ],
       }),
       mockServices.database.mock({
         getClient: async () => opts.knex,
         migrations: { skip: false },
       }).factory,
       mockServices.scheduler.mock().factory,
-      ...(opts.logger ? [opts.logger.factory] : []),
+      mockServices.permissions.mock({
+        authorize: async requests =>
+          requests.map(r => ({
+            result: opts.denied?.includes(r.permission.name)
+              ? AuthorizeResult.DENY
+              : AuthorizeResult.ALLOW,
+          })),
+      }).factory,
+      ...(opts.logger
+        ? [
+            createServiceFactory({
+              service: coreServices.logger,
+              deps: {},
+              factory: () => opts.logger!,
+            }),
+          ]
+        : []),
       mockServices.rootConfig.factory({
         data: {
           gcpCore: {
@@ -193,13 +268,24 @@ export async function startPlugin(
           gcaLicenseManager: {
             shadowMode: Boolean(opts.shadow),
             gcp: { mode: 'live', billingAccountId: 'BA' },
-            credentials: { mode: 'cloud-identity-groups', groups: [GROUP] },
+            credentials:
+              opts.credentials === 'none'
+                ? { mode: 'none' }
+                : { mode: 'cloud-identity-groups', groups: [GROUP] },
             directory: { mode: opts.directory ?? 'gcp-core' },
-            policy: {
-              eligibility: {
-                requireTrainingAttestation: Boolean(opts.training),
-              },
-            },
+            ...(opts.policy ? { policy: opts.policy } : {}),
+            ...(opts.training === undefined
+              ? {}
+              : {
+                  policy: {
+                    ...opts.policy,
+                    eligibility: {
+                      ...opts.policy?.eligibility,
+                      requireTrainingAttestation: opts.training,
+                    },
+                  },
+                }),
+            ...opts.config,
           },
         },
       }),
@@ -217,6 +303,8 @@ export async function startPlugin(
     request(backend.server)
       .get(`${BASE}${path}`)
       .set('authorization', as(email));
+  /** Without credentials. */
+  const anonymous = () => request(backend.server);
   /** *Run now*, waiting while a run started by another job holds the lock. */
   const run = async (job: string) => {
     for (let i = 0; i < 100; i++) {
@@ -226,14 +314,18 @@ export async function startPlugin(
     }
     throw new Error(`job ${job} stayed locked`);
   };
-  /** A job may start another one in the background: the pool is left idle before the test drops its database. */
-  const stop = async () => {
+  /** Waits for the work the plugin does after it answered (the database pool idle). */
+  const settled = async () => {
     const { pool } = opts.knex.client;
     for (let idle = 0, i = 0; idle < 5 && i < 500; i++) {
       idle = pool.numUsed() + pool.numPendingAcquires() === 0 ? idle + 1 : 0;
       await new Promise(resolve => setTimeout(resolve, 10));
     }
+  };
+  /** A job may start another one in the background: the pool is left idle before the test drops its database. */
+  const stop = async () => {
+    await settled();
     await backend.stop();
   };
-  return { post, get, run, stop };
+  return { post, get, anonymous, run, stop, settled };
 }

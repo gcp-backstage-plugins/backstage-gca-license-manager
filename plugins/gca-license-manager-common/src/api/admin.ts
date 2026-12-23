@@ -1,0 +1,210 @@
+/** Payloads of the administration REST API `/api/gca-license-manager/v1/admin/*` (spec §9.2). */
+import { z } from 'zod';
+import type { RequestStatus } from '../engine/domain';
+import { cleanFreeText, ESCALATION_REASON_MAX } from './schemas';
+
+/** Most codes one call adds. */
+export const CODES_PER_CALL = 200;
+/** Longest eligibility code accepted in the allowlist. */
+export const CODE_MAX_LENGTH = 128;
+export const CODE_DESCRIPTION_MAX = 200;
+
+const count = (max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,9}$/, 'not a whole number')
+    .transform(Number)
+    .pipe(z.number().max(max));
+
+/** `limit` (50 by default) and `offset` of every administration list; anything else is refused. */
+export const pageQueryShape = (maxLimit: number) => ({
+  limit: count(maxLimit).pipe(z.number().min(1)).default(50),
+  offset: count(999_999_999).default(0),
+});
+
+/** `GET /v1/admin/allowlist`. */
+export const allowlistQuerySchema = z.strictObject(pageQueryShape(1000));
+
+/**
+ * `POST /v1/admin/allowlist`: one or several codes separated by commas, semicolons or white space
+ * (oracle: internal/service/admin.go:694-699), with one description.
+ */
+export const addCodesBodySchema = z.object({
+  codes: z.string(),
+  description: z
+    .string()
+    .transform(cleanFreeText)
+    .pipe(z.string().max(CODE_DESCRIPTION_MAX))
+    .default(''),
+});
+export type AddCodesBody = z.infer<typeof addCodesBodySchema>;
+
+/** What became of each code of a call, in the stored (lower-case) form. */
+export interface AddCodesResult {
+  added: string[];
+  /** Already in the list: left as they were. */
+  existing: string[];
+}
+
+export interface AllowedCode {
+  code: string;
+  description: string;
+  addedBy: string;
+  addedAt: string;
+  /** Active licenses whose holder's code this is. */
+  activeLicenses: number;
+  /** Seeded by the simulator and not counted by this setup: add it again to make it count. */
+  ignored: boolean;
+}
+
+/** `GET /v1/admin/allowlist?limit&offset`. */
+export interface AllowedCodesPage {
+  items: AllowedCode[];
+  total: number;
+  limit: number;
+  offset: number;
+  /** The plugin is live and no code of the list counts: nobody is approved automatically. */
+  noUsableCode: boolean;
+}
+
+/** `POST /v1/admin/allowlist/remove`: the codes to remove, compared without case. */
+export const removeCodesBodySchema = z.object({
+  codes: z.array(z.string()).min(1).max(CODES_PER_CALL),
+});
+export type RemoveCodesBody = z.infer<typeof removeCodesBodySchema>;
+
+export interface RemovedCode {
+  code: string;
+  /** Active licenses whose holder's code this is. */
+  activeLicenses: number;
+  /** Waiting and delayed requests checked with this code. */
+  waitingRequests: number;
+}
+
+/**
+ * What became of each code of a removal. Removing a code revokes nothing: the directory re-check flags the holders,
+ * and a waiting or delayed request is served as checked, unless no real directory had answered its check.
+ */
+export interface RemoveCodesResult {
+  removed: RemovedCode[];
+  notFound: string[];
+}
+
+/** Largest page of waiting requests. */
+export const APPROVALS_PAGE_MAX = 200;
+
+const facet = z
+  .string()
+  .min(1)
+  .max(254)
+  // eslint-disable-next-line no-control-regex
+  .regex(/^[^\u0000-\u001F\u007F]*$/, 'holds a control character');
+
+/**
+ * `GET /v1/admin/approvals`: paging, sort and filters of spec §5.1. An unknown parameter is refused.
+ */
+export const approvalsQuerySchema = z.strictObject({
+  ...pageQueryShape(APPROVALS_PAGE_MAX),
+  sort: z.enum(['escalatedAt', 'email', 'duration']).default('escalatedAt'),
+  order: z.enum(['asc', 'desc']).default('asc'),
+  /** Part of the requester's e-mail. */
+  search: facet.optional(),
+  source: z.enum(['portal', 'imported']).optional(),
+  directoryOutcome: z
+    .enum(['OK', 'FUNCTIONAL_KO', 'TECHNICAL_KO', 'NONE'])
+    .optional(),
+  accountType: z.enum(['internal', 'external']).optional(),
+  businessUnit: facet.optional(),
+  division: facet.optional(),
+  site: facet.optional(),
+  /** Requested duration code. */
+  duration: facet.optional(),
+  /** Escalation date range, both days included (UTC). */
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+});
+export type ApprovalsQuery = z.infer<typeof approvalsQuerySchema>;
+
+export interface ApprovalDecision {
+  decision: 'APPROVED' | 'REJECTED';
+  at: string;
+  by: string;
+  reason: string | null;
+}
+
+/** An escalated request as an administrator decides on it. `null` reads as *Not provided*. */
+export interface ApprovalRequest {
+  id: number;
+  userEmail: string;
+  /** The caller's own request. */
+  own: boolean;
+  status: RequestStatus;
+  /** `imported`: brought by an importer, without the form or a directory check of this plugin. */
+  source: 'portal' | 'imported';
+  duration: string;
+  escalatedAt: string | null;
+  escalation: {
+    orgUnit: string | null;
+    project: string | null;
+    reason: string | null;
+    comment: string | null;
+  };
+  /** The configured questions, then the other answers stored. */
+  answers: { id: string; label: string; value: string | null }[];
+  /** What the directory said at the check: nothing is looked up when the request is read. */
+  directory: {
+    outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO' | null;
+    reasonCode: string | null;
+    reason: string | null;
+    checkedAt: string | null;
+    /** When the account values below were answered; older than `checkedAt` after an outage. */
+    answeredAt: string | null;
+    status: string | null;
+    accountType: 'internal' | 'external' | null;
+    businessUnit: string | null;
+    division: string | null;
+    site: string | null;
+    eligibilityCode: string | null;
+  };
+  decision: ApprovalDecision | null;
+  /** Earlier requests of this user, and how many were rejected. */
+  previousRequests: number;
+  previousRejections: number;
+}
+
+/** `GET /v1/admin/approvals/:id`: with the latest earlier requests of the user. */
+export interface ApprovalDetail extends ApprovalRequest {
+  history: {
+    id: number;
+    status: RequestStatus;
+    createdAt: string;
+    duration: string;
+    decision: ApprovalDecision | null;
+    failureReason: string | null;
+  }[];
+}
+
+/** `GET /v1/admin/approvals`. */
+export interface ApprovalsPage {
+  items: ApprovalRequest[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */
+export const rejectBodySchema = z.object({
+  reason: z
+    .string()
+    .transform(cleanFreeText)
+    .pipe(
+      z
+        .string()
+        .min(1, 'the reason is required')
+        .max(
+          ESCALATION_REASON_MAX,
+          `at most ${ESCALATION_REASON_MAX} characters`,
+        ),
+    ),
+});
+export type RejectBody = z.infer<typeof rejectBodySchema>;

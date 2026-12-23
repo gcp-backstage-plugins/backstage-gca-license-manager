@@ -60,6 +60,11 @@ const FULFILLABLE: RequestStatus[] = [
   'BUFFERED',
 ];
 
+/** The current order changed under a fulfilment: nothing was recorded, it starts again on the new one. */
+const ORDER_SWITCHED = Symbol('order switched');
+/** Switches a single fulfilment follows before it goes to the buffer. */
+const ORDER_ATTEMPTS = 3;
+
 /** The request is not ready, or another worker holds it. */
 export class RequestClaimError extends Error {
   constructor(requestId: number) {
@@ -128,6 +133,7 @@ interface RequestRow {
   dir_checked_at: Date | null;
   admin_reservation: boolean;
   reserved_at: Date | null;
+  reserved_order: string | null;
   credentials_at: Date | null;
   queued_at: Date | null;
   buffered_at: Date | null;
@@ -232,7 +238,15 @@ export class FulfilmentService {
       // The last barrier of every path that assigns: the callers check again before they get here.
       if (!this.options.shadowMode && needsNewCheck(req))
         throw new UncheckedRequestError(requestId);
-      return await this.fulfil(req, opts);
+      for (let i = 0; i < ORDER_ATTEMPTS; i++) {
+        const result = await this.fulfil(req, opts);
+        if (result !== ORDER_SWITCHED) return result;
+      }
+      return await this.toBuffer(
+        req,
+        this.firstPendingStage(req),
+        new Error('the current order kept changing'),
+      );
     } finally {
       await this.knex('license_requests')
         .where({ id: requestId })
@@ -283,7 +297,7 @@ export class FulfilmentService {
   private async fulfil(
     req: RequestRow,
     opts: SubmitOptions,
-  ): Promise<FulfilResult> {
+  ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
     const id = Number(req.id);
     const email = req.user_email;
     const priority = opts.priority ?? PRIORITY_NORMAL;
@@ -299,29 +313,45 @@ export class FulfilmentService {
       .where({ is_current: true, state: 'ACTIVE' })
       .first();
     if (!current) return this.toQueue(req, priority);
+    // A seat reserved in the pool of a previous order says nothing about this one.
+    if (req.reserved_order && req.reserved_order !== current.id)
+      req.reserved_at = null;
 
     let alreadyLicensed = false;
     try {
       alreadyLicensed = await this.isLicensed(req, current.id);
     } catch (err) {
+      // A refusal from an order replaced meanwhile says nothing about the new one.
+      if (!isRetryable(err) && (await this.switchedFrom(current.id)))
+        return ORDER_SWITCHED;
       return this.failed(req, this.firstPendingStage(req), err, opts);
     }
     if (!alreadyLicensed && !req.reserved_at) {
-      let full: boolean;
+      let full: boolean | typeof ORDER_SWITCHED;
       try {
         full = await this.reserveSeat(req, current.id);
       } catch (err) {
         // A busy pool changes nothing: recording a buffer would itself need the lock (defect class 3).
         if (err instanceof PoolLockTimeoutError) throw err;
+        // A refusal from an order replaced meanwhile says nothing about the new one.
+        if (!isRetryable(err) && (await this.switchedFrom(current.id)))
+          return ORDER_SWITCHED;
         return this.failed(req, this.firstPendingStage(req), err, opts);
       }
+      if (full === ORDER_SWITCHED) return ORDER_SWITCHED;
       if (full) return this.toQueue(req, priority);
       req.reserved_at = this.now();
+      req.reserved_order = current.id;
     }
 
-    const provesAccess = !req.credentials_at && !alreadyLicensed;
+    // Both writes are made here, unless Google already licenses the user.
+    const provesAccess = !alreadyLicensed;
+    let stage: BufferStage = 'CREDENTIALS';
     try {
-      if (!req.credentials_at) {
+      // Always granted, also after an earlier attempt did (the grant is idempotent): the member may have been removed
+      // since, by the reconciliation while the request waited or by hand.
+      // Shadow mode writes nothing: a grant recorded before it is left as it is.
+      if (!req.credentials_at || !this.options.shadowMode) {
         await this.write(
           'gca.credentials.grant',
           email,
@@ -329,6 +359,9 @@ export class FulfilmentService {
           'CREDENTIALS',
           () => this.options.credentials.grantAccess(email),
         );
+      }
+      stage = 'LICENSE';
+      if (!req.credentials_at) {
         req.credentials_at = this.now();
         await this.knex('license_requests').where({ id }).update({
           credentials_at: req.credentials_at,
@@ -345,13 +378,15 @@ export class FulfilmentService {
         );
       }
     } catch (err) {
-      const stage: BufferStage =
-        err instanceof ShadowSkipped ? err.stage : this.firstPendingStage(req);
+      if (err instanceof ShadowSkipped) stage = err.stage;
       if (err instanceof ShadowSkipped)
         return {
           ...(await this.fail(req, stage, err)),
           message: SHADOW_FAILURE_MESSAGE,
         };
+      // A refusal from an order replaced meanwhile says nothing about the new one.
+      if (!isRetryable(err) && (await this.switchedFrom(current.id)))
+        return ORDER_SWITCHED;
       return this.failed(req, stage, err, opts);
     }
     return this.persist(req, current.id, provesAccess, opts.actor);
@@ -491,6 +526,17 @@ export class FulfilmentService {
     if (!r.executed) throw new ShadowSkipped(stage);
   }
 
+  /** Whether another order than this one is current (read inside `trx` when the caller holds the pool lock). */
+  private async switchedFrom(
+    subscriptionId: string,
+    trx?: Knex.Transaction,
+  ): Promise<boolean> {
+    const current = await (trx ?? this.knex)('subscriptions')
+      .where({ is_current: true })
+      .first('id');
+    return !!current && current.id !== subscriptionId;
+  }
+
   /**
    * The critical section: true when the pool is full. Google's counter and the live reservations are read under the
    * pool lock, in the transaction that records the reservation (defect class 3). Throws a retryable error when the
@@ -499,11 +545,12 @@ export class FulfilmentService {
   private async reserveSeat(
     req: RequestRow,
     subscriptionId: string,
-  ): Promise<boolean> {
+  ): Promise<boolean | typeof ORDER_SWITCHED> {
     const requestId = Number(req.id);
     return inPool(
       this.knex,
       async trx => {
+        if (await this.switchedFrom(subscriptionId, trx)) return ORDER_SWITCHED;
         // Defect class 4: while anyone waits, a free seat goes to the head of the waiting list (served by the
         // queue job), never to a newcomer. A queued or buffered request is the one being served.
         if (req.status !== 'QUEUED' && req.status !== 'BUFFERED') {
@@ -522,9 +569,11 @@ export class FulfilmentService {
           )) <= 0
         )
           return true;
-        await trx('license_requests')
-          .where({ id: requestId })
-          .update({ reserved_at: this.now(), updated_at: this.now() });
+        await trx('license_requests').where({ id: requestId }).update({
+          reserved_at: this.now(),
+          reserved_order: subscriptionId,
+          updated_at: this.now(),
+        });
         return false;
       },
       this.options.lockWaitMs,
@@ -536,7 +585,7 @@ export class FulfilmentService {
     subscriptionId: string,
     provesAccess: boolean,
     actor?: string,
-  ): Promise<FulfilResult> {
+  ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
     const id = Number(req.id);
     const now = this.now();
     const days = this.options.durations.find(
@@ -550,6 +599,9 @@ export class FulfilmentService {
     else if (approved) assignedBy = req.decision_by;
     const assignmentId = await this.knex.transaction(async trx => {
       await lockPool(trx);
+      // The order switch migrates the licenses under this lock: a record written now on a replaced order would
+      // never be moved (issue #46). The oracle has the same window (internal/service/fulfil.go:73-160 at 1cb8855).
+      if (await this.switchedFrom(subscriptionId, trx)) return undefined;
       // A stale active record (deviation) is closed first (oracle: internal/service/fulfil.go:139-145).
       await trx('license_assignments')
         .where({ user_email: req.user_email })
@@ -601,6 +653,7 @@ export class FulfilmentService {
       }
       return aid;
     });
+    if (assignmentId === undefined) return ORDER_SWITCHED;
     return {
       outcome: 'ASSIGNED',
       requestId: id,
@@ -635,6 +688,8 @@ export class FulfilmentService {
       await this.transition(trx, id, {
         status: 'QUEUED',
         reserved_at: null,
+        // Nothing keeps a waiting person in the group: the step is to be done again.
+        credentials_at: null,
         queued_at: trx.raw('coalesce(queued_at, ?)', [now]),
         updated_at: now,
       });
