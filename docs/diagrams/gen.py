@@ -186,7 +186,7 @@ def functional(dark):
     active = step(5, "License active\nshown with its end date,\nrenewable near the end", "green")
     purge = step(6, "Hourly purge\nremoves expired\nand unused licenses", "gray")
 
-    admin = side(0, "Administrators, REST API only\nmanage the authorised codes,\nread or reject escalations", "violet")
+    admin = side(0, "Administrators, admin pages\nmanage the authorised codes,\napprove or reject escalations", "violet")
     refused = side(1, "Not eligible\nthe reason is shown,\nthe developer may escalate", "red")
     queue = side(2, "Waiting list\nposition shown,\nserved in order by a job", "teal")
     closed = side(3, "Nothing is written\nthe request is closed,\nthe developer is told", "red", stroke="stop", width=4)
@@ -221,7 +221,7 @@ def functional(dark):
     up = right + rw / 2
     s.arrow([(up, row(1)), (up, row(0) + h)], start=refused, end=admin)
     s.text(up + 14, row(0) + h + 17, "escalate", size=18)
-    s.note(right, row(0) + h + 9, "approval:\nnot built yet", size=16, color="stop")
+    s.note(right, row(0) + h + 9, "approved: it joins\nthe seat check", size=16)
     lane = right + rw + 34
     s.arrow([(gap, row(6) + 50), (lane, row(6) + 50), (lane, row(2) + 50), (right + rw, row(2) + 50)], start=purge, end=queue)
     s.text(gap + 24, row(6) + 18, "freed seat: the list is served now", size=18)
@@ -237,7 +237,7 @@ def architecture(dark):
 
     app = s.box(40, 104, 860, 80, "Adopter's Backstage app\nadds the two plugins, and its own modules if needed", "none", dashed=True)
     plugins = s.frame(40, 240, 860, 500, "plugins/")
-    front = s.box(60, 290, 390, 104, "gca-license-manager/  (frontend)\nMy License page, REST client", "blue", size=19)
+    front = s.box(60, 290, 390, 104, "gca-license-manager/  (frontend)\nMy License and admin pages, client", "blue", size=19)
     back = s.box(
         60,
         468,
