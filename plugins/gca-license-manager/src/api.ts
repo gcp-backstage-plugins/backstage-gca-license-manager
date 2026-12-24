@@ -1,7 +1,8 @@
 /**
- * REST client of the backend's end-user routes (`/api/gca-license-manager/v1/me/*`, spec §9.2), through the
- * discovery and the authenticated fetch of the host app. Errors carry the code of the gcp-core error envelope
- * `{ error: { code, message } }`, `HTTP_<status>` without one, or `NETWORK` when the backend was not reached.
+ * REST client of the backend's end-user and administration routes (`/api/gca-license-manager/v1/me/*` and
+ * `/v1/admin/*`, spec §9.2), through the discovery and the authenticated fetch of the host app. Errors carry the code
+ * and details of the gcp-core error envelope `{ error: { code, message, details? } }`, `HTTP_<status>` without one,
+ * or `NETWORK` when the backend was not reached.
  */
 import {
   createApiRef,
@@ -9,10 +10,14 @@ import {
   FetchApi,
 } from '@backstage/core-plugin-api';
 import {
+  AddCodesResult,
+  AdminCapabilities,
+  AllowedCodesPage,
   DirectoryCheckBody,
   EscalateBody,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
   MeStatus,
+  RemoveCodesResult,
   RenewBody,
   RequestResult,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
@@ -27,6 +32,16 @@ export interface GcaLicenseManagerApi {
   withdraw(requestId: number): Promise<RequestResult>;
   leaveQueue(): Promise<RequestResult>;
   renew(body: RenewBody): Promise<RequestResult>;
+  /** Which administration views to offer to the signed-in user. */
+  getCapabilities(): Promise<AdminCapabilities>;
+  /** A page of the authorised eligibility codes. */
+  listCodes(page: { limit: number; offset: number }): Promise<AllowedCodesPage>;
+  /** One or several codes as typed; one invalid code rejects them all. */
+  addCodes(body: {
+    codes: string;
+    description: string;
+  }): Promise<AddCodesResult>;
+  removeCodes(codes: string[]): Promise<RemoveCodesResult>;
 }
 
 /** @public */
@@ -40,6 +55,7 @@ export class GcaApiError extends Error {
     readonly code: string,
     message: string,
     readonly status?: number,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message);
     this.name = 'GcaApiError';
@@ -87,6 +103,30 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
     return this.post('/v1/me/renew', body);
   }
 
+  getCapabilities(): Promise<AdminCapabilities> {
+    return this.call('/v1/admin/capabilities');
+  }
+
+  listCodes(page: {
+    limit: number;
+    offset: number;
+  }): Promise<AllowedCodesPage> {
+    return this.call(
+      `/v1/admin/allowlist?limit=${page.limit}&offset=${page.offset}`,
+    );
+  }
+
+  addCodes(body: {
+    codes: string;
+    description: string;
+  }): Promise<AddCodesResult> {
+    return this.post('/v1/admin/allowlist', body);
+  }
+
+  removeCodes(codes: string[]): Promise<RemoveCodesResult> {
+    return this.post('/v1/admin/allowlist/remove', { codes });
+  }
+
   private post<T>(path: string, body: unknown): Promise<T> {
     return this.call(path, {
       method: 'POST',
@@ -111,14 +151,16 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
     if (res.ok) return (await res.json()) as T;
     let code = `HTTP_${res.status}`;
     let message = res.statusText || code;
+    let details: Record<string, unknown> | undefined;
     try {
       const body = await res.json();
       if (typeof body?.error?.code === 'string') code = body.error.code;
       if (typeof body?.error?.message === 'string')
         message = body.error.message;
+      details = body?.error?.details;
     } catch {
       // Not the JSON envelope: the HTTP status is the code.
     }
-    throw new GcaApiError(code, message, res.status);
+    throw new GcaApiError(code, message, res.status, details);
   }
 }

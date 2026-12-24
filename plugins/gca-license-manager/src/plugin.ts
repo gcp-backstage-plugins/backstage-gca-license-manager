@@ -35,14 +35,14 @@ const gcaLicenseManagerApi = ApiBlueprint.make({
     ),
 });
 
-const myLicensePage = PageBlueprint.make({
+const gcaLicensePage = PageBlueprint.make({
   params: {
     path: GCA_LICENSE_MANAGER_PATH,
     routeRef: rootRouteRef,
     title: 'GCA licenses',
     loader: () =>
-      import('./components/MyLicensePage').then(m =>
-        createElement(m.MyLicensePage),
+      import('./components/GcaLicensePlugin').then(m =>
+        createElement(m.GcaLicensePlugin),
       ),
   },
 });
@@ -56,7 +56,7 @@ export const gcaLicenseManagerPlugin = createFrontendPlugin({
   pluginId: GCA_LICENSE_MANAGER_PLUGIN_ID,
   info: { packageJson: () => import('../package.json') },
   routes: { root: rootRouteRef },
-  extensions: [gcaLicenseManagerApi, myLicensePage],
+  extensions: [gcaLicenseManagerApi, gcaLicensePage],
 });
 
 const legacyRootRouteRef = createLegacyRouteRef({
@@ -84,7 +84,8 @@ export const gcaLicenseManagerLegacyPlugin = createPlugin({
 });
 
 /**
- * The *My License* page for the legacy frontend system: mount it at `/gca-licenses` in the app's routes.
+ * The page of the plugin (*My license*, and the administration for those who may) for the legacy frontend system:
+ * mount it at `/gca-licenses` in the app's routes.
  *
  * @public
  */
@@ -92,7 +93,7 @@ export const GcaLicenseManagerPage = gcaLicenseManagerLegacyPlugin.provide(
   createRoutableExtension({
     name: 'GcaLicenseManagerPage',
     component: () =>
-      import('./components/MyLicensePage').then(m => m.MyLicensePage),
+      import('./components/GcaLicensePlugin').then(m => m.GcaLicensePlugin),
     mountPoint: legacyRootRouteRef,
   }),
 );

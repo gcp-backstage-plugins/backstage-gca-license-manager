@@ -1,5 +1,10 @@
 // Frontend wiring of the GCA license manager. Template file: not compiled by this repository.
 //
+// Both systems: the pages use Backstage UI, whose style sheet the app loads once, in packages/app/src/index.tsx (apps
+// created by create-app on Backstage 1.57 already do):
+//
+//    import '@backstage/ui/css/styles.css';
+//
 // 1) New frontend system (packages/app/src/App.tsx): the plugin is discovered from the package once it is a
 //    dependency of packages/app, or added explicitly:
 import { createApp } from '@backstage/frontend-defaults';
@@ -8,7 +13,8 @@ import gcaLicenseManagerPlugin from '@gcp-backstage/backstage-plugin-gca-license
 export const app = createApp({
   features: [gcaLicenseManagerPlugin],
 });
-//    The plugin adds its REST client and the My License page at /gca-licenses (spec §4.1). To serve the page under
+//    The plugin adds its REST client and its page at /gca-licenses (spec §4.1): My license, and the Administration
+//    (?view=admin) for the holders of an administration permission. To serve the page under
 //    another path, configure the page extension in app-config.yaml:
 //
 //    app:

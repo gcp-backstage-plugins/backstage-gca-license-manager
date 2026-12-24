@@ -39,7 +39,7 @@ const LABELS: Record<StepId, string> = {
   details: 'Usage details',
   directory: 'Directory & eligibility check',
   admin: 'Admin validation',
-  credentials: 'Target credentials',
+  credentials: 'Project access',
   license: 'License assignment',
   email: 'Confirmation notification',
 };

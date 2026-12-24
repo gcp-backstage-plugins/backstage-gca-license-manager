@@ -51,12 +51,13 @@ describeWithDatabase('access group health (PostgreSQL 16)', () => {
       assigned_at: new Date(Date.now() - 10 * day),
       expires_at: new Date(Date.now() + 80 * day),
     });
-    const access = async () => {
+    const license = async () => {
       const res = await plugin.get('/me/status');
       expect(res.status).toBe(200);
-      return res.body.activeLicense.credentials as string;
+      return res.body.activeLicense;
     };
-    return { groups, calls, access };
+    const access = async () => (await license()).credentials as string;
+    return { groups, calls, license, access };
   }
 
   it('present: OK, one call for several displays', async () => {
@@ -85,15 +86,24 @@ describeWithDatabase('access group health (PostgreSQL 16)', () => {
   });
 
   it.each([
-    { name: 'shadow mode', opts: { shadow: true }, shown: 'UNKNOWN' },
+    {
+      name: 'shadow mode',
+      opts: { shadow: true },
+      shown: 'UNKNOWN',
+      managed: true,
+    },
     {
       name: '`credentials.mode: none`',
       opts: { credentials: 'none' as const },
       shown: 'OK',
+      managed: false,
     },
-  ])('$name: Google is not asked ($shown)', async ({ opts, shown }) => {
+  ])('$name: Google is not asked ($shown)', async ({ opts, shown, managed }) => {
     const s = await setup(opts, false);
-    expect(await s.access()).toBe(shown);
+    expect(await s.license()).toMatchObject({
+      credentials: shown,
+      credentialsManaged: managed,
+    });
     expect(s.calls).not.toHaveBeenCalled();
   });
 });

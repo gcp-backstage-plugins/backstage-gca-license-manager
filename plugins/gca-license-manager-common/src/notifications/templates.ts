@@ -128,7 +128,7 @@ function requestFailed(v: NotificationVars): [string, string[]] {
         v.stage
           ? ` (step: ${
               v.stage === 'CREDENTIALS'
-                ? 'cloud credentials'
+                ? 'project access'
                 : 'license assignment'
             })`
           : ''
@@ -213,9 +213,7 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         'Your Gemini Code Assist request is delayed',
         [
           `Google did not answer in time (${
-            v.stage === 'CREDENTIALS'
-              ? 'cloud credentials'
-              : 'license assignment'
+            v.stage === 'CREDENTIALS' ? 'project access' : 'license assignment'
           }). Your request keeps its seat and is retried automatically.`,
         ],
       ];
