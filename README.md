@@ -48,10 +48,45 @@ core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in
 
 ## How it works
 
-![Architecture (pre-alpha, not released): the frontend plugin calls the backend plugin over HTTPS; the backend stores intent, dates and history in PostgreSQL 16, runs the pure engines of the common package, exposes extension points through the node package, calls the Consumer Procurement API through a shadow boundary, and uses the gcp-core service for auth, directory lookups and Cloud Identity group changes](docs/diagrams/architecture.svg)
+### The path of a request
 
-<!-- Source: docs/diagrams/architecture.json → `python3 .harness/scripts/diagrams-render.py` → .excalidraw (scene,
-     editable on excalidraw.com) and .svg. Commit the three files together. Banner and social preview:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/functional-dark.svg">
+  <img src="docs/diagrams/functional.svg" width="100%" alt="Path of a license request: the developer fills in the My License form, the directory check refuses or accepts, a seat is reserved or the request joins the waiting list, shadow mode (the default) closes the request without writing, live mode adds the user to the access groups then assigns the license, with a recovery buffer on timeouts; an hourly purge frees seats for the waiting list">
+</picture>
+
+| Step | What happens |
+|---|---|
+| Request | On *My License*, the developer attests the training, picks a duration and answers the questions |
+| Directory check | Account status, format and authorisation of the eligibility code, business unit, then the adopter's own rules. A directory that does not answer is not a refusal: the developer tries again |
+| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators read and reject escalations and manage the authorised codes through the REST API; there is no admin page and **no approval yet** |
+| Seat check | The developer submits the accepted request. It gets a seat when one is free in the Google pool and nobody is waiting; otherwise it joins the **waiting list**, which a job serves in order |
+| Shadow mode check | **On by default**: nothing is written to Google, the request is closed and the developer is told; requests already waiting stay in the list |
+| Two writes to Google | In live mode: the user joins the access groups, then the license is assigned. After a timeout, a 429 or a 5xx, the request goes to the **recovery buffer**, keeps its seat, and a job tries again |
+| License active | *My License* shows the end date; renewal opens a configurable time before it |
+| Hourly purge | In live mode, removes expired licenses and those without recent use (never an admin reservation for lack of use), then has the waiting list served at once |
+
+### What it is made of
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+  <img src="docs/diagrams/architecture.svg" width="100%" alt="Architecture (pre-alpha): the adopter's Backstage app adds the frontend and backend plugins; the frontend calls the backend over REST; both import the common package; the backend offers the extension points of the node package to the adopter's modules, stores its data in PostgreSQL, calls the Google Consumer Procurement API in live mode only, and reaches Cloud Identity groups, the user directory and e-mail through gcp-core">
+</picture>
+
+| Part | Role | Talks to |
+|---|---|---|
+| `plugins/gca-license-manager` | Frontend: the *My License* page and its REST client | The backend, as the signed-in user; imports `-common` |
+| `plugins/gca-license-manager-backend` | REST API, scheduled jobs, Google client and its simulator, database migrations | PostgreSQL, Google, gcp-core; imports `-common`, offers the extension points of `-node` |
+| `plugins/gca-license-manager-common` | Contracts, permissions, configuration reader, pure engines, e-mail texts | No service: a pure library |
+| `plugins/gca-license-manager-node` | Extension points: directory, eligibility rules, access, usage, notifications, approval hooks, external grants (registered, not read yet) | Used by the adopter's modules |
+| PostgreSQL | Requests, licenses, waiting list, buffer, audit log | |
+| Google Consumer Procurement API | Orders and licenses, only with `gcp.mode: live`; the default is a simulator | |
+| [gcp-core](https://github.com/gcp-backstage-plugins/backstage-gcp-core) | Sibling repository, pinned to a commit: authentication, shadow writes, UI kit | Cloud Identity groups, the user directory, e-mail (simulated or only logged by default) |
+| `templates/` | Adopter kit: configuration, wiring, Terraform, CI jobs | |
+| `.github/workflows/` | CI: repository checks, build and tests | |
+| `.harness/` | Vendored Belayline: method and checks | |
+
+<!-- Diagrams: edit docs/diagrams/gen.py, then follow docs/diagrams/README.md. Banner and social preview:
      docs/assets/*.html rendered to PNG with Playwright (1280×320 and 1280×640, SUITE.md §8). -->
 
 ## Progress
