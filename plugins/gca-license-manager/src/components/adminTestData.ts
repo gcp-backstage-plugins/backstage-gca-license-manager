@@ -60,6 +60,7 @@ export const approval = (
   status: 'PENDING_ADMIN',
   source: 'portal',
   duration: '1M',
+  renewal: null,
   escalatedAt: '2030-03-02T09:00:00.000Z',
   expiresAt: '2030-03-17T09:00:00.000Z',
   escalation: {

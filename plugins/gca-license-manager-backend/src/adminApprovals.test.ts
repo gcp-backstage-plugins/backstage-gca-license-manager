@@ -112,6 +112,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
       status: 'PENDING_ADMIN',
       source: 'portal',
       duration: '1M',
+      renewal: null,
       escalatedAt: expect.any(String),
       escalation: { ...ESCALATION, comment: null },
       answers: [
@@ -303,6 +304,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect(res.body).toMatchObject({
       own: true,
       source: 'imported',
+      renewal: null,
       escalatedAt: null,
       escalation: { orgUnit: null, project: null, reason: null },
       answers: [],

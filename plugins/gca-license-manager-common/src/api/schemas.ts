@@ -113,6 +113,17 @@ export function validateAnswers(
   return { answers };
 }
 
+/**
+ * The state of a renewal that was not accepted at once: refused by the checks, waiting for an administrator, then
+ * decided or expired. Refused, rejected or expired, the license is as it was.
+ */
+export type RenewalOutcome =
+  | 'REFUSED'
+  | 'PENDING_ADMIN'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED';
+
 /** Response of `GET /v1/me/status` (spec §4.3): everything the *My License* page renders. Dates are ISO strings. */
 export interface MeStatus {
   email: string;
@@ -143,6 +154,13 @@ export interface MeStatus {
     credentials: 'OK' | 'MISSING' | 'UNKNOWN';
     /** `false`: the portal provisions no access and checks none; `credentials` then says nothing. */
     credentialsManaged?: boolean;
+    /** The last renewal request about this license; absent when there is nothing to say of it. */
+    renewalRequest?: NonNullable<MeStatus['request']> & {
+      outcome: RenewalOutcome;
+      decidedAt: string | null;
+      decidedBy: string | null;
+      decisionReason: string | null;
+    };
   };
   request?: {
     id: number;
