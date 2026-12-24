@@ -49,6 +49,10 @@ export interface SubmitOptions {
   endIfAboutOne?: boolean;
   /** Claim the request only while it is in one of these statuses. */
   from?: RequestStatus[];
+  /** Google already licenses the user (read just before): the license is only recorded, whatever the last check. */
+  knownLicensed?: boolean;
+  /** Written with the claim, in one transaction: the decision of whoever asked for this run. */
+  claimAudit?: Parameters<AuditLog['append']>[0];
 }
 
 /** How long a worker's claim on a request lasts (a crashed worker frees it after this). */
@@ -235,12 +239,16 @@ export class FulfilmentService {
    * (queue served) or BUFFERED (retry).
    */
   async submit(requestId: number, opts: SubmitOptions): Promise<FulfilResult> {
-    const req = await this.claim(requestId, opts.from);
+    const req = await this.claim(requestId, opts.from, opts.claimAudit);
     if (!req) throw new RequestClaimError(requestId);
     try {
       this.checkTarget(req, opts.actor);
       // The last barrier of every path that assigns: the callers check again before they get here.
-      if (!this.options.shadowMode && needsNewCheck(req))
+      if (
+        !this.options.shadowMode &&
+        !opts.knownLicensed &&
+        needsNewCheck(req)
+      )
         throw new UncheckedRequestError(requestId);
       for (let i = 0; i < ORDER_ATTEMPTS; i++) {
         const result = await this.fulfil(req, opts);
@@ -279,9 +287,23 @@ export class FulfilmentService {
   private async claim(
     requestId: number,
     from: RequestStatus[] = FULFILLABLE,
+    audit?: SubmitOptions['claimAudit'],
+  ): Promise<RequestRow | undefined> {
+    if (!audit) return this.claimIn(this.knex, requestId, from);
+    return this.knex.transaction(async trx => {
+      const row = await this.claimIn(trx, requestId, from);
+      if (row) await auditIn(trx).append(audit);
+      return row;
+    });
+  }
+
+  private async claimIn(
+    db: Knex,
+    requestId: number,
+    from: RequestStatus[],
   ): Promise<RequestRow | undefined> {
     const now = this.now();
-    const rows: RequestRow[] = await this.knex('license_requests')
+    const rows: RequestRow[] = await db('license_requests')
       .where({ id: requestId })
       .whereIn('status', from)
       .where(q =>
@@ -329,7 +351,8 @@ export class FulfilmentService {
 
     let alreadyLicensed = false;
     try {
-      alreadyLicensed = await this.isLicensed(req, current.id);
+      alreadyLicensed =
+        opts.knownLicensed || (await this.isLicensed(req, current.id));
     } catch (err) {
       // A refusal from an order replaced meanwhile says nothing about the new one.
       if (!isRetryable(err) && (await this.switchedFrom(current.id)))

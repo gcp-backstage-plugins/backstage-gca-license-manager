@@ -7,6 +7,7 @@ import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-lice
 import type { ReactNode } from 'react';
 import { CodesView } from './CodesView';
 import { RequestsView } from './RequestsView';
+import { WaitingView } from './WaitingView';
 
 export interface AdminSection {
   id: string;
@@ -36,6 +37,12 @@ export const ADMIN_SECTIONS: AdminSection[] = [
         rejectionEmail={c.rejectionEmail}
       />
     ),
+  },
+  {
+    id: 'waiting',
+    label: 'Waiting list',
+    permission: gcaPermissions.queueManage.name,
+    render: c => <WaitingView shadowMode={c.shadowMode} />,
   },
 ];
 

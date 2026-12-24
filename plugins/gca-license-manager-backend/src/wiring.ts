@@ -26,6 +26,7 @@ import {
   createApiCallRecorder,
   instrumentProcurement,
 } from './procurement/telemetry';
+import type { EntryDeps } from './service/adminClose';
 import { AllowlistService } from './service/allowlist';
 import { ApprovalsService } from './service/approvals';
 import {
@@ -63,6 +64,8 @@ export interface GcaServices {
   approvals: ApprovalsService;
   /** E-mails sent after the fact; `alert` tells the administrators. */
   adminAlerts: NoticeOutbox;
+  /** What the administration of the waiting list and of the recovery buffer needs. */
+  entries: EntryDeps & { directorySource: string };
   recordCall: ApiCallRecorder;
 }
 
@@ -264,7 +267,21 @@ export function createGcaServices(opts: {
       now: opts.now,
     }),
   });
+  const entries = {
+    knex,
+    config,
+    fulfilment,
+    requests,
+    procurement,
+    credentials,
+    audit,
+    notices: adminAlerts,
+    logger,
+    now: opts.now,
+    directorySource,
+  };
   return {
+    entries,
     procurement,
     directory,
     credentials,

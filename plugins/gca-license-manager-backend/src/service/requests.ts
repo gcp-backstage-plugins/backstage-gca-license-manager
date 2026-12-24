@@ -78,6 +78,8 @@ const TECHNICAL_FAILURE_MESSAGE =
   'A technical error prevented the assignment. Please contact an administrator.';
 export const EXPIRED_MESSAGE =
   'Your last request expired: no administrator decided on it in time. You can submit a new one.';
+const closedByAdministrator = (reason: string) =>
+  `An administrator closed your last request: ${reason} You can submit a new one.`;
 const CORRECT_RECORD =
   'Have your directory record corrected, then check your eligibility again.';
 const CAN_ESCALATE = 'You can escalate your request to an administrator.';
@@ -408,6 +410,8 @@ export class RequestService {
         ? SHADOW_FAILURE_MESSAGE
         : TECHNICAL_FAILURE_MESSAGE;
     if (latest?.status === 'EXPIRED') out.lastFailure = EXPIRED_MESSAGE;
+    if (latest?.status === 'ABANDONED' && latest.closed_by)
+      out.lastFailure = closedByAdministrator(latest.close_reason);
     return out;
   }
 

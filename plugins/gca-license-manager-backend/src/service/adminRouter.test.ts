@@ -13,6 +13,7 @@ function app(result: AuthorizeResult) {
   const list = jest.fn(async () => ({ items: [] }));
   const router = createAdminRouter({
     allowlist: { list } as any,
+    waiting: {} as any,
     approvals: {} as any,
     httpAuth: mockServices.httpAuth(),
     permissions: mockServices.permissions.mock({

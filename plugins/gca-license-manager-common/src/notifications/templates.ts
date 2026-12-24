@@ -26,6 +26,7 @@ export const GCA_EVENTS = [
   'adminNewEscalation',
   'requestFailed',
   'adminAccessRefused',
+  'requestCancelled',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
 
@@ -56,6 +57,8 @@ export interface NotificationVars {
   requestId?: number;
   /** The request asks to extend a license that is still active; `expiresAt` is its end. */
   renewal?: boolean;
+  /** The closed request was delayed (recovery buffer), not in the waiting list. */
+  delayed?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
   /** The last administrator alert of this kind sent to this address within the hour. */
@@ -318,6 +321,19 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         [
           `Your license was removed by ${v.actor ?? 'an administrator'}.`,
           v.reason ? `Reason: ${v.reason}` : '',
+        ],
+      ];
+    case 'requestCancelled':
+      return [
+        'Your Gemini Code Assist request was closed',
+        [
+          `${v.actor ?? 'An administrator'} ${
+            v.delayed
+              ? 'closed your delayed request'
+              : 'removed your request from the waiting list'
+          }.`,
+          `Reason: ${v.reason ?? ''}`,
+          'You can submit a new request from the portal.',
         ],
       ];
     case 'requestFailed':

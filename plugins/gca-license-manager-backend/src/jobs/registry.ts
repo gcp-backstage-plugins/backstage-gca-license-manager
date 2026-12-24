@@ -25,6 +25,8 @@ export function registerGcaJobs(opts: {
   extensions: GcaExtensions;
   logger: LoggerService;
 }): {
+  /** Serves the waiting list now, in the background: a seat was freed or given back. */
+  kickQueue(by: string): void;
   /** Waits for the queue runs started after a freed seat (tests, shutdown). */
   settled(): Promise<void>;
 } {
@@ -155,6 +157,7 @@ export function registerGcaJobs(opts: {
     }),
   );
   return {
+    kickQueue: by => kickQueue(by)(),
     settled: async () => {
       while (kicks.size > 0) await Promise.all([...kicks]);
     },

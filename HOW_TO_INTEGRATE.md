@@ -92,9 +92,9 @@ checked again and whose user is absent is **not** closed: it keeps its place wit
 again at each run, and is flagged with the reason `ACCOUNT_NOT_FOUND` (a `queue` run also lists its number under
 `checkFailed`). A kept request holds no seat (a retry takes one again; a buffered one first asks Google whether the
 license was already assigned). Only a waiting request keeps a reserved seat, when Google already licenses the user or
-cannot be asked. It is logged once, when first flagged. **No administrator action reaches a waiting or buffered request
-yet** (#99): today the administrator can only add the missing `User` entity to the catalog, and a later run serves the
-request, if the code is allowed and a seat is free. A live plugin on it starts, with a warning. Automatic revocation of
+cannot be asked. It is logged once, when first flagged. An administrator can
+[remove such a waiting request](#the-waiting-list); else, add the missing `User` entity to the catalog, and a later run
+serves the request, if the code is allowed and a seat is free. A live plugin on it starts, with a warning. Automatic revocation of
 leavers needs a real directory, and is not built yet (#44). A directory provider of your own module of the extension
 point is also accepted.
 
@@ -244,8 +244,8 @@ owners refuse a MANAGER membership for the backend identity.
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
 `packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the _My License_ page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
-route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
-permission of one of its views sees an *Administration* link there (today the authorised codes,
+route you choose in the legacy one). The same page holds the _Administration_ (`?view=admin`): a user who holds the
+permission of one of its views sees an _Administration_ link there (today the authorised codes,
 `gca.admin.allowlist.manage`), the others do not, and a direct visit tells them so. The page asks
 `GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
 The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
@@ -281,8 +281,9 @@ install (a commit of `master`, or the one of the pull request you were asked to 
   ```
 
   Without it, `yarn build:all` or `yarn start` can stop, with or without this plugin, with `TypeError: Cannot read
-  properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
+properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
   `@backstage/cli-module-*` releases that the 0.36 CLI cannot load. Remove the line when you move to 1.58.
+
 - **`git`** is needed wherever `yarn install` runs, the image build included: in `packages/backend/Dockerfile` of a new
   application, add `git ca-certificates` to the `apt-get install` line, else the image build stops (`spawn git ENOENT`).
 - **First install.** Yarn builds each package from its repository and prints nothing meanwhile: allow several minutes.
@@ -299,6 +300,7 @@ install (a commit of `master`, or the one of the pull request you were asked to 
         user: ${POSTGRES_USER}
         password: ${POSTGRES_PASSWORD}
   ```
+
 - **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
   (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
   2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
@@ -341,11 +343,11 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 **To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's
 root `package.json` at the new commit, run `yarn install`; database migrations run when the backend starts.
 
-| What you see | What to do |
-| --- | --- |
-| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
-| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
-| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
+| What you see                                                                                    | What to do                                                                 |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`)               | A line of step 1 is missing: add the one for the package the message names |
+| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above                           |
+| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed`       | The errors are above that line; check the commit you pinned passed CI      |
 
 **To try it without cloud access**: configure PostgreSQL (above) and copy the `gcaLicenseManager` block of Phase 2 as it is: everything is simulated,
 in shadow mode, and no `gcpCore` block is needed. The _My license_ page answers once the signed-in user's `User`
@@ -534,7 +536,7 @@ An invalid pattern or rule, or a misspelt key under `accounts` or in a rule, sto
 ### Eligibility codes
 
 A request is approved automatically only if the directory gives its user a code of the plugin's list of authorised
-codes. Administrators manage that list in the *Administration* of the plugin page (view *Approved codes*) or through
+codes. Administrators manage that list in the _Administration_ of the plugin page (view _Approved codes_) or through
 the REST API; both need the Backstage permission `gca.admin.allowlist.manage`.
 
 **Do**: grant that permission in your permission policy to the group of the license administrators only, then add the
@@ -583,12 +585,12 @@ codes are there.
 ### Escalated requests
 
 A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
-with the permission `gca.admin.approvals.manage` decide on them in the *Administration* of the plugin page (view
-*Escalated requests*, `?view=admin&section=requests`) or through the REST API below.
+with the permission `gca.admin.approvals.manage` decide on them in the _Administration_ of the plugin page (view
+_Escalated requests_, `?view=admin&section=requests`) or through the REST API below.
 
 The view lists the waiting requests with filters (no search by e-mail: no address goes into a URL), opens one by its
-id, and offers *Approve* (with the duration asked or another one of `policy.durations`) and *Reject* (with a reason the
-requester reads). In shadow mode it offers *Reject* only. The line about free seats comes from the administrator's own
+id, and offers _Approve_ (with the duration asked or another one of `policy.durations`) and _Reject_ (with a reason the
+requester reads). In shadow mode it offers _Reject_ only. The line about free seats comes from the administrator's own
 `/v1/me/status`: without `gca.license.self.read`, or while Google cannot be read, it says they are not known.
 A renewal (below) is marked as one, with the day its license runs out: approving it extends that license, so no seat and
 no waiting list are mentioned. Once that license has ended, the view says that an approval gives a new one.
@@ -704,6 +706,27 @@ training is not attested again.
 eligible today, exceptions included, are refused at their next renewal and have to escalate: tell your
 administrators. A migration adds two columns to `license_requests`; replicas of the previous version keep renewing
 without checks until they are replaced.
+
+### The waiting list
+
+The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
+
+- `GET /api/gca-license-manager/v1/admin/queue` lists the waiting requests in the order they are served. `position` is
+  the one the user reads; `servingPosition` counts only those that can be served now, `null` for a request passed over
+  (and in shadow mode, where nobody is served). `waitingFor` says why: `seat`, `check-failed`, `not-in-catalog`,
+  `no-code`, `google-refused` (it keeps its turn) or `shadow-mode`. Paging: `limit` (50 by default, at most 200) and
+  `offset`. Filters: `waitingFor`, `priorityClass` (`normal`, `delayed`, `rollover`, `admin-reservation`) and `source`
+  (`portal`, `imported`, `admin`, `subscription-change`). There is no search by e-mail, which would put an address in a
+  URL.
+- `GET .../v1/admin/queue.csv` takes the same filters and gives every matching row.
+- `DELETE .../v1/admin/queue/<id>` with `{"reason": "..."}` (required, at most 1000 characters) removes a request. The
+  requester reads the reason on _My License_ and in the `requestCancelled` e-mail, and may ask again. The seat it held
+  is given back, and the group access of a plain member without a license is taken back. `404` for an unknown entry,
+  `409` for one already served or gone, or being processed by a job or another administrator, `503` when Google cannot
+  say whether it already gave the license. Keep your proxy from dropping the body of a `DELETE`.
+- A request that had a seat once is looked up at Google first. When Google licenses its user, nothing is closed: the
+  license is recorded (`outcome: LICENSED`).
+- Shadow mode: removals work, nothing is written at Google and nothing is e-mailed.
 
 ### Start checks of a live plugin
 

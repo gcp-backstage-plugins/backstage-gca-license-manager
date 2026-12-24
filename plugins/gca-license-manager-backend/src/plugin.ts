@@ -33,6 +33,7 @@ import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
 import { createAdminRouter } from './service/adminRouter';
 import { createMeRouter } from './service/meRouter';
+import { WaitingService } from './service/waiting';
 import { createGcaServices, seedSimulation } from './wiring';
 
 /**
@@ -277,7 +278,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         });
         // Each run is locked and recorded in job_runs.
         const runner = new JobRunner({ knex, logger });
-        registerGcaJobs({
+        const jobs = registerGcaJobs({
           runner,
           knex,
           config: settings.config,
@@ -300,6 +301,10 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           createAdminRouter({
             allowlist: services.allowlist,
             approvals: services.approvals,
+            waiting: new WaitingService({
+              ...services.entries,
+              onSeatFreed: () => jobs.kickQueue('admin'),
+            }),
             httpAuth,
             permissions,
             identity,

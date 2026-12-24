@@ -96,12 +96,26 @@ describe('the Administration entry', () => {
     await render(
       adminApi({
         getCapabilities: jest.fn(async () =>
-          capabilities({ permissions: ['gca.admin.queue.manage'] }),
+          capabilities({ permissions: ['gca.admin.licenses.manage'] }),
         ),
       }),
     );
     await screen.findByRole('heading', { name: 'My license' });
     expect(administration()).toBeNull();
+  });
+
+  it('offers the waiting list to who manages it', async () => {
+    await render(
+      adminApi({
+        getCapabilities: jest.fn(async () =>
+          capabilities({ permissions: ['gca.admin.queue.manage'] }),
+        ),
+      }),
+      '/?view=admin',
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Waiting list' }),
+    ).toBeInTheDocument();
   });
 
   it('refuses a direct visit clearly, without calling any administration route', async () => {
