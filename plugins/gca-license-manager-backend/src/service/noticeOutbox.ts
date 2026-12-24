@@ -24,6 +24,7 @@ import { Knex } from 'knex';
 import type { AdminRoster } from './adminRoster';
 import { logged } from './logged';
 import type { Notifier } from './notifier';
+import { renewalVars } from './renewal';
 
 export const NOTICE_DAYS = 7;
 export const ALERTS_PER_HOUR = 10;
@@ -153,6 +154,7 @@ export class NoticeOutbox {
           project: r.escalation_project ?? undefined,
           reason: r.escalation_reason ?? undefined,
           comment: r.escalation_comment ?? undefined,
+          ...(await renewalVars(trx, r)),
         },
         requestId,
       ),
@@ -367,6 +369,9 @@ export class NoticeOutbox {
    */
   private async stale(row: Row) {
     if (row.attempts === 0) return false;
+    // An approved renewal is done at once: its e-mail stays to be sent.
+    if (row.event_type === 'requestApproved' && row.vars_json.renewal)
+      return false;
     const current: Partial<Record<GcaEvent, string[]>> = {
       adminNewEscalation: ['PENDING_ADMIN'],
       requestApproved: ['QUEUED', 'BUFFERED'],
@@ -464,6 +469,7 @@ export class NoticeOutbox {
       {
         ...vars,
         at: new Date(vars.at),
+        expiresAt: vars.expiresAt && new Date(vars.expiresAt),
         email: row.recipient,
         toAdmin: admin,
         lastAlert: admin && sent === ALERTS_PER_HOUR - 1,

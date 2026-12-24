@@ -261,6 +261,167 @@ describe('MyLicensePage', () => {
     expect(a.getStatus).toHaveBeenCalledTimes(2);
   });
 
+  // Issue #95: the refusal, the escalation and the outcome of a renewal, within the Active state.
+  describe('ACTIVE: a renewal that was not accepted at once', () => {
+    const UNTIL = 'Your license is unchanged: it ends on 2030-03-20.';
+    const asked = {
+      id: 12,
+      status: 'DIRECTORY_KO' as const,
+      createdAt: '2030-03-09T09:00:00Z',
+      durationCode: '3M',
+      answers: {},
+      trainingAck: false,
+      dirReasonCode: 'CODE_NOT_ALLOWED',
+      dirReason: 'Your eligibility code is not in the list.',
+      canEscalate: true,
+      escalationBlocked: null,
+      escalation: null,
+      failureReason: null,
+      decidedAt: null,
+      decidedBy: null,
+      decisionReason: null,
+    };
+    type Renewal = NonNullable<
+      NonNullable<MeStatus['activeLicense']>['renewalRequest']
+    >;
+    const active = (renewalRequest: Partial<Renewal>) =>
+      status({
+        state: 'ACTIVE',
+        activeLicense: {
+          ...LICENSE,
+          expiresAt: '2030-03-20T09:00:00Z',
+          renewable: true,
+          renewalRequest: {
+            ...asked,
+            outcome: 'REFUSED',
+            ...renewalRequest,
+          },
+        },
+      });
+    const button = (name: string) => screen.queryByRole('button', { name });
+
+    it('refused: the reason, the escalation form, and the license unchanged', async () => {
+      const escalate = jest.fn(async () => ({
+        requestId: 12,
+        outcome: 'PENDING_ADMIN' as const,
+        message: 'Sent.',
+      }));
+      await render(api(active({}), { escalate }));
+      expect(
+        screen.getByText('Your renewal was not accepted automatically'),
+      ).toBeInTheDocument();
+      expect(screen.getByText(asked.dirReason)).toBeInTheDocument();
+      expect(screen.getByText(UNTIL)).toBeInTheDocument();
+      expect(
+        screen.getByText('For support: CODE_NOT_ALLOWED'),
+      ).toBeInTheDocument();
+      expect(button('Renew')).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/Organizational unit/), {
+        target: { value: 'Unit A' },
+      });
+      fireEvent.change(screen.getByLabelText(/^Project/), {
+        target: { value: 'Project B' },
+      });
+      fireEvent.change(screen.getByLabelText(/Justification/), {
+        target: { value: 'I still need it for the migration' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Escalate' }));
+      await waitFor(() =>
+        expect(escalate).toHaveBeenCalledWith(12, {
+          orgUnit: 'Unit A',
+          project: 'Project B',
+          reason: 'I still need it for the migration',
+        }),
+      );
+    });
+
+    it('refused for a person the directory no longer has: no escalation', async () => {
+      await render(
+        api(active({ canEscalate: false, escalationBlocked: 'record' })),
+      );
+      expect(button('Escalate')).toBeNull();
+      expect(
+        screen.getByText(/Have your directory record corrected/),
+      ).toBeInTheDocument();
+    });
+
+    it('refused: can be withdrawn', async () => {
+      const withdraw = jest.fn(async () => ({
+        requestId: 12,
+        outcome: 'ABANDONED' as const,
+        message: 'Closed.',
+      }));
+      await render(api(active({}), { withdraw }));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Withdraw the renewal request' }),
+      );
+      await waitFor(() => expect(withdraw).toHaveBeenCalledWith(12));
+    });
+
+    it('waiting for an administrator: no second attempt', async () => {
+      await render(
+        api(
+          active({
+            outcome: 'PENDING_ADMIN',
+            status: 'PENDING_ADMIN',
+            escalation: {
+              orgUnit: 'Unit A',
+              project: 'Project B',
+              reason: 'Still needed',
+            },
+          }),
+        ),
+      );
+      expect(
+        screen.getByText('Your renewal is waiting for an administrator'),
+      ).toBeInTheDocument();
+      expect(screen.getByText(UNTIL)).toBeInTheDocument();
+      expect(screen.getByText('Still needed')).toBeInTheDocument();
+      expect(button('Renew')).toBeNull();
+      expect(button('Escalate')).toBeNull();
+    });
+
+    it.each([
+      [
+        'REJECTED' as const,
+        'An administrator rejected your renewal',
+        { decidedBy: 'alice@example.com', decisionReason: 'Not this year' },
+        ['alice@example.com: Not this year'],
+      ],
+      [
+        'EXPIRED' as const,
+        'No administrator decided on your renewal in time',
+        {},
+        [],
+      ],
+    ])(
+      '%s: the outcome, the license unchanged',
+      async (outcome, title, decided, also) => {
+        await render(api(active({ outcome, status: outcome, ...decided })));
+        for (const text of [title, UNTIL, ...also])
+          expect(screen.getByText(text)).toBeInTheDocument();
+        expect(button('Renew')).toBeInTheDocument();
+      },
+    );
+
+    it('approved: who approved it', async () => {
+      await render(
+        api(
+          active({
+            outcome: 'APPROVED',
+            status: 'ASSIGNED',
+            decidedBy: 'alice@example.com',
+          }),
+        ),
+      );
+      expect(
+        screen.getByText(
+          'Your renewal was approved by alice@example.com: your license now ends on 2030-03-20.',
+        ),
+      ).toBeInTheDocument();
+    });
+  });
+
   it.each([
     ['OK', 'Present', /There is nothing to do\./],
     [
@@ -1158,5 +1319,35 @@ describe('MyLicensePage', () => {
       duration: '3M',
       answers: { project: 'Billing revamp' },
     });
+  });
+
+  // Review of #137: a refusal is not announced in the colour of a success.
+  it.each([
+    ['RENEWED', 'success'],
+    ['DIRECTORY_KO', 'warning'],
+    ['DIRECTORY_UNAVAILABLE', 'warning'],
+    ['QUEUED', 'info'],
+    ['FAILED', 'danger'],
+  ] as const)('shows the answer %s as %s', async (outcome, colour) => {
+    const renew = jest.fn(async () => ({
+      requestId: 5,
+      outcome,
+      message: 'The answer of the server.',
+    }));
+    await render(
+      api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: { ...LICENSE, renewable: true },
+        }),
+        { renew },
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
+    const notice = await screen.findByText('The answer of the server.');
+    expect(notice.closest('[role="status"]')).toHaveAttribute(
+      'data-status',
+      colour,
+    );
   });
 });

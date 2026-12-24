@@ -70,6 +70,11 @@ describeWithDatabase('started plugin, live (PostgreSQL 16)', () => {
 
   it('POST /v1/me/renew reads its body', async () => {
     const { post } = await start();
+    // A renewal is checked like a request: the code of the directory must be allowed.
+    await db.knex('allowed_eligibility_codes').insert({
+      code: 'eng1',
+      added_by: 'admin@example.com',
+    });
     const day = 24 * 60 * 60 * 1000;
     const id = await insert('license_assignments', {
       user_email: ME,

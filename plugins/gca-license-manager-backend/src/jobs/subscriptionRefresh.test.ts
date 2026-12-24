@@ -756,6 +756,60 @@ describeWithDatabase(
       ]);
     });
 
+    it('gives no group access to a holder whose license ended while the run revoked others', async () => {
+      const s = await setup({ seats: 5 });
+      await s.job();
+      await s.grant('anna.kept@example.com');
+      await s.groups.addMember(GROUP, 'stray.member@example.com');
+      await s.groups.removeMember(GROUP, 'anna.kept@example.com');
+      const remove = s.groups.removeMember.bind(s.groups);
+      s.groups.removeMember = async (group, email) => {
+        await db
+          .knex('license_assignments')
+          .update({ ended_at: now, end_reason: 'EXPIRED' });
+        return remove(group, email);
+      };
+
+      expect(await s.job()).toMatchObject({
+        credentials: { revoked: 1, granted: 0, failed: 0 },
+      });
+      expect(await s.members()).toEqual([]);
+    });
+
+    it('leaves the group to a requeued holder who is served before their access is revoked', async () => {
+      const s = await setup({ seats: 5 });
+      await s.job();
+      await s.grant('used.user@example.com', { last_usage_at: ago(HOUR) });
+      await s.grant('a.idle@example.com');
+      await s.grant('b.idle@example.com');
+      const next = s.procurement.renew({ seats: 1, start: ago(HOUR) });
+      const remove = s.groups.removeMember.bind(s.groups);
+      let served: string | undefined;
+      s.groups.removeMember = async (group, email) => {
+        if (!served) {
+          served =
+            email === 'a.idle@example.com'
+              ? 'b.idle@example.com'
+              : 'a.idle@example.com';
+          // What the queue job records when it serves them.
+          await db.knex('license_assignments').insert({
+            user_email: served,
+            subscription_id: next,
+            source: 'AUTO',
+            duration_code: '1M',
+            assigned_at: now,
+            expires_at: new Date(now.getTime() + 20 * DAY),
+          });
+        }
+        return remove(group, email);
+      };
+
+      await s.job();
+
+      expect(served).toBeDefined();
+      expect(await s.members()).toContain(served);
+    });
+
     it('reports the credentials changes it would make in shadow mode, without making them', async () => {
       const s = await setup({ seats: 5, shadowMode: true });
       await s.job();
