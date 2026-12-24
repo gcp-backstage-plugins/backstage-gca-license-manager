@@ -46,6 +46,8 @@ export interface NotificationVars {
   /** Whom an administrator alert is about, and what they typed to escalate. */
   requester?: string;
   external?: boolean;
+  /** The `policy.accounts` settings that made the requester external or unconfirmed: keys, never values. */
+  externalSettings?: string;
   checkReason?: string;
   orgUnit?: string;
   project?: string;
@@ -78,6 +80,7 @@ function adminEscalation(v: NotificationVars): [string, string[]] {
         v.external ? ' (external account)' : ''
       } escalated a Gemini Code Assist license request.`,
       `Why not automatic: ${inline(v.checkReason) || 'Not provided'}`,
+      ...(v.externalSettings ? [`Setting: ${inline(v.externalSettings)}`] : []),
       `Organization unit: ${inline(v.orgUnit) || 'Not provided'}`,
       `Project: ${inline(v.project) || 'Not provided'}`,
       'Reason:',

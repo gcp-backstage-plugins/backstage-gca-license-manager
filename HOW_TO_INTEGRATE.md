@@ -325,6 +325,112 @@ Nobody waits for these e-mails: they are written in the database, then sent in t
 tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
 `buffer-retry` run, so keep one of them enabled.
 
+### External accounts
+
+An external account (contractor) is never approved automatically: its user can escalate to the administrators. **Stop
+and ask the operator** how the organization marks external accounts, on the address, in the directory, or both. An
+account is external as soon as **one** pattern or **one** rule matches. With nothing set, only a directory flag named
+`isExternal` is read.
+
+```yaml
+gcaLicenseManager:
+  policy:
+    accounts:
+      externalEmailSuffix: '.ext' # optional: the local part ends with it (name.ext@example.com)
+      externalEmailPatterns:
+        - '*.external@*' # local part ending with .external
+        - '*@*.external.example.com' # any subdomain of external.example.com
+        - '*@partner.example.com' # one domain
+      externalDirectoryRules:
+        - attribute: employeeType
+          values: [contractor, intern] # any of these: external
+          internalValues: [employee] # optional: any other value, or none, goes to an administrator
+        - attribute: affiliation
+          values: [partner]
+```
+
+A rule reads an attribute that the directory source **declares**: gcp-core returns only the attributes of its
+`fields.attributes`, and a rule naming another one gets no value. With the rules above, keep in the block of your source
+([Setting up a directory source](#setting-up-a-directory-source)):
+
+```yaml
+gcpCore:
+  directory:
+    mode: http
+    http:
+      url: https://directory.example.com/api/people/{email}
+      authType: bearer
+      token: ${DIRECTORY_TOKEN}
+      fields:
+        active: employment.status
+        activeValues: [active]
+        inactiveValues: [terminated]
+        attributes:
+          eligibilityCode: job.code
+          employeeType: employment.type # the left-hand name is the rule's `attribute`
+          affiliation: employment.affiliation
+```
+
+With `ldap` the right-hand side is the LDAP attribute (`employeeType: employeeType`), with `google-workspace` the path
+in the user (`customSchemas.<schema-name>.<field-name>`), with `catalog` the labels of the `User` entity are the
+attributes.
+
+**One value per attribute.** gcp-core reads a single value: a **list** in the answer of the HTTP API or of Google
+Workspace, even of one item, and an LDAP attribute with several values, are dropped, and the rule gets no value. Such
+an account is read as internal with a warning, or goes to an administrator with `internalValues`. Have the source give
+one value (the mapped `isExternal` flag is read the same way). A directory module of your own may give a list in
+`rawAttributes`: every value is then looked at.
+
+**Patterns** cover the **whole address**, whatever the case. `*` is any run of characters, `.` and `@` included; every
+other character is itself. An address holds one `@`, so ending a pattern with `@*` keeps it on the local part, and
+starting it with `*@` keeps it on the domain:
+
+| Pattern                    | Matches                                                                                            | Does not match                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `*.ext*`                   | `john.ext@example.com`, **also** `john.extra@example.com` and `john@mail.external-company.example` | `john.text@example.com`          |
+| `*.ext@*`                  | `john.ext@example.com`                                                                             | `john.extra@example.com`         |
+| `*.external*@*`            | `jane.external2@example.com`                                                                       | `jane@mail.external.example.com` |
+| `*@*.external.example.com` | `jane@a.external.example.com`                                                                      | `jane@external.example.com`      |
+| `*.ext`                    | an address whose **domain** ends with `.ext`                                                       | `john.ext@example.com`           |
+
+Only `*` is special. **Regular expressions are not supported**: a pattern written as one (`regex:`, `\`, `(`, `)`,
+`[`, `]`, `{`, `}`, `|`, `,`, a leading `^`, `/`, `.*` or `.+`, a trailing `$` or `/`) stops the start with the
+wildcard form to write instead. So does a pattern that could match no address: neither `*` nor `@`, nothing on one side
+of the `@` (`@partner.example.com`: write `*@partner.example.com`), a domain or a name that starts or ends with a dot
+(`*@.partner.example.com`: write `*@*.partner.example.com`), quotes or `;` around or between patterns. The suffix is
+the same: the end of the part before the `@` only, without `*`, `@`, quotes or spaces inside. A tag in the
+address escapes a pattern that ends on the suffix: `john.ext+x@example.com` does not match `*.ext@*`; add `*.ext+*@*`
+if your mail system allows such tags. Accents match whatever their Unicode composition.
+
+**Directory rules** read the attributes of the account as the directory source returns them (gcp-core's `attributes`;
+a directory module of your own fills `rawAttributes`). The attribute name is exact; values are compared trimmed,
+whatever the case. The mapped `directory.fieldMapping.isExternal` flag keeps working: `true`, `yes` or `1` mean
+external.
+
+**A value nobody declared** (or a missing attribute):
+
+- the rules of an attribute without `internalValues` block nothing: the account is read as internal and the backend
+  logs one warning per value and day (per replica), naming the setting and never the value;
+- with `internalValues` (`docs/DECISIONS.md` › `accounts.internal-values`), the account is not
+  approved automatically (`EXTERNAL_STATUS_UNKNOWN`) and goes to an administrator if its user escalates, with the same
+  kind of warning. The simulated directory returns no attribute, so every simulated account is then unknown;
+  To send an unknown value of the `isExternal` flag to an administrator, add a rule on that attribute with
+  `values` and `internalValues`;
+- a value of the `isExternal` flag other than `true`, `yes`, `1`, `false`, `no` or `0` is warned about the same way.
+
+**What people see**: the requester reads a plain message. Administrators get the setting that matched
+(`policy.accounts.externalDirectoryRules[0] (employeeType)`) in the escalation e-mail and in the reason of the monthly
+directory re-check, never the directory value. The account type of an escalated request (shown and filtered by the
+approvals API) is what its check found; a request that no check judged is read from its address, by the suffix and the patterns.
+
+**After a change of these settings**, requests already waiting are served as they were checked, like a removed
+eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
+removed, and reserved licenses are not re-checked. A request validated but not yet submitted, whose address a pattern
+now covers, cannot be submitted: it has to be validated again. A request that no real directory had checked is checked
+with the current settings.
+
+An invalid pattern or rule, or a misspelt key under `accounts` or in a rule, stops the start and names the key.
+
 ### Eligibility codes
 
 A request is approved automatically only if the directory gives its user a code of the plugin's list of authorised

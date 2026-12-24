@@ -5,6 +5,7 @@
  * internal/service/request.go:169-188 and internal/policy/policy.go:273-290.
  * The oracle's "role code" is the spec's eligibility code (spec §8.1).
  */
+import { ExternalAccountPolicy, recogniseExternal } from './external';
 
 /** A directory answer (spec §8.1). */
 export interface DirectoryAccount {
@@ -23,9 +24,7 @@ export interface DirectoryAccount {
 }
 
 /** The `gcaLicenseManager.policy.accounts` and `.eligibility` settings the engine reads. */
-export interface EligibilityPolicy {
-  /** Suffix of the local part of an external account's e-mail; empty disables the rule. */
-  externalEmailSuffix?: string;
+export interface EligibilityPolicy extends ExternalAccountPolicy {
   allowedAccountStatuses: string[];
   /** Regular expression of a valid eligibility code; absent accepts any non-empty code. */
   codePattern?: string;
@@ -39,10 +38,13 @@ export interface EligibilityDecision {
   eligible: boolean;
   reasonCode?: EligibilityReasonCode | string;
   message?: string;
+  /** For administrators only: which settings decided; never a directory value. */
+  adminDetail?: string;
 }
 
 export const ELIGIBILITY_REASON_CODES = [
   'EXTERNAL_ACCOUNT',
+  'EXTERNAL_STATUS_UNKNOWN',
   'ACCOUNT_NOT_FOUND',
   'ACCOUNT_STATUS',
   'CODE_MISSING',
@@ -66,6 +68,9 @@ export interface EligibilityInput {
 export const EXTERNAL_ACCOUNT_MESSAGE =
   'External accounts are never approved automatically. You can escalate your request to an administrator.';
 
+export const EXTERNAL_UNKNOWN_MESSAGE =
+  'Your account could not be confirmed as internal, so it cannot be approved automatically. You can escalate your request to an administrator.';
+
 const refuse = (
   reasonCode: EligibilityReasonCode,
   message: string,
@@ -74,16 +79,6 @@ const refuse = (
   reasonCode,
   message,
 });
-
-/** Whether the local part of the e-mail ends with the suffix (oracle: internal/policy/policy.go:158-162). */
-export function isExternalEmail(
-  email: string,
-  suffix: string | undefined,
-): boolean {
-  const s = (suffix ?? '').toLowerCase();
-  const local = email.trim().toLowerCase().split('@')[0];
-  return s !== '' && local.endsWith(s);
-}
 
 /**
  * Whether the account status is one of the allowed ones, without case or surrounding spaces: a directory and a
@@ -123,8 +118,8 @@ export function eligibilityCodeForms(code: string): string[] {
 }
 
 /**
- * Applies the built-in rules in order: external account, directory presence, account status, code present,
- * code format, business unit, allowlist, training. The first failing rule gives the reason.
+ * Applies the built-in rules in order: external account (`recogniseExternal`), directory presence, account status,
+ * internal status not confirmed, code present, code format, business unit, allowlist, training. The first failing rule gives the reason.
  */
 export function evaluateEligibility(
   policy: EligibilityPolicy,
@@ -132,11 +127,12 @@ export function evaluateEligibility(
 ): EligibilityDecision {
   const { account } = input;
   // oracle: internal/service/request.go:172-174
-  if (
-    isExternalEmail(input.email, policy.externalEmailSuffix) ||
-    account?.isExternal === true
-  ) {
-    return refuse('EXTERNAL_ACCOUNT', EXTERNAL_ACCOUNT_MESSAGE);
+  const external = recogniseExternal(policy, input.email, account);
+  if (external.status === 'external') {
+    return {
+      ...refuse('EXTERNAL_ACCOUNT', EXTERNAL_ACCOUNT_MESSAGE),
+      adminDetail: external.matchedBy.join(', '),
+    };
   }
   // oracle: internal/service/request.go:161-162
   if (account === null) {
@@ -153,6 +149,12 @@ export function evaluateEligibility(
       'ACCOUNT_STATUS',
       `Your directory account status is ${JSON.stringify(account.status)}.`,
     );
+  }
+  if (external.status === 'unknown') {
+    return {
+      ...refuse('EXTERNAL_STATUS_UNKNOWN', EXTERNAL_UNKNOWN_MESSAGE),
+      adminDetail: external.unknownBy.join(', '),
+    };
   }
   const code = account.eligibilityCode ?? '';
   // oracle: internal/policy/policy.go:279-281

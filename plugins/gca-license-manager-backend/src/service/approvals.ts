@@ -11,6 +11,7 @@ import type {
   GcaConfig,
   RejectBody,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { recogniseExternal } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
   GcaLifecycleEvent,
@@ -229,23 +230,37 @@ export class ApprovalsService {
     return query;
   }
 
-  /** The suffix of the local part of an external address (spec §8.2), or what the directory said. */
-  private get externalSuffix() {
-    return this.options.config.policy.accounts.externalEmailSuffix.toLowerCase();
+  /**
+   * The account type is what the check stored (`recogniseExternal`: suffix, patterns, directory), shown and filtered
+   * alike. Only a request with no stored verdict (never checked, or checked by an earlier version) is read from the
+   * address, by the suffix and the patterns (spec §8.2).
+   */
+  private externalByAddress(email: string) {
+    const { accounts } = this.options.config.policy;
+    return recogniseExternal(accounts, email).status === 'external';
   }
 
   private accountType(query: Knex.QueryBuilder, type: 'internal' | 'external') {
-    const suffix = this.externalSuffix;
-    const bySuffix = suffix
-      ? this.options.knex.raw(
-          "right(split_part(user_email, '@', 1), char_length(?)) = ?",
-          [suffix, suffix],
-        )
-      : this.options.knex.raw('false');
+    const { externalEmailSuffix, externalEmailPatterns } =
+      this.options.config.policy.accounts;
+    const literal = (v: string) => v.replace(/[\\%_]/g, '\\$&');
+    const patterns = externalEmailPatterns.map(p =>
+      literal(p.trim().toLowerCase()).replace(/\*/g, '%'),
+    );
+    const suffix = externalEmailSuffix.trim().toLowerCase();
+    if (suffix !== '') patterns.push(`%${literal(suffix)}@%`);
+    // Both Unicode compositions, not `normalize()`: it needs a UTF-8 database.
+    const byAddress = this.options.knex.raw('lower(user_email) like any (?)', [
+      patterns.flatMap(p => [p.normalize('NFC'), p.normalize('NFD')]),
+    ]);
     const said = "dir_snapshot_json->>'isExternal'";
     if (type === 'external')
-      void query.where(q => q.where(bySuffix).orWhereRaw(`${said} = 'true'`));
-    else void query.whereNot(bySuffix).whereRaw(`${said} = 'false'`);
+      void query.where(q =>
+        q
+          .whereRaw(`${said} = 'true'`)
+          .orWhere(u => u.whereRaw(`${said} is null`).where(byAddress)),
+      );
+    else void query.whereRaw(`${said} = 'false'`);
   }
 
   private sorted(query: Knex.QueryBuilder, f: ApprovalsQuery) {
@@ -263,13 +278,11 @@ export class ApprovalsService {
 
   private toRequest(actor: string, r: Row): ApprovalRequest {
     const snapshot: Row | null = r.dir_snapshot_json;
-    const suffix = this.externalSuffix;
-    const external =
-      (suffix !== '' && r.user_email.split('@')[0].endsWith(suffix)) ||
-      snapshot?.isExternal === true;
+    const said: boolean | undefined =
+      snapshot?.isExternal ??
+      (this.externalByAddress(r.user_email) ? true : undefined);
     let accountType: 'internal' | 'external' | null = null;
-    if (external) accountType = 'external';
-    else if (snapshot?.isExternal === false) accountType = 'internal';
+    if (said !== undefined) accountType = said ? 'external' : 'internal';
     const answers: Record<string, string> = r.form_answers_json ?? {};
     const questions = this.options.config.policy.questions;
     const asked = new Set(questions.map(q => q.id));

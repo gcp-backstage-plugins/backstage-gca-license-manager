@@ -15,7 +15,8 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
   GcaEvent,
-  isExternalEmail,
+  ExternalAccountPolicy,
+  recogniseExternal,
   NotificationVars,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { Knex } from 'knex';
@@ -44,7 +45,7 @@ export interface NoticeOutboxOptions {
   notifier: Pick<Notifier, 'notify'>;
   roster: Pick<AdminRoster, 'read' | 'noRecipient'>;
   events: Record<GcaEvent, boolean>;
-  externalEmailSuffix: string;
+  externalAccounts: ExternalAccountPolicy;
   /** Days the journal is kept: nothing older is looked at. */
   retentionDays: number;
   /** How long a pass waits for one delivery (default `SEND_WAIT_MS`). */
@@ -124,6 +125,13 @@ export class NoticeOutbox {
   async escalated(trx: Knex.Transaction, requestId: number): Promise<void> {
     if (!this.options.events.adminNewEscalation) return;
     const r = await trx('license_requests').where({ id: requestId }).first();
+    // What the check found, with the directory's answer; the address alone for a request never checked.
+    const byEmail = recogniseExternal(
+      this.options.externalAccounts,
+      r.user_email,
+    );
+    const checked = r.dir_snapshot_json;
+    const settings: string[] = checked?.externalBy ?? byEmail.matchedBy;
     await this.insert(
       trx,
       this.row(
@@ -132,10 +140,9 @@ export class NoticeOutbox {
         {
           at: now(),
           requester: r.user_email,
-          external: isExternalEmail(
-            r.user_email,
-            this.options.externalEmailSuffix,
-          ),
+          external:
+            checked?.isExternal === true || byEmail.status === 'external',
+          externalSettings: settings.join(', ') || undefined,
           checkReason: r.dir_reason ?? undefined,
           orgUnit: r.escalation_org_unit ?? undefined,
           project: r.escalation_project ?? undefined,

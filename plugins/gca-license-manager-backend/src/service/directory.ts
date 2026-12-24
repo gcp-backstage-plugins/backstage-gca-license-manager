@@ -6,6 +6,8 @@
 import {
   DirectoryAccount,
   DirectoryField,
+  EXTERNAL_FLAG_VALUES,
+  INTERNAL_FLAG_VALUES,
   isAllowedAccountStatus,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { GcaDirectoryProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
@@ -122,6 +124,13 @@ function gcpCoreStatus(
 const str = (v: unknown) =>
   v === undefined || v === null || v === '' ? undefined : String(v);
 
+/** The mapped external flag as said by the directory; `undefined` for a missing or unknown value. */
+function externalFlag(value: unknown): boolean | undefined {
+  const v = str(value)?.trim().toLowerCase() ?? '';
+  if (EXTERNAL_FLAG_VALUES.includes(v)) return true;
+  return INTERNAL_FLAG_VALUES.includes(v) ? false : undefined;
+}
+
 /** Adapts gcp-core's `DirectoryProvider` (SUITE.md §4) with the configured attribute names. */
 export function fromGcpCoreDirectory(
   provider: DirectoryProvider,
@@ -146,13 +155,10 @@ export function fromGcpCoreDirectory(
           account.activity === 'inactive'
             ? 'INACTIVE'
             : str(a[mapping.status]) ?? gcpCoreStatus(account),
-        // Absent is not said: never read as internal.
-        isExternal:
-          str(a[mapping.isExternal]) === undefined
-            ? undefined
-            : ['true', 'yes', '1'].includes(
-                String(a[mapping.isExternal]).toLowerCase(),
-              ),
+        // Absent or unknown is not said: never read as internal.
+        isExternal: externalFlag(a[mapping.isExternal]),
+        // For the directory rules of `policy.accounts`; never stored or logged.
+        rawAttributes: a,
         eligibilityCode: str(a[mapping.eligibilityCode]),
         businessUnit: str(a[mapping.businessUnit]),
         division: str(a[mapping.division]),
