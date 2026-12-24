@@ -177,8 +177,10 @@ describeWithDatabase('JobRunner (PostgreSQL 16)', () => {
       r.register('purge', async () => {
         // Another session ends the backend that holds this job's advisory lock.
         await db.knex.raw(
+          // This test's database only: other suites hold advisory locks on the same server.
           `select pg_terminate_backend(pid) from pg_locks
-            where locktype = 'advisory' and granted and pid <> pg_backend_pid()`,
+            where locktype = 'advisory' and granted and pid <> pg_backend_pid()
+              and database = (select oid from pg_database where datname = current_database())`,
         );
         await new Promise(res => setTimeout(res, 200));
         return { expired: 1 };
