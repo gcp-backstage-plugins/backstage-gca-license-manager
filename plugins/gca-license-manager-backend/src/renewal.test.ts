@@ -772,5 +772,51 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
       expect(seen).toEqual([{ team: 'Blue' }]);
       expect(await ends()).toBe(before + 30 * DAY);
     });
+
+    // The purge reads Google after it read the licenses: what is extended meanwhile is not removed.
+    it.each(['renewal', 'approval'] as const)(
+      'is not removed by the purge that read it before its %s',
+      async way => {
+        const { plugin } = await holding();
+        const id = way === 'approval' ? await waiting(plugin) : 0;
+        const soon = new Date(Date.now() + 3000);
+        await db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({ expires_at: soon });
+        if (id)
+          await db
+            .knex('license_requests')
+            .where({ id })
+            .update({ renewal_expires_at: soon });
+        const google = jest.mocked(global.fetch);
+        const answer = google.getMockImplementation()!;
+        let extended: number | undefined;
+        google.mockImplementation(async (input, init) => {
+          if (
+            extended === undefined &&
+            String(input).includes('enumerateLicensedUsers')
+          ) {
+            extended = 0;
+            const res = await (id ? plugin.approve(id) : renew(plugin));
+            extended = res.status;
+            // The old end passes before Google answers.
+            await new Promise(resolve =>
+              setTimeout(resolve, soon.getTime() - Date.now() + 100),
+            );
+          }
+          return answer(input, init);
+        });
+
+        expect(await plugin.run('purge')).toMatchObject({
+          status: 'OK',
+          summary: { expired: 0, failed: 0 },
+        });
+        expect(extended).toBe(200);
+        expect(await ends()).toBe(soon.getTime() + 30 * DAY);
+        expect(plugin.google.licensed).toContain(OTHER);
+      },
+      30_000,
+    );
   });
 });

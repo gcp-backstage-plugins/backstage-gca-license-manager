@@ -655,6 +655,8 @@ export function createSubscriptionRefreshJob(
       logger.warn(`group roles not read after a requeue: ${String(e)}`);
     }
     for (const email of members) {
+      // Served again since the switch committed: their access stays.
+      if (await entitled(email)) continue;
       try {
         await guardedShadowWrite({
           shadowMode: opts.shadowMode,
@@ -905,8 +907,11 @@ export function createSubscriptionRefreshJob(
         if (await entitled(e)) await call('credentials.grant', e);
       }
     }
-    for (const e of plan.grant)
-      if (await call('credentials.grant', e)) granted++;
+    for (const e of plan.grant) {
+      // The license may have ended while the calls above waited.
+      if (!(await entitled(e))) kept++;
+      else if (await call('credentials.grant', e)) granted++;
+    }
     return {
       members: principals.length,
       revoked,
