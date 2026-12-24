@@ -209,7 +209,7 @@ const schema = z.object({
       reconcileMaxChangesPerRun: posInt(200),
     })
     .prefault({} as never),
-  // spec §8.1: `gcp-core` reads gcp-core's directory provider (catalog, http... per `gcpCore.directory.mode`).
+  // spec §8.1: `gcp-core` reads gcp-core's directory provider (http, ldap, google-workspace, catalog per `gcpCore.directory.mode`).
   directory: z
     .object({
       mode: z.enum(['gcp-core', 'simulated']).default('simulated'),

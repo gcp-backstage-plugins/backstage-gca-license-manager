@@ -166,12 +166,15 @@ export interface StartOptions {
   config?: Record<string, unknown>;
   /** Further catalog entities. */
   entities?: Array<Record<string, any>>;
+  /** `gcpCore.directory`: gcp-core's own source then answers, instead of the fake provider. */
+  coreDirectory?: Record<string, any>;
 }
 
 export async function startPlugin(
   opts: StartOptions,
   fakes: {
-    directory: ReturnType<typeof fakeDirectory>;
+    /** Unused with `coreDirectory`. */
+    directory?: ReturnType<typeof fakeDirectory>;
     groups: ReturnType<typeof createSimulatedCloudIdentityGroupsClient>;
   },
 ) {
@@ -226,7 +229,9 @@ export async function startPlugin(
       gcpCoreServiceFactory({
         overrides: {
           auth,
-          directory: fakes.directory.provider,
+          ...(opts.coreDirectory
+            ? {}
+            : { directory: fakes.directory!.provider }),
           clients: { cloudIdentityGroups: fakes.groups },
         },
       }),
@@ -264,6 +269,7 @@ export async function startPlugin(
           gcpCore: {
             shadowMode: Boolean(opts.shadow),
             clients: { mode: 'google' },
+            ...(opts.coreDirectory ? { directory: opts.coreDirectory } : {}),
           },
           gcaLicenseManager: {
             shadowMode: Boolean(opts.shadow),

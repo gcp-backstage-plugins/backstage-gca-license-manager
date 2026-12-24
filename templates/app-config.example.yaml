@@ -43,10 +43,11 @@ gcaLicenseManager:
     reconcileMaxChangesPerRun: 200
 
   directory:
-    # `gcp-core`: the directory of gcp-core (`gcpCore.directory.mode`: catalog | http | simulated, configured in the
-    # gcpCore block, SUITE.md §4); `simulated`: built-in simulator (e-mail markers of spec §11.2). A module registered
-    # through the directory extension point wins over both. Going live (`shadowMode: false`) without such a module:
-    # set `gcp-core` here and `gcpCore.directory.mode: catalog` or `http`, else the backend refuses to start.
+    # `gcp-core`: the directory of gcp-core (`gcpCore.directory.mode`: http | ldap | google-workspace | catalog |
+    # simulated, configured in the gcpCore block at the end of this file); `simulated`: built-in simulator (e-mail
+    # markers of spec §11.2). A module registered through the directory extension point wins over both. Going live
+    # (`shadowMode: false`) without such a module: set `gcp-core` here and a source that is not simulated in gcpCore,
+    # else the backend refuses to start. `catalog` is degraded: it cannot confirm that a person has left.
     mode: simulated
     timeoutMs: 5000 # lookup budget of a request (spec §4.5); a timeout is "directory unavailable", never a refusal
     # Names of the gcp-core account attributes for the spec §8.1 fields (default: the field name). An account without
@@ -185,3 +186,43 @@ gcaLicenseManager:
   roles:
     adminGroups: ['group:default/<admin-group>']
     superAdminGroups: ['group:default/<super-admin-group>']
+
+# The directory source read with `gcaLicenseManager.directory.mode: gcp-core`: uncomment one, and keep your other
+# `gcpCore` keys. What to obtain for each and how to test it: HOW_TO_INTEGRATE.md › Setting up a directory source.
+# The gcp-core attribute `eligibilityCode` feeds the eligibility check (or name yours in fieldMapping above).
+# gcpCore:
+#   directory:
+#     mode: ldap # LDAPS or StartTLS only, certificate always verified
+#     ldap:
+#       url: ldaps://ldap.example.com:636
+#       bindDn: cn=backstage-reader,ou=services,dc=example,dc=com # read-only, sees every person
+#       bindPassword: ${LDAP_BIND_PASSWORD}
+#       baseDn: ou=people,dc=example,dc=com
+#       departed: { baseDn: 'ou=departed,dc=example,dc=com' }
+#       fields:
+#         active: <status-attribute>
+#         activeValues: [active]
+#         inactiveValues: [terminated]
+#         attributes: { eligibilityCode: <code-attribute>, employeeType: employeeType }
+#
+#     mode: google-workspace # admin role Users > Read on the backend's service account
+#     googleWorkspace:
+#       customerId: <workspace-customer-id>
+#       domains: [example.com] # every domain and alias domain
+#       fields:
+#         attributes:
+#           eligibilityCode: customSchemas.<schema-name>.<field-name>
+#           employeeType: customSchemas.<schema-name>.<type-field-name>
+#
+#     mode: http
+#     http:
+#       url: https://directory.example.com/api/people/{email}
+#       authType: bearer
+#       token: ${DIRECTORY_TOKEN}
+#       fields:
+#         active: employment.status
+#         activeValues: [active]
+#         inactiveValues: [terminated]
+#         attributes: { eligibilityCode: job.code, employeeType: employment.type }
+#
+#     mode: catalog # degraded: `metadata.labels` of the User entities; an absent user is only "not found"

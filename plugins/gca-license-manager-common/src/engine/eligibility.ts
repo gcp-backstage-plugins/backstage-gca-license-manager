@@ -85,6 +85,18 @@ export function isExternalEmail(
   return s !== '' && local.endsWith(s);
 }
 
+/**
+ * Whether the account status is one of the allowed ones, without case or surrounding spaces: a directory and a
+ * configuration rarely agree on them. The one comparison of a status, everywhere.
+ */
+export function isAllowedAccountStatus(
+  status: string,
+  allowed: readonly string[],
+): boolean {
+  const s = status.trim().toUpperCase();
+  return allowed.some(a => a.trim().toUpperCase() === s);
+}
+
 /** Masks all but the first two and last two characters (oracle: internal/service/request.go:381-386). */
 export function maskEligibilityCode(code: string): string {
   const chars = Array.from(code);
@@ -133,8 +145,10 @@ export function evaluateEligibility(
       'Your account was not found in the enterprise directory.',
     );
   }
-  // oracle: internal/policy/policy.go:276-278
-  if (!policy.allowedAccountStatuses.includes(account.status)) {
+  // oracle: internal/policy/policy.go:276-278 (compared without case here)
+  if (
+    !isAllowedAccountStatus(account.status, policy.allowedAccountStatuses)
+  ) {
     return refuse(
       'ACCOUNT_STATUS',
       `Your directory account status is ${JSON.stringify(account.status)}.`,

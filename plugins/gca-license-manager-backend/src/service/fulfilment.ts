@@ -500,11 +500,57 @@ export class FulfilmentService {
     if (this.options.isLicensed)
       return this.options.isLicensed(subscriptionId, req.user_email);
     if (req.status !== 'BUFFERED') return false;
+    return this.googleLicenses(subscriptionId, req.user_email);
+  }
+
+  private async googleLicenses(
+    subscriptionId: string,
+    email: string,
+  ): Promise<boolean> {
     const users = await this.options.procurement.enumerateLicensedUsers(
       subscriptionId,
       'JOB',
     );
-    return users.some(u => u.email === req.user_email);
+    return users.some(u => u.email === email);
+  }
+
+  /**
+   * A request that a re-check keeps holds no seat: a retry takes one again. A buffered retry asks Google first
+   * (`isLicensed`) and records an assignment already made; a waiting one does not, so it keeps its seat when Google
+   * licenses the user or cannot answer.
+   */
+  async releaseReservation(requestId: number): Promise<void> {
+    const req = await this.knex('license_requests')
+      .where({ id: requestId })
+      .whereNotNull('reserved_at')
+      .whereNull('license_at')
+      .first('status', 'user_email');
+    if (!req) return;
+    const current = await this.knex('subscriptions')
+      .where({ is_current: true })
+      .first('id');
+    if (current && req.status !== 'BUFFERED') {
+      try {
+        if (await this.googleLicenses(current.id, req.user_email)) return;
+      } catch (e) {
+        this.options.logger.warn(
+          `request ${requestId} keeps its seat, licensed users not read: ${errorText(
+            e,
+          )}`,
+        );
+        return;
+      }
+    }
+    const now = this.now();
+    await inPool(this.knex, trx =>
+      trx('license_requests')
+        .where({ id: requestId, status: req.status })
+        .whereNull('license_at')
+        .where(q =>
+          q.whereNull('processing_until').orWhere('processing_until', '<', now),
+        )
+        .update({ reserved_at: null, updated_at: now }),
+    );
   }
 
   /** Guarded transition: only from a fulfillable status, else the transaction rolls back. */

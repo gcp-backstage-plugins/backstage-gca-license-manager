@@ -102,6 +102,9 @@ export interface RequestServiceOptions {
 
 type Row = Record<string, any>;
 
+const NOT_IN_CATALOG_REASON =
+  'Your account was not found in the catalog. Your request is kept until it is found again or an administrator decides.';
+
 interface Assessment {
   outcome: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO';
   decision: EligibilityDecision;
@@ -575,7 +578,9 @@ export class RequestService {
       };
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
-      this.options.logger.warn('enterprise directory unavailable');
+      this.options.logger.warn(
+        `enterprise directory unavailable: ${e.diagnosis}`,
+      );
       return {
         outcome: 'TECHNICAL_KO',
         decision: { eligible: true },
@@ -604,9 +609,16 @@ export class RequestService {
   /**
    * Before a job serves a waiting or buffered request on a live plugin: a check that no real directory answered is
    * done again. Refused: the request is closed with its reason, leaves the list and the user is told. Otherwise the
-   * request and its place are kept, also when the check itself fails.
+   * request and its place are kept, also when the check itself fails, but no seat stays reserved for it.
    */
   async recheckRequest(id: number): Promise<Recheck> {
+    const res = await this.checkAgain(id);
+    if (res.result === 'unchecked' || res.result === 'no-code')
+      await this.options.fulfilment.releaseReservation(id);
+    return res;
+  }
+
+  private async checkAgain(id: number): Promise<Recheck> {
     const kept = (result: Recheck['result'], answered = false): Recheck => ({
       result,
       answered,
@@ -649,6 +661,27 @@ export class RequestService {
     const answered = !external;
     const now = this.now();
     const refused = checked.outcome === 'FUNCTIONAL_KO';
+    // docs/DECISIONS.md `directory.sources`: the catalog cannot confirm a departure, an administrator decides.
+    if (
+      this.directorySource === 'gcp-core:catalog' &&
+      checked.decision.reasonCode === 'ACCOUNT_NOT_FOUND'
+    ) {
+      // The outcome and its source stay as they were: the request is checked again at the next run.
+      // Told once, when the request is first flagged: every run of both jobs finds it again.
+      if (r.dir_reason_code === 'ACCOUNT_NOT_FOUND')
+        return kept('unchecked', answered);
+      await this.knex('license_requests')
+        .where({ id, status: r.status })
+        .update({
+          dir_reason_code: 'ACCOUNT_NOT_FOUND',
+          dir_reason: NOT_IN_CATALOG_REASON,
+          updated_at: now,
+        });
+      return failed(
+        'its account is not in the catalog: kept for an administrator to decide',
+        answered,
+      );
+    }
     const changed = await inPool(this.knex, async trx => {
       const n = await trx('license_requests')
         .where({ id, status: r.status })
