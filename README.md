@@ -130,7 +130,9 @@ No `yarn` command on your machine? Run the committed release with Node in place 
 ## Configuration
 
 Every key, annotated, with placeholders only: [`templates/app-config.example.yaml`](templates/app-config.example.yaml)
-(root `gcaLicenseManager`, shadow mode on). IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
+(root `gcaLicenseManager`, shadow mode on). IAM: [docs/iam-permissions.md](docs/iam-permissions.md). Who may
+do what: [permission policy](HOW_TO_INTEGRATE.md#permission-policy), with a
+[file to copy](templates/rbac-policy.csv) for the Backstage Community RBAC plugin.
 
 ## Source map
 

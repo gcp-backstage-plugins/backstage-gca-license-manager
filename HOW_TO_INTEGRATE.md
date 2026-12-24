@@ -261,6 +261,69 @@ holds a session-level advisory lock on one pool connection for the whole run (no
 (killed backend, a proxy or firewall that closes idle connections), the job may run twice at once across replicas;
 such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
 
+### Permission policy
+
+The backend checks a Backstage permission on every route; your
+[permission policy](https://backstage.io/docs/permissions/getting-started/) decides who holds each one. All are basic
+permissions (no resource type, no conditional rule), registered through the
+[permissions registry](https://backstage.io/docs/backend-system/core-services/permissions-registry/).
+
+| Permission | Action | Role | Opens today |
+| --- | --- | --- | --- |
+| `gca.license.self.read` | `read` | user | The _My License_ page: own status, license and history |
+| `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
+| `gca.admin.approvals.manage` | `update` | license administrator | Escalated requests: read, approve, reject (REST); the _Shadow mode_ badge |
+| `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
+| `gca.admin.queue.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.deviations.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.notifications.read` | `read` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.audit.read` | `read` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.observability.read` | `read` | license administrator, FinOps reader | Nothing yet (`🚧 Planned`) |
+| `gca.superadmin.jobs.trigger` | `update` | platform operator | _Run now_ of a job: `POST /v1/admin/jobs/:name/run` |
+| `gca.superadmin.subscriptions.refresh` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
+| `gca.superadmin.links.manage` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
+| `gca.superadmin.import.execute` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
+
+**What each role sees.** A _user_ has the _My License_ page only. A _license administrator_ also has the
+_Administration_ link on that page. A _FinOps reader_ is a read-only role made of one existing permission: no screen or
+data is behind it yet, so today they see what a user sees. A _platform operator_ is also a license administrator, and
+runs jobs through the REST API.
+
+**Do** (only if your permission policy comes from the
+[Backstage Community RBAC plugin](https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend);
+with another policy, grant the same names to the same people): install that plugin as its documentation says, copy
+[`templates/rbac-policy.csv`](templates/rbac-policy.csv), replace its groups by yours, and point the plugin at the
+file ([Configuring policies via file](https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend#configuring-policies-via-file); checked with version 8.5.0):
+
+```yaml
+permission:
+  enabled: true
+  rbac:
+    policies-csv-file: /path/to/rbac-policy.csv
+    # Lists this plugin's permissions in the RBAC screens.
+    pluginsWithPermission:
+      - gca-license-manager
+    # Keeps the policy editable by named administrators only.
+    admin:
+      users:
+        - name: group:default/<rbac-administrators>
+```
+
+`group:default/gca-users` stands for the people who may ask for a license; administrators and operators must be in it
+too. If that is everybody who signs in, give the two `gca.license.self.*` permissions through the plugin's
+[default role](https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend#configure-default-role)
+instead. The policy also governs the rest of your Backstage: review what your other plugins need before you switch.
+
+**Verify**, signed in as one person of each role:
+
+- `GET /api/gca-license-manager/v1/me/status`: `200` with `gca.license.self.read`, `403` without.
+- `GET /api/gca-license-manager/v1/admin/capabilities`: `permissions` lists the `gca.admin.*`, `gca.observability.*`
+  and `gca.superadmin.*` names that person holds: none for a user, `gca.observability.read` alone for a FinOps reader.
+- A user gets `403` from `GET /api/gca-license-manager/v1/admin/approvals`.
+
+**Stop and ask the operator if**: nobody can say which groups hold the administrator and operator roles.
+
 ### Install from GitHub
 
 The packages are not on npm yet: your application takes them from this repository, pinned to a commit (SUITE.md §2,
