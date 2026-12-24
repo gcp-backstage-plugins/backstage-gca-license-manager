@@ -35,8 +35,18 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gcaLicenseManagerApiRef } from '../api';
-import { day, errorText, ErrorText, plural } from './format';
+import { FieldAlert } from './FieldAlert';
+import {
+  changedNothing,
+  day,
+  errorText,
+  ErrorText,
+  plural,
+  readAgain,
+  ReadState,
+} from './format';
 import { LoadError } from './LoadError';
+import { useAlertDialog } from './useAlertDialog';
 import { useLoad } from './useLoad';
 
 export const CODES_PAGE_SIZE = 25;
@@ -69,22 +79,6 @@ function addError(error: ErrorText, description: string): string {
   return `${error.message} (${error.code})`;
 }
 
-/** The refusal of a field, under it and named by its `aria-describedby`. */
-function FieldAlert(props: { id: string; children: string }) {
-  return (
-    <Text
-      as="p"
-      id={props.id}
-      role="alert"
-      variant="body-small"
-      color="danger"
-      weight="bold"
-    >
-      {props.children}
-    </Text>
-  );
-}
-
 /** Paste several codes; the answer says what became of each, or names those that are not valid. */
 function AddCodes(props: {
   codeLabel: string;
@@ -92,7 +86,10 @@ function AddCodes(props: {
   busy: boolean;
   setBusy: (busy: boolean) => void;
   onStart: () => void;
+  /** The list is to be read again: codes were added, or nothing says whether they were. */
   onAdded: () => void;
+  /** Where the read of the list stands. */
+  list: ReadState;
 }) {
   const { busy, setBusy } = props;
   const api = useApi(gcaLicenseManagerApiRef);
@@ -127,7 +124,9 @@ function AddCodes(props: {
       setDescription('');
       props.onAdded();
     } catch (e) {
-      setError(errorText(e));
+      const failure = errorText(e);
+      setError(failure);
+      if (!changedNothing(failure)) props.onAdded();
     } finally {
       answered.current = true;
       setBusy(false);
@@ -199,7 +198,14 @@ function AddCodes(props: {
           icon
           tabIndex={-1}
           ref={answerRef}
-          title={`The codes were not added (${error.code}): ${error.message}`}
+          title={
+            changedNothing(error)
+              ? `The codes were not added (${error.code}): ${error.message}`
+              : `We do not know whether the codes were added (${error.code}).`
+          }
+          description={
+            changedNothing(error) ? undefined : readAgain(props.list)
+          }
           customActions={
             <Button
               size="small"
@@ -265,14 +271,8 @@ function ConfirmRemoval(props: {
     };
   }, [api, offset, props.item.code]);
 
-  const body = useRef<HTMLDivElement>(null);
+  const body = useAlertDialog('gca-remove-text');
   const failure = useRef<HTMLDivElement>(null);
-  // A confirmation is an alert dialog, described by its consequences; the library's `Dialog` takes neither.
-  useEffect(() => {
-    const dialog = body.current?.closest('[role="dialog"]');
-    dialog?.setAttribute('role', 'alertdialog');
-    dialog?.setAttribute('aria-describedby', 'gca-remove-text');
-  }, []);
   useEffect(() => {
     if (!busy && error) failure.current?.focus();
   }, [busy, error]);
@@ -359,11 +359,20 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
     () => api.listCodes({ limit: CODES_PAGE_SIZE, offset }),
     [api, offset],
   );
-  const { data, error, reload } = useLoad(read);
+  const { data, error, stale, reload } = useLoad(read);
+  let listState: ReadState = 'read';
+  if (stale || (!data && !error)) listState = 'reading';
+  else if (error) listState = 'failed';
   const [confirming, setConfirming] = useState<AllowedCode>();
   const [busy, setBusy] = useState(false);
   const [removeError, setRemoveError] = useState<ErrorText>();
   const [notice, setNotice] = useState<string>();
+  /** A removal whose answer says nothing: the code and the error code. */
+  const [unknown, setUnknown] = useState<{ name: string; code: string }>();
+  const unknownRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (unknown) unknownRef.current?.focus();
+  }, [unknown]);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const cancelled = useRef(false);
   const noticeRef = useRef<HTMLDivElement>(null);
@@ -404,6 +413,7 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
     setBusy(true);
     setRemoveError(undefined);
     setNotice(undefined);
+    setUnknown(undefined);
     try {
       const { removed } = await api.removeCodes([name]);
       const gone = removed.find(r => r.code === name);
@@ -418,7 +428,13 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
       );
       await reload();
     } catch (e) {
-      setRemoveError(errorText(e));
+      const failure = errorText(e);
+      if (changedNothing(failure)) setRemoveError(failure);
+      else {
+        setConfirming(undefined);
+        setUnknown({ name, code: failure.code });
+        await reload();
+      }
     } finally {
       setBusy(false);
     }
@@ -436,10 +452,10 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
         }}
       />
     );
-  } else if (!data) {
+  } else if (!data || stale) {
     list = (
       <Text as="p" aria-busy="true">
-        Loading the codes…
+        {data ? 'Reading the codes again…' : 'Loading the codes…'}
       </Text>
     );
   } else if (data.total === 0) {
@@ -528,6 +544,7 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
                         trigger.current = e.target as HTMLButtonElement;
                         setNotice(undefined);
                         setRemoveError(undefined);
+                        setUnknown(undefined);
                         setConfirming(item);
                       }}
                     >
@@ -618,7 +635,9 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
           codeLabel={props.codeLabel}
           busy={busy}
           setBusy={setBusy}
+          list={listState}
           onStart={() => {
+            setUnknown(undefined);
             setNotice(undefined);
             setConfirming(undefined);
           }}
@@ -632,6 +651,17 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
             tabIndex={-1}
             ref={noticeRef}
             title={notice}
+          />
+        ) : null}
+        {unknown ? (
+          <Alert
+            role="alert"
+            status="danger"
+            icon
+            tabIndex={-1}
+            ref={unknownRef}
+            title={`We do not know whether the code ${unknown.name} was removed (${unknown.code}).`}
+            description={readAgain(listState)}
           />
         ) : null}
         {list}

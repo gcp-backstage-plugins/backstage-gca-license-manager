@@ -103,6 +103,10 @@ export interface AdminCapabilities {
   codeLabel: string;
   /** Told to administrators only, as on `GET /v1/me/status`: `false` for the others. */
   shadowMode: boolean;
+  /** `notifications.events.requestRejected`: whether a rejection is told by e-mail too. `false` for the others. */
+  rejectionEmail: boolean;
+  /** `policy.durations`, in their order: what an approval may give. Empty for the others. */
+  durations: { code: string; label: string }[];
 }
 
 /** Largest page of waiting requests. */
@@ -163,6 +167,8 @@ export interface ApprovalRequest {
    */
   renewal: { licenseEndsAt: string | null } | null;
   escalatedAt: string | null;
+  /** From when the waiting request expires; `null`: none can be given, or it is not waiting. */
+  expiresAt: string | null;
   escalation: {
     orgUnit: string | null;
     project: string | null;
@@ -233,6 +239,8 @@ export interface ApprovalResult extends ApprovalDetail {
   outcome: 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED' | 'PROCESSING';
   message: string;
   queuePosition?: number;
+  /** Google refused the access of the license manager: the request is kept until that is repaired. */
+  refusedByGoogle?: boolean;
 }
 
 /** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */

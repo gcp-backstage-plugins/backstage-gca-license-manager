@@ -135,6 +135,8 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
       decision: null,
       previousRequests: 0,
       previousRejections: 0,
+      // The expiry has not started to count: no job ran yet.
+      expiresAt: null,
     };
     expect(list.body.items).toEqual([item]);
     expect(plugin.directory.lookups).toHaveLength(lookups);
@@ -193,6 +195,69 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect(Date.parse(directory.answeredAt)).toBeLessThan(
       Date.parse(directory.checkedAt),
     );
+  });
+
+  // Issue #93: the page says when a waiting request expires, from what the expiry job counts.
+  it('says when a waiting request expires, never before the job would close it', async () => {
+    const plugin = await start({ policy: { escalationTimeoutDays: 10 } });
+    const day = 24 * 60 * 60 * 1000;
+    const since = new Date('2030-03-01T00:00:00.000Z');
+    const old = await request({
+      user_email: 'old.one@example.com',
+      escalated_at: new Date(since.getTime() - 100 * day),
+    });
+    const recent = await request({
+      user_email: 'new.one@example.com',
+      escalated_at: new Date(since.getTime() + 5 * day),
+    });
+    const expiries = async () =>
+      Object.fromEntries(
+        (await plugin.get('/admin/approvals')).body.items.map(
+          (i: { id: number; expiresAt: string }) => [i.id, i.expiresAt],
+        ),
+      );
+    expect(await expiries()).toEqual({ [old]: null, [recent]: null });
+
+    await db
+      .knex('escalation_expiry')
+      .insert({ id: 1, active_since: since, timeout_days: 10 });
+    expect(await expiries()).toEqual({
+      [old]: '2030-03-11T00:00:00.000Z',
+      [recent]: '2030-03-16T00:00:00.000Z',
+    });
+    const detail = await plugin.get(`/admin/approvals/${old}`);
+    expect(detail.body.expiresAt).toBe('2030-03-11T00:00:00.000Z');
+
+    // A delay shortened since the last run counts from that run, which has not happened.
+    await db.knex('escalation_expiry').update({ timeout_days: 30 });
+    expect(await expiries()).toEqual({ [old]: null, [recent]: null });
+
+    await db.knex('escalation_expiry').update({ timeout_days: 10 });
+    const rejected = await plugin
+      .post(`/admin/approvals/${old}/reject`, ME)
+      .send({ reason: 'no' });
+    expect(rejected.body.expiresAt).toBeNull();
+  });
+
+  it('gives no expiry date in shadow mode, or when requests never expire', async () => {
+    for (const options of [
+      { shadow: true },
+      { policy: { escalationTimeoutDays: 0 } },
+    ]) {
+      const plugin = await start(options);
+      await db
+        .knex('escalation_expiry')
+        .insert({ id: 1, active_since: new Date(), timeout_days: 15 })
+        .onConflict('id')
+        .ignore();
+      const id = await request({
+        user_email: `u${Object.keys(options)[0]}@example.com`,
+        escalated_at: new Date(),
+      });
+      expect(
+        (await plugin.get(`/admin/approvals/${id}`)).body.expiresAt,
+      ).toBeNull();
+    }
   });
 
   it('keeps ties in id order, and gives the latest 20 earlier requests', async () => {

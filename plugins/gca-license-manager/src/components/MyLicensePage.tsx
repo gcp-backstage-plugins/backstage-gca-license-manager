@@ -53,7 +53,16 @@ import {
 } from 'react';
 import { GcaLicenseManagerApi, gcaLicenseManagerApiRef } from '../api';
 import { ChoiceField } from './ChoiceField';
-import { day, errorText, plural, READABLE_ERRORS } from './format';
+import {
+  changedNothing,
+  day,
+  errorText,
+  ErrorText,
+  plural,
+  readAgain,
+  ReadState,
+  READABLE_ERRORS,
+} from './format';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -834,10 +843,9 @@ export function MyLicensePage(props: { now?: () => Date }) {
     message: string;
   }>();
   const [notice, setNotice] = useState<RequestResult>();
-  const [actionError, setActionError] = useState<{
-    code: string;
-    message: string;
-  }>();
+  const [actionError, setActionError] = useState<ErrorText>();
+  // A read after the first one is running: the state shown before it may not be true anymore.
+  const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
   // The result of an action takes the focus, so a screen reader reads it and the keyboard starts from it (#18).
   const result = useRef<HTMLDivElement>(null);
@@ -847,10 +855,13 @@ export function MyLicensePage(props: { now?: () => Date }) {
 
   const load = useCallback(async () => {
     setLoadError(undefined);
+    setReading(true);
     try {
       setStatus(await api.getStatus());
     } catch (e) {
       setLoadError(errorText(e));
+    } finally {
+      setReading(false);
     }
   }, [api]);
 
@@ -864,11 +875,55 @@ export function MyLicensePage(props: { now?: () => Date }) {
     setNotice(undefined);
     setActionError(undefined);
     run()
-      .then(setNotice)
-      .catch(e => setActionError(errorText(e)))
+      // Read again from the moment an outcome is told: the state shown before it may not be true anymore.
+      .then(r => {
+        setReading(true);
+        setNotice(r);
+      })
+      .catch(e => {
+        setReading(true);
+        setActionError(errorText(e));
+      })
       .then(load)
       .finally(() => setBusy(false));
   };
+
+  let readState: ReadState = 'read';
+  if (reading) readState = 'reading';
+  else if (loadError) readState = 'failed';
+  const outcome = (
+    <>
+      {notice ? (
+        <Alert
+          role="status"
+          status={NOTICE_STATUS[notice.outcome] ?? 'success'}
+          icon
+          tabIndex={-1}
+          ref={result}
+          title={notice.message}
+        />
+      ) : null}
+      {actionError ? (
+        <Alert
+          role="alert"
+          status="danger"
+          icon
+          tabIndex={-1}
+          ref={result}
+          title={
+            changedNothing(actionError)
+              ? `The action failed (${actionError.code}): ${actionError.message}`
+              : `We do not know whether your action was done (${actionError.code}).`
+          }
+          description={
+            changedNothing(actionError) ? undefined : readAgain(readState)
+          }
+        />
+      ) : null}
+    </>
+  );
+  // Kept mounted while the status is read again, so that what was typed stays; only hidden.
+  const again = reading && !!status;
 
   let body: ReactNode;
   if (loadError) {
@@ -894,27 +949,16 @@ export function MyLicensePage(props: { now?: () => Date }) {
   } else {
     body = (
       <Flex direction="column" gap="4" aria-busy={busy}>
-        {notice ? (
-          <Alert
-            role="status"
-            status={NOTICE_STATUS[notice.outcome] ?? 'success'}
-            icon
-            tabIndex={-1}
-            ref={result}
-            title={notice.message}
-          />
+        {again ? (
+          <Text as="p" aria-busy="true">
+            Reading your license status again…
+          </Text>
         ) : null}
-        {actionError ? (
-          <Alert
-            role="alert"
-            status="danger"
-            icon
-            tabIndex={-1}
-            ref={result}
-            title={`The action failed (${actionError.code}): ${actionError.message}`}
-          />
-        ) : null}
-        <Grid.Root columns={{ initial: '1', md: '3' }} gap="4">
+        <Grid.Root
+          columns={{ initial: '1', md: '3' }}
+          gap="4"
+          style={again ? { display: 'none' } : undefined}
+        >
           <Grid.Item>
             <Card>
               <CardBody>
@@ -934,7 +978,9 @@ export function MyLicensePage(props: { now?: () => Date }) {
             </fieldset>
           </Grid.Item>
         </Grid.Root>
-        {!status.activeLicense && status.previousLicenses.length > 0 ? (
+        {!again &&
+        !status.activeLicense &&
+        status.previousLicenses.length > 0 ? (
           <History
             title="Previous licenses"
             columns={['Start', 'End', 'Duration', 'End reason']}
@@ -964,7 +1010,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
             <Text as="h1" variant="title-medium" weight="bold">
               My license
             </Text>
-            {status ? (
+            {status && !reading ? (
               <Flex align="center" gap="3" style={{ flexWrap: 'wrap' }}>
                 <Text color="secondary">
                   {status.pool
@@ -975,6 +1021,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
               </Flex>
             ) : null}
           </Flex>
+          {outcome}
           {body}
         </Flex>
       </Container>

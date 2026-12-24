@@ -36,6 +36,37 @@ const SECTIONS: AdminSection[] = [
 
 // Issue #90: one plugin page; the administration is a second view of it, shown to who may use it.
 describe('the Administration entry', () => {
+  // Issue #93: the escalated requests are a view of their own, under their permission.
+  it('opens the escalated requests to who may decide on them', async () => {
+    await render(
+      adminApi({
+        getCapabilities: jest.fn(async () =>
+          capabilities({ permissions: ['gca.admin.approvals.manage'] }),
+        ),
+      }),
+      '/?view=admin&section=requests',
+    );
+    expect(
+      await screen.findByRole('link', { name: 'Escalated requests' }),
+    ).toHaveAttribute('aria-current', 'page');
+    expect(await screen.findByRole('listitem')).toHaveTextContent(
+      'john.doe@example.com',
+    );
+    expect(screen.queryByRole('link', { name: 'Approved codes' })).toBeNull();
+  });
+
+  it('hides the escalated requests from who may not read them', async () => {
+    const api = adminApi();
+    await render(api, '/?view=admin&section=requests');
+    expect(
+      await screen.findByText('You do not have permission to open this view.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: 'Escalated requests' }),
+    ).toBeNull();
+    expect(api.listApprovals).not.toHaveBeenCalled();
+  });
+
   it('is offered to an administrator beside My license', async () => {
     await render(adminApi());
     expect(

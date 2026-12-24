@@ -2,10 +2,14 @@ import type {
   AdminCapabilities,
   AllowedCode,
   AllowedCodesPage,
+  ApprovalDetail,
+  ApprovalsPage,
+  MeStatus,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { GcaLicenseManagerApi } from '../api';
 
 export const MANAGE = 'gca.admin.allowlist.manage';
+export const APPROVE = 'gca.admin.approvals.manage';
 
 export const capabilities = (
   overrides: Partial<AdminCapabilities> = {},
@@ -13,6 +17,11 @@ export const capabilities = (
   permissions: [MANAGE],
   codeLabel: 'Job code',
   shadowMode: false,
+  rejectionEmail: true,
+  durations: [
+    { code: '1M', label: '1 month' },
+    { code: '3M', label: '3 months' },
+  ],
   ...overrides,
 });
 
@@ -42,6 +51,60 @@ export const codesPage = (
   ...overrides,
 });
 
+export const approval = (
+  overrides: Partial<ApprovalDetail> = {},
+): ApprovalDetail => ({
+  id: 7,
+  userEmail: 'john.doe@example.com',
+  own: false,
+  status: 'PENDING_ADMIN',
+  source: 'portal',
+  duration: '1M',
+  renewal: null,
+  escalatedAt: '2030-03-02T09:00:00.000Z',
+  expiresAt: '2030-03-17T09:00:00.000Z',
+  escalation: {
+    orgUnit: 'Unit A',
+    project: 'Project B',
+    reason: 'I need it for a migration',
+    comment: null,
+  },
+  answers: [{ id: 'use_case', label: 'Main use case', value: 'Data / ML' }],
+  directory: {
+    outcome: 'FUNCTIONAL_KO',
+    reasonCode: 'CODE_MISSING',
+    reason: 'No eligibility code is set on your directory profile.',
+    checkedAt: '2030-03-02T08:00:00.000Z',
+    answeredAt: '2030-03-02T08:00:00.000Z',
+    status: 'ACTIVE',
+    accountType: 'internal',
+    businessUnit: 'BU 1',
+    division: null,
+    site: 'Site 1',
+    eligibilityCode: null,
+  },
+  decision: null,
+  previousRequests: 0,
+  previousRejections: 0,
+  externalSinceRequest: false,
+  history: [],
+  ...overrides,
+});
+
+export const approvalsPage = (
+  items: ApprovalDetail[],
+  overrides: Partial<ApprovalsPage> = {},
+): ApprovalsPage => ({
+  items,
+  total: items.length,
+  limit: 20,
+  offset: 0,
+  ...overrides,
+});
+
+/** The seat counters, as the administrator's own status gives them. */
+export const poolStatus = (pool: MeStatus['pool']) => ({ pool } as MeStatus);
+
 /** An API whose user routes fail: the administration views must not call them. */
 export function adminApi(
   more: Partial<GcaLicenseManagerApi> = {},
@@ -54,6 +117,14 @@ export function adminApi(
     listCodes: jest.fn(async () => codesPage([code('eng1')])),
     addCodes: jest.fn(async () => ({ added: [], existing: [] })),
     removeCodes: jest.fn(async () => ({ removed: [], notFound: [] })),
+    listApprovals: jest.fn(async () => approvalsPage([approval()])),
+    getApproval: jest.fn(async () => approval()),
+    approveRequest: jest.fn(async () => ({
+      ...approval({ status: 'ASSIGNED' }),
+      outcome: 'ASSIGNED' as const,
+      message: 'Approved: the license is active.',
+    })),
+    rejectRequest: jest.fn(async () => approval({ status: 'REJECTED' })),
     ...more,
   } as any;
 }
