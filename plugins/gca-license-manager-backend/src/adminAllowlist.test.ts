@@ -1,5 +1,7 @@
 // The authorised eligibility codes through the started plugin, live (issues #87 to #89).
 import type { LoggerService } from '@backstage/backend-plugin-api';
+import { mockCredentials } from '@backstage/backend-test-utils';
+import { gcaLicenseManagerPermissions } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { failAuditOf } from './__testUtils__/auditFailure';
 import {
@@ -174,6 +176,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
         addedBy: ME,
         addedAt: expect.any(String),
         activeLicenses: 1,
+        waitingRequests: 0,
         ignored: false,
       },
       expect.objectContaining({ code: 'ops2', activeLicenses: 0 }),
@@ -187,7 +190,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
   });
 
   it('removes a code: its holder keeps the license until the re-check flags it', async () => {
-    const { post, run, google } = await start();
+    const { post, get, run, google } = await start();
     google.seats = 1;
     await run('subscription-refresh');
     await post('/admin/allowlist').send({ codes: 'ENG1' });
@@ -199,6 +202,11 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     await db.knex('license_assignments').update({
       assigned_at: new Date(Date.now() - 40 * 86_400_000),
     });
+
+    // Issue #90: the list counts what the confirmation of a removal tells.
+    expect((await get('/admin/allowlist')).body.items).toEqual([
+      expect.objectContaining({ activeLicenses: 1, waitingRequests: 1 }),
+    ]);
 
     const res = await post('/admin/allowlist/remove').send({
       codes: [' ENG1 ', 'eng1', 'gone'],
@@ -536,5 +544,44 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     );
     // Which of the two the barrier of the test backend answers is issue #57.
     expect([401, 403]).toContain(res.status);
+  });
+
+  // Issue #90: the admin page asks what the caller may do before it offers or opens a view.
+  it('tells an administrator the views to offer, with the label of the codes and the shadow mode', async () => {
+    const { get } = await start({ shadow: true });
+    const res = await get('/admin/capabilities');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      permissions: expect.arrayContaining([MANAGE, 'gca.admin.audit.read']),
+      codeLabel: 'Eligibility code',
+      shadowMode: true,
+    });
+    expect(res.body.permissions).not.toContain('gca.license.self.read');
+  });
+
+  it('leaves out a permission the policy refuses, and says a live plugin is not in shadow mode', async () => {
+    const { get } = await start({ denied: [MANAGE] });
+    const res = await get('/admin/capabilities');
+    expect(res.body.permissions).toContain('gca.admin.audit.read');
+    expect(res.body.permissions).not.toContain(MANAGE);
+    expect(res.body.shadowMode).toBe(false);
+  });
+
+  it('answers a user without any administration permission with nothing, not even the shadow mode', async () => {
+    const { get, anonymous } = await start({
+      shadow: true,
+      denied: gcaLicenseManagerPermissions.map(p => p.name),
+    });
+    const res = await get('/admin/capabilities');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      permissions: [],
+      codeLabel: 'Eligibility code',
+      shadowMode: false,
+    });
+    const none = await anonymous()
+      .get('/api/gca-license-manager/v1/admin/capabilities')
+      .set('authorization', mockCredentials.none.header());
+    expect(none.status).toBe(401);
   });
 });

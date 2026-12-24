@@ -162,3 +162,10 @@ describe('userState (spec §4.3)', () => {
     ).toBe('NEW_REQUEST');
   });
 });
+
+it('names the access step in the words of the page', () => {
+  expect(
+    newSteps({ trainingRequired: false }).find(s => s.id === 'credentials')
+      ?.label,
+  ).toBe('Project access');
+});

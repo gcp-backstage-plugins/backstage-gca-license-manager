@@ -20,6 +20,8 @@ function app(result: AuthorizeResult) {
     }),
     // Resolves whoever asks, so that only the guard itself can refuse.
     identity: { resolve: async () => ({ email: 'jane@example.com' }) } as any,
+    codeLabel: 'Eligibility code',
+    shadowMode: false,
   });
   return { a: express().use(router).use(mockErrorHandler()), list };
 }

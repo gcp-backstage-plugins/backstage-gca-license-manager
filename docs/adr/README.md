@@ -18,5 +18,6 @@ local preferences. A deviation from either is an ADR plus a row in [`docs/DECISI
 | [0003](0003-pure-engines-and-behavioural-oracle.md) | Pure engines in `-common`, ported from the behavioural oracle with file:line citations | Accepted |
 | [0004](0004-fork-lessons.md) | Fork lessons (D1): database-first dates, external grants, re-date with projection, subscriptions history, runtime order detection, admin reservation, admin roster, shadow badge | Accepted |
 | [0005](0005-spec-alignment-with-the-suite.md) | Alignment of the specification with the suite contract (REST `/v1`, `shadowMode`, `-node` package, audit table, providers from gcp-core) | Accepted |
+| [0006](0006-project-access-step-label.md) | Step 7 is called *Project access*, not *Target Credentials* | Accepted |
 
 The lot plan that implements these decisions is [`docs/LOTS.md`](../LOTS.md).
