@@ -17,6 +17,7 @@ export const capabilities = (
   permissions: [MANAGE],
   codeLabel: 'Job code',
   shadowMode: false,
+  rejectionEmail: true,
   durations: [
     { code: '1M', label: '1 month' },
     { code: '3M', label: '3 months' },

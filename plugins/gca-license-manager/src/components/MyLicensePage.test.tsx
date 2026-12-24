@@ -1001,6 +1001,88 @@ describe('MyLicensePage', () => {
     await waitFor(() => expect(alert.closest('[role="alert"]')).toHaveFocus());
   });
 
+  const validated = () =>
+    status({
+      request: {
+        id: 5,
+        status: 'DRAFT',
+        createdAt: '2030-03-10T08:00:00Z',
+        durationCode: '1M',
+        answers: {},
+        trainingAck: false,
+        dirReasonCode: null,
+        dirReason: null,
+        dirOutcome: 'OK',
+        dirValidUntil: '2030-03-10T09:30:00Z',
+        escalation: null,
+        failureReason: null,
+      },
+    });
+  const failing = (failure: Error, then?: () => Promise<MeStatus>) => {
+    let called = false;
+    return api(validated(), {
+      getStatus: jest.fn(async () => (called && then ? then() : validated())),
+      submit: jest.fn(async () => {
+        called = true;
+        throw failure;
+      }),
+    });
+  };
+  const submitDraft = async () =>
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Submit my request' }),
+    );
+
+  it.each([
+    new GcaApiError('HTTP_503', 'Service Unavailable', 503),
+    new GcaApiError('INTERNAL', 'Internal error', 500),
+    new GcaApiError('NETWORK', 'Failed to fetch'),
+  ])(
+    'says it does not know after %s, and reads the status again',
+    async failure => {
+      await render(failing(failure));
+      await submitDraft();
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(
+        `We do not know whether your action was done (${failure.code}).`,
+      );
+      await waitFor(() =>
+        expect(alert).toHaveTextContent('what is recorded now'),
+      );
+      expect(document.body).not.toHaveTextContent('The action failed');
+    },
+  );
+
+  it('shows nothing of the old state while the status is read again', async () => {
+    await render(
+      failing(
+        new GcaApiError('NETWORK', 'cut'),
+        () => new Promise<never>(() => {}),
+      ),
+    );
+    await submitDraft();
+    expect(
+      await screen.findByText('Reading your license status again…'),
+    ).toHaveAttribute('aria-busy', 'true');
+    expect(
+      screen.queryByRole('button', { name: 'Submit my request' }),
+    ).toBeNull();
+  });
+
+  it('keeps saying it does not know when the status cannot be read again', async () => {
+    await render(
+      failing(new GcaApiError('NETWORK', 'cut'), async () => {
+        throw new GcaApiError('NETWORK', 'Failed to fetch');
+      }),
+    );
+    await submitDraft();
+    await screen.findByRole('button', { name: 'Retry' });
+    expect(document.body).toHaveTextContent(
+      'We do not know whether your action was done',
+    );
+    expect(document.body).toHaveTextContent('It could not be read again');
+  });
+
   it('DIRECTORY_KO: no escalation when the server rules it out, a new check instead', async () => {
     await render(
       api(

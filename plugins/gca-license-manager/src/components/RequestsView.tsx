@@ -5,6 +5,7 @@
  */
 import { useApi } from '@backstage/core-plugin-api';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -35,7 +36,7 @@ import { Facts } from './Facts';
 import { FieldAlert } from './FieldAlert';
 import { day } from './format';
 import { LoadError } from './LoadError';
-import { RequestDetail } from './RequestDetail';
+import { Notice, RequestDetail } from './RequestDetail';
 import { useLoad } from './useLoad';
 
 export const REQUESTS_PAGE_SIZE = 20;
@@ -289,6 +290,7 @@ function RequestCard(props: {
 export function RequestsView(props: {
   durations: Durations;
   shadowMode: boolean;
+  rejectionEmail: boolean;
 }) {
   const api = useApi(gcaLicenseManagerApiRef);
   const [params, setParams] = useSearchParams();
@@ -300,7 +302,22 @@ export function RequestsView(props: {
     () => api.listApprovals({ limit: REQUESTS_PAGE_SIZE, offset, ...query }),
     [api, offset, query],
   );
-  const { data, error, reload } = useLoad(read);
+  const { data, error, stale, reload } = useLoad(read);
+  // The outcome of a decision whose request was left before the answer (back button of the browser).
+  const [late, setLate] = useState<Notice & { id: number; count: number }>();
+  const lateRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (late) lateRef.current?.focus();
+  }, [late]);
+  const leftOutcome = (id: number, email: string, notice: Notice) => {
+    setLate(last => ({
+      ...notice,
+      title: `Request of ${email}: ${notice.title}`,
+      id,
+      count: (last?.count ?? 0) + 1,
+    }));
+    reload();
+  };
 
   const open = (id: number | undefined) =>
     setParams(current => {
@@ -351,7 +368,7 @@ export function RequestsView(props: {
   let list;
   if (error) {
     list = <LoadError what="The requests" error={error} onRetry={reload} />;
-  } else if (!data) {
+  } else if (!data || stale) {
     list = (
       <Text as="p" aria-busy="true">
         Loading the requests…
@@ -399,7 +416,10 @@ export function RequestsView(props: {
                 request={r}
                 durations={props.durations}
                 shadowMode={props.shadowMode}
-                onOpen={() => open(r.id)}
+                onOpen={() => {
+                  setLate(undefined);
+                  open(r.id);
+                }}
               />
             </li>
           ))}
@@ -429,6 +449,18 @@ export function RequestsView(props: {
   return (
     <section aria-label="Escalated requests">
       <Flex direction="column" gap="4">
+        {late ? (
+          <Alert
+            role={late.refused ? 'alert' : 'status'}
+            aria-label={late.refused ? undefined : 'Outcome of the decision'}
+            status={late.kind}
+            icon
+            tabIndex={-1}
+            ref={lateRef}
+            title={late.title}
+            description={late.description}
+          />
+        ) : null}
         {openId === undefined ? (
           <Flex direction="column" gap="1">
             <Text as="h2" variant="title-x-small" weight="bold">
@@ -440,11 +472,19 @@ export function RequestsView(props: {
           </Flex>
         ) : (
           <RequestDetail
-            key={openId}
+            // Read anew when a call left behind ends on the request shown.
+            key={`${openId}-${late?.id === openId ? late?.count : 0}`}
             id={openId}
             durations={props.durations}
             shadowMode={props.shadowMode}
-            onBack={() => open(undefined)}
+            rejectionEmail={props.rejectionEmail}
+            onBack={() => {
+              setLate(undefined);
+              open(undefined);
+            }}
+            onLeftOutcome={(email, notice) =>
+              leftOutcome(openId, email, notice)
+            }
           />
         )}
         {/* Kept mounted, hidden, so that the filters and the page survive a visit to a request. */}

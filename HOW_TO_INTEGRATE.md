@@ -591,6 +591,12 @@ id, and offers *Approve* (with the duration asked or another one of `policy.dura
 requester reads). In shadow mode it offers *Reject* only. The line about free seats comes from the administrator's own
 `/v1/me/status`: without `gca.license.self.read`, or while Google cannot be read, it says they are not known.
 
+**A lost answer** (every change made from the pages): only an error envelope of the backend with a code answered before
+any write (`INVALID_REQUEST`, `UNAUTHENTICATED`, `FORBIDDEN`, `PROJECT_OUT_OF_SCOPE`, `NOT_FOUND`, `CONFLICT`,
+`LOCKED`, `UPSTREAM_UNAVAILABLE`) means that nothing was done. After anything else (a 5xx, a page of a proxy, a
+timeout, a cut connection) the page says that it does not know, reads again and shows what is recorded. Keep your proxy
+from replacing these envelopes.
+
 **Who cannot ask**: a person a real directory (HTTP API, LDAP, Google Workspace, or a directory module of your own)
 does not find or names inactive, external people included. The directory is asked again at the escalation:
 `POST .../v1/me/requests/<id>/escalate` answers `409` for such a person, no administrator is told, and _My License_ asks
@@ -610,7 +616,8 @@ or inactive.
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
 - Each request has `expiresAt`, from when the `buffer-retry` job closes it as expired; `null` when no date can be given
   (no expiry, shadow mode, the job has not run live yet, or the delay was shortened since its last run) and once
-  decided. `GET .../v1/admin/capabilities` gives the `durations` an approval may use (`code` and `label`).
+  decided. `GET .../v1/admin/capabilities` gives the `durations` an approval may use (`code` and `label`), and
+  `rejectionEmail`: `false` when `notifications.events.requestRejected` is off, so that the page promises no e-mail.
 - Both show what the directory answered when the request was checked; only the detail asks it again, to say whether
   the account became external. The account
   values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory

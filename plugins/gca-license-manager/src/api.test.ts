@@ -167,4 +167,28 @@ describe('GcaLicenseManagerClient', () => {
       c.addCodes({ codes: 'x!', description: '' }),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST', details });
   });
+
+  // A proxy, a captive portal or a cut connection: whatever the status, it is not an answer of the backend.
+  it.each([
+    [
+      'a page',
+      async () => new Response('<html>Sign in</html>', { status: 200 }),
+    ],
+    [
+      'a cut answer',
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+        ),
+    ],
+  ])('gives a code to %s that answers a success', async (_, response) => {
+    const { c } = client(response);
+    await expect(c.approveRequest(7, { duration: '1M' })).rejects.toMatchObject(
+      { name: 'GcaApiError', code: 'INVALID_ANSWER', status: 200 },
+    );
+  });
 });

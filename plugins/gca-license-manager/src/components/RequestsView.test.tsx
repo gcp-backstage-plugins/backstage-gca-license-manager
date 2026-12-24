@@ -1,5 +1,6 @@
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { useNavigate } from 'react-router-dom';
 import type { MeStatus } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
 import {
@@ -15,13 +16,30 @@ type Api = ReturnType<typeof adminApi>;
 
 const PENDING = approval();
 
-async function render(api: Api, shadowMode = false, query = '') {
+/** The back button of the browser. */
+function BrowserBack() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" data-testid="back" onClick={() => navigate(-1)}>
+      back
+    </button>
+  );
+}
+
+async function render(
+  api: Api,
+  shadowMode = false,
+  query = '',
+  rejectionEmail = true,
+) {
   await renderInTestApp(
     <TestApiProvider apis={[[gcaLicenseManagerApiRef, api]]}>
       <RequestsView
         durations={capabilities().durations}
         shadowMode={shadowMode}
+        rejectionEmail={rejectionEmail}
       />
+      <BrowserBack />
     </TestApiProvider>,
     { routeEntries: [`/?view=admin&section=requests${query}`] },
   );
@@ -627,7 +645,9 @@ describe('the escalated requests view: approving', () => {
     );
     fireEvent.click(await openApprove());
     const notice = await screen.findByRole('alert');
-    expect(notice).toHaveTextContent('The answer did not arrive (NETWORK)');
+    expect(notice).toHaveTextContent(
+      'We do not know whether your decision was taken (NETWORK)',
+    );
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -726,6 +746,291 @@ describe('the escalated requests view: rejecting', () => {
     );
     expect(field).toHaveValue('no');
   });
+});
+
+const DECIDED = approval({
+  status: 'ASSIGNED',
+  decision: {
+    decision: 'APPROVED',
+    at: '2030-03-03T00:00:00.000Z',
+    by: 'alice.admin@example.com',
+    reason: null,
+  },
+});
+
+/** Answers that are not the backend's refusal with a code: what was done with the call is not known. */
+const UNKNOWN_ANSWERS = [
+  new GcaApiError('HTTP_503', 'Service Unavailable', 503),
+  new GcaApiError('HTTP_504', 'Gateway Timeout', 504),
+  new GcaApiError('HTTP_403', 'Forbidden', 403),
+  new GcaApiError('INTERNAL', 'Internal error', 500),
+  new GcaApiError('UPSTREAM_ERROR', 'bad gateway', 502),
+  new GcaApiError('NETWORK', 'Failed to fetch'),
+  new GcaApiError('INVALID_ANSWER', 'Unexpected token <', 200),
+];
+
+/** The request waits, then `after` once a decision was called. */
+function decides(
+  failure: Error | undefined,
+  after: () => Promise<ReturnType<typeof approval>> = async () => DECIDED,
+) {
+  let called = false;
+  const decide = async () => {
+    called = true;
+    if (failure) throw failure;
+    return DECIDED;
+  };
+  return adminApi({
+    getApproval: jest.fn(async () => (called ? after() : PENDING)),
+    approveRequest: jest.fn(async () => ({
+      ...(await decide()),
+      outcome: 'ASSIGNED' as const,
+      message: 'Approved: the license is active.',
+    })),
+    rejectRequest: jest.fn(decide),
+  });
+}
+
+const never = () => new Promise<never>(() => {});
+
+/** Nothing of the request as it was before the decision. */
+function expectNoOldState() {
+  expect(document.body).not.toHaveTextContent('Waiting for a decision');
+  expect(document.body).not.toHaveTextContent('still waiting');
+  expect(document.body).not.toHaveTextContent('Check below');
+  expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Reject…' })).toBeNull();
+}
+
+describe('the escalated requests view: an answer that says nothing', () => {
+  it.each(UNKNOWN_ANSWERS)(
+    'says it does not know after %s, and shows what is recorded',
+    async failure => {
+      await open(decides(failure));
+      fireEvent.click(await openApprove());
+      const notice = await screen.findByRole('alert');
+      expect(notice).toHaveTextContent(
+        `We do not know whether your decision was taken (${
+          (failure as GcaApiError).code
+        }).`,
+      );
+      await waitFor(() =>
+        expect(notice).toHaveTextContent('what is recorded now'),
+      );
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(document.body).not.toHaveTextContent('nothing was decided');
+      expect(document.body).not.toHaveTextContent('was not taken');
+      expect(document.body).toHaveTextContent(
+        'Approved by alice.admin@example.com',
+      );
+    },
+  );
+
+  it('says the same of a rejection, and that a waiting request still waits', async () => {
+    await open(
+      decides(
+        new GcaApiError('HTTP_503', 'Service Unavailable', 503),
+        async () => PENDING,
+      ),
+    );
+    await openReject('no');
+    confirmReject();
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(
+      'We do not know whether your decision was taken (HTTP_503).',
+    );
+    await waitFor(() =>
+      expect(notice).toHaveTextContent('it is still waiting for a decision'),
+    );
+    expect(button('Reject…')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a lost answer', new GcaApiError('NETWORK', 'cut')],
+    ['a refusal', conflict('this request was already approved by someone')],
+    ['a success', undefined],
+  ])(
+    'shows nothing of the old request while it is read again after %s',
+    async (_, failure) => {
+      await open(decides(failure, never));
+      fireEvent.click(await openApprove());
+      expect(
+        await screen.findByText('Reading the request again…'),
+      ).toHaveAttribute('aria-busy', 'true');
+      expectNoOldState();
+    },
+  );
+
+  it('says that the request could not be read again, and offers no decision', async () => {
+    await open(
+      decides(new GcaApiError('NETWORK', 'cut'), async () => {
+        throw new GcaApiError('NETWORK', 'Failed to fetch');
+      }),
+    );
+    fireEvent.click(await openApprove());
+    await screen.findByRole('button', { name: 'Retry' });
+    expect(document.body).toHaveTextContent('It could not be read again');
+    expectNoOldState();
+  });
+
+  it('offers no decision when the request cannot be read again before it', async () => {
+    let reads = 0;
+    const api = adminApi({
+      getApproval: jest.fn(async () => {
+        if (++reads === 2) throw new GcaApiError('NETWORK', 'Failed to fetch');
+        return PENDING;
+      }),
+    });
+    await open(api);
+    fireEvent.click(await findButton('Approve…'));
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(
+      'The request could not be read again (NETWORK): nothing was sent.',
+    );
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(reads).toBe(3));
+    expect(api.approveRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an approval', undefined, 'License given.'],
+    [
+      'a lost answer',
+      new GcaApiError('NETWORK', 'cut'),
+      'We do not know whether your decision was taken (NETWORK).',
+    ],
+    [
+      'a refusal',
+      conflict('already decided'),
+      'Your decision was not taken (CONFLICT): already decided',
+    ],
+    [
+      'no directory',
+      new GcaApiError('UPSTREAM_UNAVAILABLE', 'no directory', 503),
+      'Your decision was not taken (UPSTREAM_UNAVAILABLE): no directory',
+    ],
+  ])(
+    'tells the outcome of %s after the back button of the browser',
+    async (_, failure, words) => {
+      let finish!: () => void;
+      const held = new Promise<void>(resolve => {
+        finish = resolve;
+      });
+      const api = decides(failure);
+      const approve = api.approveRequest;
+      api.approveRequest = jest.fn(async (id, body) => {
+        await held;
+        return approve(id, body);
+      });
+      await render(api);
+      fireEvent.click(
+        await findButton('Open the request of john.doe@example.com'),
+      );
+      fireEvent.click(await openApprove());
+      fireEvent.click(screen.getByTestId('back'));
+      await findButton('Open the request of john.doe@example.com');
+      const reads = api.listApprovals.mock.calls.length;
+      finish();
+      const notice = await screen.findByText(
+        new RegExp(words.replace(/[().]/g, '\\$&')),
+      );
+      expect(notice).toHaveTextContent('john.doe@example.com');
+      await waitFor(() =>
+        expect(api.listApprovals.mock.calls.length).toBeGreaterThan(reads),
+      );
+    },
+  );
+
+  it('reads a request reopened before the answer arrived', async () => {
+    let finish!: () => void;
+    const held = new Promise<void>(resolve => {
+      finish = resolve;
+    });
+    const api = decides(undefined);
+    const approve = api.approveRequest;
+    api.approveRequest = jest.fn(async (id, body) => {
+      await held;
+      return approve(id, body);
+    });
+    await render(api);
+    fireEvent.click(
+      await findButton('Open the request of john.doe@example.com'),
+    );
+    fireEvent.click(await openApprove());
+    fireEvent.click(screen.getByTestId('back'));
+    fireEvent.click(
+      await findButton('Open the request of john.doe@example.com'),
+    );
+    await findButton('Approve…');
+    finish();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull(),
+    );
+  });
+
+  it('goes back a page when the last page has no request left', async () => {
+    const api = adminApi({
+      listApprovals: jest.fn(async q =>
+        approvalsPage(q.offset === 0 ? [PENDING] : [], {
+          total: q.offset === 0 ? 21 : 20,
+          offset: q.offset,
+        }),
+      ),
+    });
+    await render(api);
+    fireEvent.click(await findButton('Next page'));
+    await waitFor(() => expect(api.listApprovals).toHaveBeenCalledTimes(3));
+    expect(api.listApprovals).toHaveBeenLastCalledWith({
+      limit: 20,
+      offset: 0,
+    });
+  });
+
+  it('gives the position in the waiting list when seats are free for others', async () => {
+    await open(
+      adminApi({
+        getStatus: jest.fn(async () =>
+          poolStatus({
+            assigned: 7,
+            total: 10,
+            effectiveAvailable: 3,
+            exhausted: false,
+            nextPosition: 4,
+          }),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText(
+        /No seat can be given now: approved, this request would be number 4/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('promises no e-mail where the rejection notice is switched off', async () => {
+    await render(decides(undefined), false, '&request=7', false);
+    await openReject('no');
+    expect(dialog()).not.toHaveTextContent('and in an e-mail');
+    expect(dialog()).toHaveTextContent('no e-mail is sent for a rejection');
+    confirmReject();
+    const notice = await screen.findByLabelText('Outcome of the decision');
+    expect(notice).not.toHaveTextContent('and in an e-mail');
+    expect(notice).toHaveTextContent('no e-mail is sent for a rejection');
+  });
+
+  it.each([
+    ['approval', openApprove],
+    ['rejection', () => openReject()],
+  ])(
+    'writes the errors of the %s dialog in the darker red',
+    async (_, show) => {
+      await open(adminApi());
+      await show();
+      expect(dialog().style.getPropertyValue('--bui-fg-danger')).toBe(
+        'var(--bui-fg-danger-on-bg)',
+      );
+    },
+  );
 });
 
 it('keeps addresses out of the browser storage', async () => {

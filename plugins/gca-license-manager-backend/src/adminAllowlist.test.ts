@@ -555,6 +555,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       permissions: expect.arrayContaining([MANAGE, 'gca.admin.audit.read']),
       codeLabel: 'Eligibility code',
       shadowMode: true,
+      rejectionEmail: true,
       // Issue #93: what an approval may give, without asking the user routes.
       durations: expect.arrayContaining([{ code: '1M', label: '1 month' }]),
     });
@@ -576,6 +577,15 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
     expect(res.body.shadowMode).toBe(false);
   });
 
+  // The page must not promise an e-mail that the settings switch off.
+  it('says when no e-mail goes out for a rejection', async () => {
+    const { get } = await start({
+      config: { notifications: { events: { requestRejected: false } } },
+    });
+    const res = await get('/admin/capabilities');
+    expect(res.body.rejectionEmail).toBe(false);
+  });
+
   it('answers a user without any administration permission with nothing, not even the shadow mode', async () => {
     const { get, anonymous } = await start({
       shadow: true,
@@ -587,6 +597,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       permissions: [],
       codeLabel: 'Eligibility code',
       shadowMode: false,
+      rejectionEmail: false,
       durations: [],
     });
     const none = await anonymous()

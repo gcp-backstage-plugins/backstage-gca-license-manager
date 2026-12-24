@@ -103,6 +103,8 @@ export interface AdminCapabilities {
   codeLabel: string;
   /** Told to administrators only, as on `GET /v1/me/status`: `false` for the others. */
   shadowMode: boolean;
+  /** `notifications.events.requestRejected`: whether a rejection is told by e-mail too. `false` for the others. */
+  rejectionEmail: boolean;
   /** `policy.durations`, in their order: what an approval may give. Empty for the others. */
   durations: { code: string; label: string }[];
 }

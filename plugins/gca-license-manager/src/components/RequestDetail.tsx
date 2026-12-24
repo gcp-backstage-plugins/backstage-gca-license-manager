@@ -22,9 +22,20 @@ import {
   or,
   STATUSES,
 } from './approvalText';
-import { ApproveDialog, RejectDialog } from './DecisionDialogs';
+import {
+  ApproveDialog,
+  RejectDialog,
+  rejectionNotice,
+} from './DecisionDialogs';
 import { Fact, Facts, WRAPPED } from './Facts';
-import { day, ErrorText, plural } from './format';
+import {
+  changedNothing,
+  day,
+  ErrorText,
+  plural,
+  readAgain,
+  ReadState,
+} from './format';
 import { LoadError } from './LoadError';
 import { useLoad } from './useLoad';
 
@@ -51,12 +62,17 @@ function seatsText(pool: MeStatus['pool'] | undefined): string {
     : `${counted} No seat can be given now: approved, this request would be number ${pool.nextPosition} in the waiting list.`;
 }
 
-/** The seat counters, from the status of the signed-in user: absent when it cannot be read. */
+/**
+ * The seat counters, from the status of the signed-in user: absent when it cannot be read. `refresh` reads them
+ * again.
+ */
 function useSeats() {
   const api = useApi(gcaLicenseManagerApiRef);
   const [pool, setPool] = useState<MeStatus['pool']>();
+  const [asked, setAsked] = useState(0);
   useEffect(() => {
     let open = true;
+    setPool(undefined);
     api
       .getStatus()
       .then(s => open && setPool(s.pool))
@@ -64,11 +80,12 @@ function useSeats() {
     return () => {
       open = false;
     };
-  }, [api]);
-  return seatsText(pool);
+  }, [api, asked]);
+  const refresh = useCallback(() => setAsked(n => n + 1), []);
+  return { seats: seatsText(pool), refresh };
 }
 
-interface Notice {
+export interface Notice {
   kind: 'success' | 'info' | 'danger';
   title: string;
   description?: string;
@@ -106,29 +123,37 @@ function outcomeNotice(result: ApprovalResult): Notice {
   };
 }
 
-/** What a refusal says depends on what the request, read again, has become. */
+/**
+ * What a refusal says depends on what the request, read again, has become. Without `read`, the request left is not
+ * shown anymore.
+ */
 function refusalNotice(
   refusal: ErrorText,
-  request: ApprovalDetail | undefined,
+  read?: { state: ReadState; request: ApprovalDetail | undefined },
 ): Notice {
-  const { status, code, message } = refusal;
-  // No answer, or a failure of the server: the decision may or may not be recorded.
-  if (!status || status >= 500)
+  const { code, message } = refusal;
+  const waiting =
+    read?.state === 'read' && !!read.request && isWaiting(read.request);
+  if (!changedNothing(refusal)) {
+    let description = 'Open the request to see what is recorded.';
+    if (read)
+      description = waiting
+        ? 'Read again: it is still waiting for a decision. A slow server may still record yours; deciding again is safe, only one decision is kept.'
+        : readAgain(read.state);
     return {
       kind: 'danger',
       refused: true,
-      title: `The answer did not arrive (${code}).`,
-      description:
-        'Check below whether the request was decided before you try again.',
+      title: `We do not know whether your decision was taken (${code}).`,
+      description,
     };
+  }
   return {
     kind: 'danger',
     refused: true,
     title: `Your decision was not taken (${code}): ${message}`,
-    description:
-      request && isWaiting(request)
-        ? 'The request is still waiting: you can reject it, or leave it to expire.'
-        : undefined,
+    description: waiting
+      ? 'The request is still waiting: you can reject it, or leave it to expire.'
+      : undefined,
   };
 }
 
@@ -250,13 +275,23 @@ export function RequestDetail(props: {
   id: number;
   durations: Durations;
   shadowMode: boolean;
+  rejectionEmail: boolean;
   onBack: () => void;
+  /** The outcome of a call that ended after this request was left. */
+  onLeftOutcome: (email: string, notice: Notice) => void;
 }) {
-  const { id, durations, shadowMode } = props;
+  const { id, durations, shadowMode, rejectionEmail } = props;
   const api = useApi(gcaLicenseManagerApiRef);
   const read = useCallback(() => api.getApproval(id), [api, id]);
-  const { data, error, reload } = useLoad<ApprovalDetail>(read);
-  const seats = useSeats();
+  const { data, error, stale, reload } = useLoad<ApprovalDetail>(read);
+  const { seats, refresh } = useSeats();
+  const shownHere = useRef(true);
+  useEffect(() => {
+    shownHere.current = true;
+    return () => {
+      shownHere.current = false;
+    };
+  }, []);
   const [deciding, setDeciding] = useState<'approve' | 'reject'>();
   const [notice, setNotice] = useState<Notice>();
   const [refusal, setRefusal] = useState<ErrorText>();
@@ -284,10 +319,16 @@ export function RequestDetail(props: {
     setRefusal(undefined);
     setDeciding(kind);
   };
-  const done = (next: Notice) => {
-    setDeciding(undefined);
-    setNotice(next);
+  const readNow = () => {
     reload();
+    refresh();
+  };
+  const done = (next: Notice) => {
+    if (shownHere.current) {
+      setDeciding(undefined);
+      setNotice(next);
+      readNow();
+    } else props.onLeftOutcome(data?.userEmail ?? '', next);
   };
   const dialog = data
     ? {
@@ -304,13 +345,26 @@ export function RequestDetail(props: {
               'This request changed while you were reading it: nothing was sent.',
           }),
         onRefused: (failure: ErrorText) => {
-          setDeciding(undefined);
-          setRefusal(failure);
-          reload();
+          if (shownHere.current) {
+            setDeciding(undefined);
+            setRefusal(failure);
+            readNow();
+          } else props.onLeftOutcome(data.userEmail, refusalNotice(failure));
         },
+        onUnread: (failure: ErrorText) =>
+          done({
+            kind: 'danger',
+            refused: true,
+            title: `The request could not be read again (${failure.code}): nothing was sent.`,
+          }),
       }
     : undefined;
-  const shown = notice ?? (refusal ? refusalNotice(refusal, data) : undefined);
+  let state: ReadState = 'read';
+  if (stale || (!data && !error)) state = 'reading';
+  else if (error) state = 'failed';
+  const shown =
+    notice ??
+    (refusal ? refusalNotice(refusal, { state, request: data }) : undefined);
 
   let body: ReactNode;
   if (error) {
@@ -323,18 +377,29 @@ export function RequestDetail(props: {
     );
   } else {
     const waiting = isWaiting(data);
-    body = (
+    const title = (
+      <Text
+        as="h2"
+        variant="title-x-small"
+        weight="bold"
+        ref={heading}
+        tabIndex={-1}
+        style={{ overflowWrap: 'anywhere' }}
+      >
+        {data.userEmail}
+      </Text>
+    );
+    // What was read before a decision is not shown as the request: no status, advice or button until read again.
+    body = stale ? (
       <>
-        <Text
-          as="h2"
-          variant="title-x-small"
-          weight="bold"
-          ref={heading}
-          tabIndex={-1}
-          style={{ overflowWrap: 'anywhere' }}
-        >
-          {data.userEmail}
+        {title}
+        <Text as="p" aria-busy="true">
+          Reading the request again…
         </Text>
+      </>
+    ) : (
+      <>
+        {title}
         {data.own ? (
           <Alert
             role="note"
@@ -430,13 +495,14 @@ export function RequestDetail(props: {
         <RejectDialog
           {...dialog}
           shadowMode={shadowMode}
+          rejectionEmail={rejectionEmail}
           onDone={() =>
             done({
               kind: 'success',
               title: 'Request rejected.',
-              description: shadowMode
-                ? 'The person reads the reason on My license; no e-mail is sent in shadow mode.'
-                : 'The person reads the reason on My license and in an e-mail.',
+              description: `The person reads the reason on My license${rejectionNotice(
+                { shadowMode, rejectionEmail },
+              )}`,
             })
           }
         />

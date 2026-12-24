@@ -39,18 +39,20 @@ export interface DecisionProps {
   onCancel: () => void;
   /** The request is not waiting anymore: decided, expired or withdrawn since it was read. */
   onChanged: () => void;
-  /** The decision was refused or its answer lost: the request is to be read again. */
+  /** The decision was refused, or nothing says what was done with it: the request is to be read again. */
   onRefused: (error: ErrorText) => void;
+  /** The request could not be read again before the decision: nothing is decided on what was read before. */
+  onUnread: (error: ErrorText) => void;
 }
 
 /** A refusal the dialog can show and keep: nothing about the request changed. */
 const staysOpen = (error: ErrorText) =>
-  error.status === 503 || error.status === 403 || error.status === 400;
+  ['UPSTREAM_UNAVAILABLE', 'FORBIDDEN', 'INVALID_REQUEST'].includes(error.code);
 
 function dialogError(error: ErrorText): string {
-  if (error.status === 503)
+  if (error.code === 'UPSTREAM_UNAVAILABLE')
     return `The directory is unavailable: nothing was decided. Try again later. (${error.code})`;
-  if (error.status === 403)
+  if (error.code === 'FORBIDDEN')
     return `You do not have permission to decide on requests. (${error.code})`;
   return `${error.message} (${error.code})`;
 }
@@ -64,20 +66,22 @@ function useDecision(props: DecisionProps) {
   const inFlight = useRef(false);
   const latest = useRef(props);
   latest.current = props;
+  const shown = useRef(true);
   const { id } = props.request;
   useEffect(() => {
     let open = true;
+    shown.current = true;
     api.getApproval(id).then(
       now => {
         if (!open) return;
         if (isWaiting(now)) setFresh(now);
         else latest.current.onChanged();
       },
-      // Not read again: the server still refuses a decision it cannot take.
-      () => open && setFresh(latest.current.request),
+      e => open && latest.current.onUnread(errorText(e)),
     );
     return () => {
       open = false;
+      shown.current = false;
     };
   }, [api, id]);
 
@@ -93,8 +97,10 @@ function useDecision(props: DecisionProps) {
       await decide();
     } catch (e) {
       const failure = errorText(e);
-      if (handled?.(failure)) return;
-      if (staysOpen(failure)) setError(failure);
+      // A dialog left by the back button of the browser shows nothing anymore: the page tells the failure.
+      const gone = !shown.current;
+      if (!gone && handled?.(failure)) return;
+      if (!gone && staysOpen(failure)) setError(failure);
       else latest.current.onRefused(failure);
     } finally {
       inFlight.current = false;
@@ -297,9 +303,22 @@ export function ApproveDialog(
   );
 }
 
+/** The end of the sentence that says where the requester reads the reason of a rejection. */
+export function rejectionNotice(settings: {
+  shadowMode: boolean;
+  rejectionEmail: boolean;
+}): string {
+  if (settings.shadowMode) return '; in shadow mode no e-mail is sent.';
+  return settings.rejectionEmail
+    ? ' and in an e-mail.'
+    : '; no e-mail is sent for a rejection, its notification is switched off.';
+}
+
 export function RejectDialog(
   props: DecisionProps & {
     shadowMode: boolean;
+    /** Whether a rejection is also told by e-mail (outside shadow mode). */
+    rejectionEmail: boolean;
     onDone: (request: ApprovalDetail) => void;
   },
 ) {
@@ -344,10 +363,8 @@ export function RejectDialog(
       <div id={CONSEQUENCES}>
         <Text as="p">
           The person will read this reason on My license
-          {props.shadowMode
-            ? '; in shadow mode no e-mail is sent.'
-            : ' and in an e-mail.'}{' '}
-          A rejection cannot be undone: they would have to ask again.
+          {rejectionNotice(props)} A rejection cannot be undone: they would have
+          to ask again.
         </Text>
       </div>
       <TextAreaField

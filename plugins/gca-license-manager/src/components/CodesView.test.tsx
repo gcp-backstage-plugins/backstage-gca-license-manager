@@ -317,7 +317,9 @@ describe('the authorised codes view', () => {
     await findCode('eng1');
     await add('b2');
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('The codes were not added (NETWORK)');
+    expect(alert).toHaveTextContent(
+      'We do not know whether the codes were added (NETWORK)',
+    );
     expect(codesField()).toHaveValue('b2');
     fail = false;
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
@@ -505,10 +507,10 @@ describe('the authorised codes view', () => {
       ).toBeInTheDocument();
     });
 
-    it('keeps the confirmation with the error code and a retry when it fails', async () => {
+    it('keeps the confirmation with the error code and a retry when it is refused', async () => {
       let fail = true;
       const removeCodes = jest.fn(async () => {
-        if (fail) throw new GcaApiError('INTERNAL_ERROR', 'boom', 500);
+        if (fail) throw new GcaApiError('FORBIDDEN', 'required', 403);
         return removed;
       });
       const api = adminApi({ removeCodes });
@@ -517,7 +519,7 @@ describe('the authorised codes view', () => {
         within(dialog).getByRole('button', { name: 'Remove the code' }),
       );
       expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-        'INTERNAL_ERROR',
+        'FORBIDDEN',
       );
       fail = false;
       fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
@@ -547,5 +549,71 @@ describe('the authorised codes view', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove the code' }));
       expect(await findCode('a1')).toBeInTheDocument();
     });
+
+    it('says it does not know after an answer that says nothing, and reads the list again', async () => {
+      let called = false;
+      const api = adminApi({
+        listCodes: jest.fn(async () => {
+          if (called) return codesPage([code('other')]);
+          return codesPage([code('eng1')]);
+        }),
+        removeCodes: jest.fn(async () => {
+          called = true;
+          throw new GcaApiError('HTTP_503', 'Service Unavailable', 503);
+        }),
+      });
+      const dialog = await open(api);
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Remove the code' }),
+      );
+      const notice = await screen.findByRole('alert');
+      expect(notice).toHaveTextContent(
+        'We do not know whether the code eng1 was removed (HTTP_503).',
+      );
+      expect(await findCode('other')).toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(notice).toHaveTextContent('what is recorded now');
+      await waitFor(() => expect(notice).toHaveFocus());
+    });
+
+    it('writes the errors of the dialog in the darker red', async () => {
+      const dialog = await open(adminApi());
+      expect(dialog.style.getPropertyValue('--bui-fg-danger')).toBe(
+        'var(--bui-fg-danger-on-bg)',
+      );
+    });
   });
+
+  it.each([
+    [new GcaApiError('INTERNAL', 'Internal error', 500)],
+    [new GcaApiError('HTTP_503', 'Service Unavailable', 503)],
+  ])(
+    'reads the list again after %s on an addition, and shows none of the old one',
+    async failure => {
+      let called = false;
+      await render(
+        adminApi({
+          listCodes: jest.fn(() =>
+            called
+              ? new Promise<never>(() => {})
+              : Promise.resolve(codesPage([code('eng1')])),
+          ),
+          addCodes: jest.fn(async () => {
+            called = true;
+            throw failure;
+          }),
+        }),
+      );
+      await findCode('eng1');
+      await add('eng2');
+      const notice = await screen.findByRole('alert');
+      expect(notice).toHaveTextContent(
+        `We do not know whether the codes were added (${failure.code}).`,
+      );
+      expect(notice).toHaveTextContent('It is being read again');
+      expect(screen.getByText('Reading the codes again…')).toBeInTheDocument();
+      expect(screen.queryByRole('rowheader', { name: 'eng1' })).toBeNull();
+      expect(codesField()).toHaveValue('eng2');
+    },
+  );
 });

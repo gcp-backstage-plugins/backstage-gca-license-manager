@@ -30,7 +30,11 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     label: 'Escalated requests',
     permission: gcaPermissions.approvalsManage.name,
     render: c => (
-      <RequestsView durations={c.durations} shadowMode={c.shadowMode} />
+      <RequestsView
+        durations={c.durations}
+        shadowMode={c.shadowMode}
+        rejectionEmail={c.rejectionEmail}
+      />
     ),
   },
 ];

@@ -2,7 +2,7 @@
  * REST client of the backend's end-user and administration routes (`/api/gca-license-manager/v1/me/*` and
  * `/v1/admin/*`, spec §9.2), through the discovery and the authenticated fetch of the host app. Errors carry the code
  * and details of the gcp-core error envelope `{ error: { code, message, details? } }`, `HTTP_<status>` without one,
- * or `NETWORK` when the backend was not reached.
+ * `NETWORK` without an answer, or `INVALID_ANSWER` for a success that cannot be read.
  */
 import {
   createApiRef,
@@ -189,7 +189,17 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
         e instanceof Error ? e.message : String(e),
       );
     }
-    if (res.ok) return (await res.json()) as T;
+    if (res.ok) {
+      try {
+        return (await res.json()) as T;
+      } catch (e) {
+        throw new GcaApiError(
+          'INVALID_ANSWER',
+          e instanceof Error ? e.message : String(e),
+          res.status,
+        );
+      }
+    }
     let code = `HTTP_${res.status}`;
     let message = res.statusText || code;
     let details: Record<string, unknown> | undefined;
