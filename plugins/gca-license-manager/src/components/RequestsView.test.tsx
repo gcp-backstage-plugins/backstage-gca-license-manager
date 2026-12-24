@@ -1,0 +1,693 @@
+import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import type { MeStatus } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
+import {
+  adminApi,
+  approval,
+  approvalsPage,
+  capabilities,
+  poolStatus,
+} from './adminTestData';
+import { RequestsView } from './RequestsView';
+
+type Api = ReturnType<typeof adminApi>;
+
+const PENDING = approval();
+
+async function render(api: Api, shadowMode = false, query = '') {
+  await renderInTestApp(
+    <TestApiProvider apis={[[gcaLicenseManagerApiRef, api]]}>
+      <RequestsView
+        durations={capabilities().durations}
+        shadowMode={shadowMode}
+      />
+    </TestApiProvider>,
+    { routeEntries: [`/?view=admin&section=requests${query}`] },
+  );
+}
+
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const findButton = (name: string | RegExp) =>
+  screen.findByRole('button', { name });
+const open = (api: Api, shadowMode = false) =>
+  render(api, shadowMode, '&request=7');
+const dialog = () => screen.getByRole('alertdialog');
+
+async function openApprove() {
+  fireEvent.click(await findButton('Approve…'));
+  const confirm = await within(dialog()).findByRole('button', {
+    name: 'Approve the request',
+  });
+  // It waits for the request to be read again.
+  await waitFor(() =>
+    expect(confirm).not.toHaveAttribute('data-pending', 'true'),
+  );
+  return confirm;
+}
+
+async function openReject(reason?: string) {
+  fireEvent.click(await findButton('Reject…'));
+  const field = within(dialog()).getByLabelText(/Reason for the rejection/);
+  const confirm = within(dialog()).getByRole('button', {
+    name: 'Reject the request',
+  });
+  await waitFor(() =>
+    expect(confirm).not.toHaveAttribute('data-pending', 'true'),
+  );
+  if (reason !== undefined)
+    fireEvent.change(field, { target: { value: reason } });
+  return field;
+}
+const confirmReject = () =>
+  fireEvent.click(
+    within(dialog()).getByRole('button', { name: 'Reject the request' }),
+  );
+
+const conflict = (message: string, details?: Record<string, unknown>) =>
+  new GcaApiError('CONFLICT', message, 409, details);
+
+// Issue #93, spec §5.1.
+describe('the escalated requests view: the list', () => {
+  it('shows who asks, why, what the directory said and when it expires', async () => {
+    await render(
+      adminApi({
+        listApprovals: jest.fn(async () =>
+          approvalsPage([
+            PENDING,
+            approval({
+              id: 8,
+              userEmail: 'jane.doe@example.com',
+              own: true,
+              previousRequests: 2,
+              previousRejections: 1,
+              directory: { ...PENDING.directory, accountType: 'external' },
+            }),
+          ]),
+        ),
+      }),
+    );
+    const [first, second] = (await screen.findAllByRole('listitem')).map(li =>
+      within(li),
+    );
+    expect(
+      first.getByRole('heading', { name: 'john.doe@example.com' }),
+    ).toBeInTheDocument();
+    for (const text of [
+      'I need it for a migration',
+      'No eligibility code is set on your directory profile.',
+      '1 month',
+      '2030-03-02',
+      '2030-03-17',
+    ])
+      expect(screen.getAllByRole('listitem')[0]).toHaveTextContent(text);
+    expect(first.queryByText('External account')).toBeNull();
+    expect(second.getByText('External account')).toBeInTheDocument();
+    expect(second.getByText('Your own request')).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('1 rejected');
+  });
+
+  it('says it is loading', async () => {
+    await render(
+      adminApi({ listApprovals: jest.fn(() => new Promise<never>(() => {})) }),
+    );
+    expect(screen.getByText('Loading the requests…')).toHaveAttribute(
+      'aria-busy',
+      'true',
+    );
+  });
+
+  it('says that nothing is waiting', async () => {
+    await render(
+      adminApi({ listApprovals: jest.fn(async () => approvalsPage([])) }),
+    );
+    expect(
+      await screen.findByText('No request is waiting'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the error code and retries', async () => {
+    let fail = true;
+    await render(
+      adminApi({
+        listApprovals: jest.fn(async () => {
+          if (fail) throw new GcaApiError('INTERNAL_ERROR', 'boom', 500);
+          return approvalsPage([PENDING]);
+        }),
+      }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'INTERNAL_ERROR',
+    );
+    fail = false;
+    fireEvent.click(button('Retry'));
+    expect(await screen.findByRole('listitem')).toBeInTheDocument();
+  });
+
+  it('pages, and filters without any address', async () => {
+    const api = adminApi({
+      listApprovals: jest.fn(async q =>
+        approvalsPage([PENDING], { total: 45, offset: q.offset }),
+      ),
+    });
+    await render(api);
+    expect(
+      await screen.findByText('Requests 1 to 1 of 45'),
+    ).toBeInTheDocument();
+    expect(api.listApprovals).toHaveBeenLastCalledWith({
+      limit: 20,
+      offset: 0,
+    });
+    fireEvent.click(button('Next page'));
+    expect(
+      await screen.findByText('Requests 21 to 21 of 45'),
+    ).toBeInTheDocument();
+    fireEvent.click(button('More filters'));
+    fireEvent.change(screen.getByLabelText('Site'), {
+      target: { value: 'Site 1' },
+    });
+    fireEvent.change(screen.getByLabelText('Escalated from'), {
+      target: { value: '2030-03-01' },
+    });
+    fireEvent.click(button('Apply filters'));
+    await waitFor(() =>
+      expect(api.listApprovals).toHaveBeenLastCalledWith({
+        limit: 20,
+        offset: 0,
+        site: 'Site 1',
+        from: '2030-03-01',
+      }),
+    );
+    expect(screen.queryByLabelText(/mail/i)).toBeNull();
+    fireEvent.click(button('Clear filters'));
+    await waitFor(() =>
+      expect(api.listApprovals).toHaveBeenLastCalledWith({
+        limit: 20,
+        offset: 0,
+      }),
+    );
+  });
+
+  it('refuses a date that is not one, without a call', async () => {
+    const api = adminApi();
+    await render(api);
+    await screen.findByRole('listitem');
+    fireEvent.click(button('More filters'));
+    fireEvent.change(screen.getByLabelText('Escalated from'), {
+      target: { value: '2030-13-01' },
+    });
+    fireEvent.click(button('Apply filters'));
+    expect(
+      await screen.findByText('Enter a date as YYYY-MM-DD.'),
+    ).toBeInTheDocument();
+    expect(api.listApprovals).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a request from its card, and comes back', async () => {
+    const api = adminApi();
+    await render(api);
+    fireEvent.click(
+      await findButton('Open the request of john.doe@example.com'),
+    );
+    const heading = await screen.findByRole('heading', {
+      name: 'john.doe@example.com',
+      level: 2,
+    });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(api.getApproval).toHaveBeenCalledWith(7);
+    fireEvent.click(button('Back to the requests'));
+    await waitFor(() =>
+      expect(button('Open the request of john.doe@example.com')).toHaveFocus(),
+    );
+  });
+});
+
+describe('the escalated requests view: one request', () => {
+  it('shows the answers by their labels, the directory and the history', async () => {
+    await open(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          approval({
+            history: [
+              {
+                id: 3,
+                status: 'REJECTED',
+                createdAt: '2030-01-01T00:00:00.000Z',
+                duration: '3M',
+                decision: {
+                  decision: 'REJECTED',
+                  at: '2030-01-02T00:00:00.000Z',
+                  by: 'alice.admin@example.com',
+                  reason: 'Not this quarter',
+                },
+                failureReason: null,
+              },
+            ],
+          }),
+        ),
+      }),
+    );
+    expect(await screen.findByText('Main use case')).toBeInTheDocument();
+    expect(screen.queryByText('use_case')).toBeNull();
+    for (const text of [
+      'Data / ML',
+      'Project B',
+      'Refused by the eligibility rules',
+      'CODE_MISSING',
+      'BU 1',
+      'Not provided',
+      'Not this quarter',
+    ])
+      expect(document.body).toHaveTextContent(text);
+    expect(document.body).toHaveTextContent(
+      'Became external since the requestNo',
+    );
+    expect(document.body).not.toHaveTextContent('your own request');
+  });
+
+  it('says that the request is their own', async () => {
+    await open(
+      adminApi({ getApproval: jest.fn(async () => approval({ own: true })) }),
+    );
+    expect(
+      await screen.findByText(/This is your own request/),
+    ).toBeInTheDocument();
+    expect(button('Approve…')).toBeInTheDocument();
+  });
+
+  it('says whether a seat is free, or the position in the waiting list', async () => {
+    await open(
+      adminApi({
+        getStatus: jest.fn(async () =>
+          poolStatus({
+            assigned: 10,
+            total: 10,
+            effectiveAvailable: 0,
+            exhausted: true,
+            nextPosition: 4,
+          }),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText(
+        /No seat can be given now: approved, this request would be number 4 in the waiting list/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('says that the seats are not known when the counters cannot be read', async () => {
+    await open(adminApi());
+    expect(
+      await screen.findByText('Seat availability is not known here.'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows a decided request without any action', async () => {
+    await open(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          approval({
+            status: 'PENDING_ADMIN',
+            expiresAt: null,
+            decision: {
+              decision: 'APPROVED',
+              at: '2030-03-03T00:00:00.000Z',
+              by: 'alice.admin@example.com',
+              reason: null,
+            },
+          }),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText(
+        /Approved by alice.admin@example.com on 2030-03-03, being processed/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reject…' })).toBeNull();
+  });
+
+  it('offers only to reject in shadow mode, and says why', async () => {
+    await open(adminApi(), true);
+    expect(await findButton('Reject…')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull();
+    expect(
+      screen.getByText(/Shadow mode is on: no request can be approved/),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the error code of a read and retries', async () => {
+    let fail = true;
+    await open(
+      adminApi({
+        getApproval: jest.fn(async () => {
+          if (fail) throw new GcaApiError('NOT_FOUND', 'no such request', 404);
+          return PENDING;
+        }),
+      }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('NOT_FOUND');
+    fail = false;
+    fireEvent.click(button('Retry'));
+    expect(await findButton('Approve…')).toBeInTheDocument();
+  });
+});
+
+describe('the escalated requests view: approving', () => {
+  it('approves with the duration asked, once however often it is pressed', async () => {
+    let answer!: () => void;
+    const api = adminApi();
+    const done = api.approveRequest;
+    api.approveRequest = jest.fn(
+      (id, body) =>
+        new Promise(resolve => {
+          answer = () => resolve(done(id, body));
+        }),
+    );
+    await open(api);
+    const confirm = await openApprove();
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    // Pending, not disabled: the focus stays on the button.
+    expect(confirm).not.toBeDisabled();
+    answer();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(api.approveRequest).toHaveBeenCalledTimes(1);
+    expect(api.approveRequest).toHaveBeenCalledWith(7, { duration: '1M' });
+    const notice = await screen.findByRole('status', {
+      name: 'Outcome of the decision',
+    });
+    expect(notice).toHaveTextContent('License given');
+    await waitFor(() => expect(notice).toHaveFocus());
+    // The request is read again: what is shown is what is stored.
+    expect(api.getApproval).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['QUEUED', 'Approved: waiting for a seat', 'number 3'],
+    ['BUFFERED', 'Approved: being processed', 'retried'],
+    ['PROCESSING', 'Approved: being processed', 'processed later'],
+    ['FAILED', 'Approved, but no license', 'the request is closed'],
+  ] as const)('tells the truth on %s', async (outcome, title, detail) => {
+    const messages = {
+      QUEUED: 'Approved: in the waiting list.',
+      BUFFERED: 'Approved: retried later.',
+      PROCESSING: 'Approved, processed later.',
+      FAILED: 'Approved, but it failed: the request is closed.',
+    };
+    await open(
+      adminApi({
+        approveRequest: jest.fn(async () => ({
+          ...approval(),
+          outcome,
+          message: messages[outcome],
+          ...(outcome === 'QUEUED' ? { queuePosition: 3 } : {}),
+        })),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByLabelText('Outcome of the decision');
+    expect(notice).toHaveTextContent(title);
+    expect(notice).toHaveTextContent(detail);
+    expect(notice).not.toHaveTextContent('License given');
+  });
+
+  it('asks the explicit confirmation of an account that became external, and only then', async () => {
+    const api = adminApi({
+      getApproval: jest.fn(async () =>
+        approval({ externalSinceRequest: true }),
+      ),
+    });
+    await open(api);
+    // Before any click.
+    expect(
+      await screen.findByText(/This account became external since/),
+    ).toBeInTheDocument();
+    const confirm = await openApprove();
+    const box = within(dialog()).getByRole('checkbox', {
+      name: /external/,
+    });
+    fireEvent.click(confirm);
+    expect(api.approveRequest).not.toHaveBeenCalled();
+    expect(within(dialog()).getByRole('alert')).toHaveTextContent(
+      'Confirm that an external account may get a license.',
+    );
+    expect(box).toHaveFocus();
+    fireEvent.click(box);
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(api.approveRequest).toHaveBeenCalledWith(7, {
+        duration: '1M',
+        acknowledgeExternal: true,
+      }),
+    );
+  });
+
+  it('does not ask it of the others, and says when nobody can tell', async () => {
+    await open(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          approval({ externalSinceRequest: null }),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText('Cannot be told right now'),
+    ).toBeInTheDocument();
+    await openApprove();
+    expect(within(dialog()).queryByRole('checkbox')).toBeNull();
+  });
+
+  it('asks it when the server finds the account external at the last moment', async () => {
+    const api = adminApi();
+    const done = api.approveRequest;
+    api.approveRequest = jest.fn(async (id, body) => {
+      if (!body.acknowledgeExternal)
+        throw conflict('this account became external', {
+          reason: 'external-since-request',
+        });
+      return done(id, body);
+    });
+    await open(api);
+    fireEvent.click(await openApprove());
+    const box = await within(dialog()).findByRole('checkbox');
+    fireEvent.click(box);
+    fireEvent.click(button('Approve the request'));
+    expect(
+      await screen.findByLabelText('Outcome of the decision'),
+    ).toHaveTextContent('License given');
+  });
+
+  it('reads the request again before the dialog can confirm, and stops on a change', async () => {
+    let reads = 0;
+    const api = adminApi({
+      getApproval: jest.fn(async () =>
+        ++reads === 1 ? PENDING : approval({ status: 'ABANDONED' }),
+      ),
+    });
+    await open(api);
+    fireEvent.click(await findButton('Approve…'));
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('changed while you were reading it');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(api.approveRequest).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull();
+  });
+
+  it('says who decided already, and reads the request again', async () => {
+    let decided = false;
+    const api = adminApi({
+      getApproval: jest.fn(async () =>
+        decided ? approval({ status: 'REJECTED' }) : PENDING,
+      ),
+      approveRequest: jest.fn(async () => {
+        decided = true;
+        throw conflict(
+          'this request was already rejected by alice.admin@example.com',
+        );
+      }),
+    });
+    await open(api);
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(
+      'already rejected by alice.admin@example.com',
+    );
+    expect(notice).toHaveTextContent('CONFLICT');
+    expect(notice).not.toHaveTextContent('still waiting');
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Approve…' })).toBeNull(),
+    );
+  });
+
+  it('tells what to do about a person who left', async () => {
+    await open(
+      adminApi({
+        approveRequest: jest.fn(async () => {
+          throw conflict('the directory does not know this account');
+        }),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(
+      'the directory does not know this account',
+    );
+    expect(notice).toHaveTextContent(
+      'The request is still waiting: you can reject it, or leave it to expire.',
+    );
+    await waitFor(() => expect(notice).toHaveFocus());
+  });
+
+  it.each([
+    [
+      new GcaApiError('UPSTREAM_UNAVAILABLE', 'no directory', 503),
+      'The directory is unavailable: nothing was decided. Try again later.',
+    ],
+    [
+      new GcaApiError('FORBIDDEN', 'required', 403),
+      'You do not have permission to decide on requests.',
+    ],
+    [
+      new GcaApiError('INVALID_REQUEST', 'this duration is not offered', 400, {
+        field: 'duration',
+      }),
+      'this duration is not offered',
+    ],
+  ])('keeps the dialog open on %s', async (error, words) => {
+    await open(
+      adminApi({
+        approveRequest: jest.fn(async () => {
+          throw error;
+        }),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const alert = await within(dialog()).findByRole('alert');
+    expect(alert).toHaveTextContent(words);
+    expect(alert).toHaveTextContent(error.code);
+  });
+
+  it('claims nothing when the answer is lost', async () => {
+    await open(
+      adminApi({
+        approveRequest: jest.fn(async () => {
+          throw new GcaApiError('NETWORK', 'Failed to fetch');
+        }),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent('The answer did not arrive (NETWORK)');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('gives another of the durations offered', async () => {
+    const api = adminApi();
+    await open(api);
+    const confirm = await openApprove();
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: /License duration/ }),
+    );
+    fireEvent.click(screen.getByRole('option', { name: '3 months' }));
+    fireEvent.click(confirm);
+    await waitFor(() =>
+      expect(api.approveRequest).toHaveBeenCalledWith(7, { duration: '3M' }),
+    );
+  });
+
+  it('asks for a duration when the one requested is not offered anymore', async () => {
+    const api = adminApi({
+      getApproval: jest.fn(async () => approval({ duration: '2Y' })),
+    });
+    await open(api);
+    fireEvent.click(await openApprove());
+    expect(api.approveRequest).not.toHaveBeenCalled();
+    expect(dialog()).toHaveTextContent('Choose an answer.');
+  });
+
+  it('gives the focus back to the button after a cancellation', async () => {
+    await open(adminApi());
+    await openApprove();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(button('Approve…')).toHaveFocus());
+  });
+});
+
+describe('the escalated requests view: rejecting', () => {
+  it('needs a reason, which the person will read', async () => {
+    const api = adminApi();
+    await open(api);
+    const field = await openReject('   ');
+    expect(dialog()).toHaveTextContent('will read this reason');
+    confirmReject();
+    expect(within(dialog()).getByRole('alert')).toHaveTextContent(
+      'Write the reason of the rejection.',
+    );
+    expect(field).toHaveFocus();
+    expect(api.rejectRequest).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: 'Not this year' } });
+    confirmReject();
+    await waitFor(() =>
+      expect(api.rejectRequest).toHaveBeenCalledWith(7, {
+        reason: 'Not this year',
+      }),
+    );
+    expect(
+      await screen.findByLabelText('Outcome of the decision'),
+    ).toHaveTextContent('Request rejected');
+  });
+
+  it('says that no e-mail goes out in shadow mode', async () => {
+    await open(adminApi(), true);
+    await openReject();
+    expect(dialog()).toHaveTextContent('no e-mail is sent');
+  });
+
+  it('refreshes and says who decided on 409', async () => {
+    const api = adminApi({
+      rejectRequest: jest.fn(async () => {
+        throw conflict(
+          'this request was already approved by alice.admin@example.com',
+        );
+      }),
+    });
+    await open(api);
+    await openReject('no');
+    confirmReject();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'already approved by alice.admin@example.com',
+    );
+    // Read, read again for the dialog, then after the refusal.
+    expect(api.getApproval).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the text of a reason that could not be sent', async () => {
+    await open(
+      adminApi({
+        rejectRequest: jest.fn(async () => {
+          throw new GcaApiError('FORBIDDEN', 'required', 403);
+        }),
+      }),
+    );
+    const field = await openReject('no');
+    confirmReject();
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(
+      'FORBIDDEN',
+    );
+    expect(field).toHaveValue('no');
+  });
+});
+
+it('keeps addresses out of the browser storage', async () => {
+  const set = jest.spyOn(Storage.prototype, 'setItem');
+  const status: MeStatus | undefined = undefined;
+  await render(adminApi({ getStatus: jest.fn(async () => status!) }));
+  fireEvent.click(await findButton(/Open the request of/));
+  await findButton('Approve…');
+  expect(JSON.stringify(set.mock.calls)).not.toContain('@');
+  expect(window.location.href).not.toContain('@');
+  set.mockRestore();
+});

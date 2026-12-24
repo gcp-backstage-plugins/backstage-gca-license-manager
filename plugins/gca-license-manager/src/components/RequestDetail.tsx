@@ -1,0 +1,437 @@
+/**
+ * One escalated request (issue #93, spec §5.1): who asks and why, what the directory said, and the two decisions.
+ * After a decision or a refusal the request is read again, so that what is shown is what is stored.
+ */
+import { useApi } from '@backstage/core-plugin-api';
+import { Alert, Box, Button, Card, CardBody, Flex, Text } from '@backstage/ui';
+import type {
+  ApprovalDetail,
+  ApprovalResult,
+  MeStatus,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { gcaLicenseManagerApiRef } from '../api';
+import {
+  ACCOUNT_TYPES,
+  directoryOutcome,
+  durationLabel,
+  Durations,
+  expiry,
+  isWaiting,
+  NOT_PROVIDED,
+  or,
+  STATUSES,
+} from './approvalText';
+import { ApproveDialog, RejectDialog } from './DecisionDialogs';
+import { Fact, Facts, WRAPPED } from './Facts';
+import { day, ErrorText, plural } from './format';
+import { LoadError } from './LoadError';
+import { useLoad } from './useLoad';
+
+function Part(props: { title: string; children: ReactNode }) {
+  return (
+    <Card>
+      <CardBody>
+        <Flex direction="column" gap="3">
+          <Text as="h3" variant="body-large" weight="bold">
+            {props.title}
+          </Text>
+          {props.children}
+        </Flex>
+      </CardBody>
+    </Card>
+  );
+}
+
+function seatsText(pool: MeStatus['pool'] | undefined): string {
+  if (!pool) return 'Seat availability is not known here.';
+  const counted = `${pool.assigned} of ${pool.total} seats are assigned.`;
+  return pool.effectiveAvailable > 0 && pool.nextPosition === 1
+    ? `${counted} A seat can be given now.`
+    : `${counted} No seat can be given now: approved, this request would be number ${pool.nextPosition} in the waiting list.`;
+}
+
+/** The seat counters, from the status of the signed-in user: absent when it cannot be read. */
+function useSeats() {
+  const api = useApi(gcaLicenseManagerApiRef);
+  const [pool, setPool] = useState<MeStatus['pool']>();
+  useEffect(() => {
+    let open = true;
+    api
+      .getStatus()
+      .then(s => open && setPool(s.pool))
+      .catch(() => {});
+    return () => {
+      open = false;
+    };
+  }, [api]);
+  return seatsText(pool);
+}
+
+interface Notice {
+  kind: 'success' | 'info' | 'danger';
+  title: string;
+  description?: string;
+  /** A refusal interrupts; an outcome is announced politely. */
+  refused?: boolean;
+}
+
+function outcomeNotice(result: ApprovalResult): Notice {
+  if (result.outcome === 'ASSIGNED')
+    return { kind: 'success', title: 'License given.' };
+  if (result.outcome === 'FAILED')
+    return {
+      kind: 'danger',
+      title: 'Approved, but no license could be given.',
+      description: result.message,
+    };
+  const position =
+    result.queuePosition === undefined
+      ? ''
+      : ` This request is number ${result.queuePosition} in the waiting list.`;
+  return {
+    kind: 'info',
+    title:
+      result.outcome === 'QUEUED'
+        ? 'Approved: waiting for a seat.'
+        : 'Approved: being processed.',
+    description: `${result.message}${position}`,
+  };
+}
+
+/** What a refusal says depends on what the request, read again, has become. */
+function refusalNotice(
+  refusal: ErrorText,
+  request: ApprovalDetail | undefined,
+): Notice {
+  const { status, code, message } = refusal;
+  // No answer, or a failure of the server: the decision may or may not be recorded.
+  if (!status || status >= 500)
+    return {
+      kind: 'danger',
+      refused: true,
+      title: `The answer did not arrive (${code}).`,
+      description:
+        'Check below whether the request was decided before you try again.',
+    };
+  return {
+    kind: 'danger',
+    refused: true,
+    title: `Your decision was not taken (${code}): ${message}`,
+    description:
+      request && isWaiting(request)
+        ? 'The request is still waiting: you can reject it, or leave it to expire.'
+        : undefined,
+  };
+}
+
+function RequestFacts(props: {
+  request: ApprovalDetail;
+  durations: Durations;
+  shadowMode: boolean;
+  seats: string;
+}) {
+  const { request: r, durations } = props;
+  const d = r.directory;
+  const waiting = isWaiting(r);
+  const decision: Fact[] = r.decision
+    ? [
+        [
+          'Decision',
+          `${r.decision.decision === 'APPROVED' ? 'Approved' : 'Rejected'} by ${
+            r.decision.by
+          } on ${day(r.decision.at)}`,
+        ],
+        ['Reason given', or(r.decision.reason)],
+      ]
+    : [];
+  let becameExternal = 'Cannot be told right now';
+  if (r.externalSinceRequest !== null)
+    becameExternal = r.externalSinceRequest ? 'Yes' : 'No';
+  return (
+    <>
+      <Part title="Request">
+        <Facts
+          rows={[
+            ['Status', STATUSES[r.status]],
+            ['Duration asked', durationLabel(durations, r.duration)],
+            ['Escalated on', or(day(r.escalatedAt))],
+            ...(waiting
+              ? ([['Expires on', expiry(r, props.shadowMode)]] as Fact[])
+              : []),
+            ...decision,
+            [
+              'Source',
+              r.source === 'imported'
+                ? 'Imported: without the form of this plugin'
+                : 'This portal',
+            ],
+          ]}
+        />
+        {waiting ? <Text as="p">{props.seats}</Text> : null}
+      </Part>
+      <Part title="Why they ask">
+        <Facts
+          rows={[
+            ['Reason', or(r.escalation.reason)],
+            ['Organization unit', or(r.escalation.orgUnit)],
+            ['Project', or(r.escalation.project)],
+            ['Comment', or(r.escalation.comment)],
+            ...r.answers.map(a => [a.label, or(a.value)] as Fact),
+          ]}
+        />
+      </Part>
+      <Part title="What the directory said">
+        <Facts
+          rows={[
+            ['Result', directoryOutcome(r)],
+            ['Rule that matched', or(d.reason)],
+            ['Rule code', or(d.reasonCode)],
+            ['Checked on', or(day(d.checkedAt))],
+            ['Account values answered on', or(day(d.answeredAt))],
+            ['Account status', or(d.status)],
+            [
+              'Account type',
+              d.accountType ? ACCOUNT_TYPES[d.accountType] : NOT_PROVIDED,
+            ],
+            ...(waiting
+              ? ([
+                  ['Became external since the request', becameExternal],
+                ] as Fact[])
+              : []),
+            ['Business unit', or(d.businessUnit)],
+            ['Division', or(d.division)],
+            ['Site', or(d.site)],
+            ['Eligibility code', or(d.eligibilityCode)],
+          ]}
+        />
+      </Part>
+      <Part title="Earlier requests">
+        {r.history.length === 0 ? (
+          <Text as="p">No earlier request.</Text>
+        ) : (
+          <>
+            <Text as="p">
+              {`${plural(r.previousRequests, 'earlier request')}, ${
+                r.previousRejections
+              } rejected.`}
+            </Text>
+            <Box as="ul" m="0" pl="4">
+              {r.history.map(h => (
+                <li key={h.id} style={WRAPPED}>
+                  <Text>
+                    {`${day(h.createdAt)}, ${durationLabel(
+                      durations,
+                      h.duration,
+                    )}: ${STATUSES[h.status]}`}
+                    {h.decision?.reason ? `. Reason: ${h.decision.reason}` : ''}
+                    {h.failureReason ? `. ${h.failureReason}` : ''}
+                  </Text>
+                </li>
+              ))}
+            </Box>
+          </>
+        )}
+      </Part>
+    </>
+  );
+}
+
+export function RequestDetail(props: {
+  id: number;
+  durations: Durations;
+  shadowMode: boolean;
+  onBack: () => void;
+}) {
+  const { id, durations, shadowMode } = props;
+  const api = useApi(gcaLicenseManagerApiRef);
+  const read = useCallback(() => api.getApproval(id), [api, id]);
+  const { data, error, reload } = useLoad<ApprovalDetail>(read);
+  const seats = useSeats();
+  const [deciding, setDeciding] = useState<'approve' | 'reject'>();
+  const [notice, setNotice] = useState<Notice>();
+  const [refusal, setRefusal] = useState<ErrorText>();
+
+  const heading = useRef<HTMLHeadingElement>(null);
+  const loaded = !!data;
+  useEffect(() => {
+    if (loaded) heading.current?.focus();
+  }, [loaded]);
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (notice || refusal) noticeRef.current?.focus();
+  }, [notice, refusal]);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const cancelled = useRef(false);
+  useEffect(() => {
+    if (deciding || !cancelled.current) return;
+    cancelled.current = false;
+    trigger.current?.focus();
+  }, [deciding]);
+
+  const start = (kind: 'approve' | 'reject', button: EventTarget) => {
+    trigger.current = button as HTMLButtonElement;
+    setNotice(undefined);
+    setRefusal(undefined);
+    setDeciding(kind);
+  };
+  const done = (next: Notice) => {
+    setDeciding(undefined);
+    setNotice(next);
+    reload();
+  };
+  const dialog = data
+    ? {
+        request: data,
+        onCancel: () => {
+          cancelled.current = true;
+          setDeciding(undefined);
+        },
+        onChanged: () =>
+          done({
+            kind: 'danger',
+            refused: true,
+            title:
+              'This request changed while you were reading it: nothing was sent.',
+          }),
+        onRefused: (failure: ErrorText) => {
+          setDeciding(undefined);
+          setRefusal(failure);
+          reload();
+        },
+      }
+    : undefined;
+  const shown = notice ?? (refusal ? refusalNotice(refusal, data) : undefined);
+
+  let body: ReactNode;
+  if (error) {
+    body = <LoadError what="The request" error={error} onRetry={reload} />;
+  } else if (!data) {
+    body = (
+      <Text as="p" aria-busy="true">
+        Loading the request…
+      </Text>
+    );
+  } else {
+    const waiting = isWaiting(data);
+    body = (
+      <>
+        <Text
+          as="h2"
+          variant="title-x-small"
+          weight="bold"
+          ref={heading}
+          tabIndex={-1}
+          style={{ overflowWrap: 'anywhere' }}
+        >
+          {data.userEmail}
+        </Text>
+        {data.own ? (
+          <Alert
+            role="note"
+            status="info"
+            icon
+            title="This is your own request. You may decide on it; the audit log records it as yours."
+          />
+        ) : null}
+        {waiting && data.externalSinceRequest === true ? (
+          <Alert
+            role="note"
+            status="warning"
+            icon
+            title="This account became external since the request: approving it takes your explicit confirmation."
+          />
+        ) : null}
+        {data.decision?.decision === 'APPROVED' &&
+        data.status === 'PENDING_ADMIN' ? (
+          <Alert
+            role="note"
+            status="info"
+            icon
+            title={`Approved by ${data.decision.by} on ${day(
+              data.decision.at,
+            )}, being processed.`}
+          />
+        ) : null}
+        <RequestFacts
+          request={data}
+          durations={durations}
+          shadowMode={shadowMode}
+          seats={seats}
+        />
+        {waiting ? (
+          <Flex direction="column" gap="3">
+            {shadowMode ? (
+              <Alert
+                role="note"
+                status="info"
+                icon
+                title="Shadow mode is on: no request can be approved until the plugin assigns licenses."
+                description="This one keeps waiting and does not expire. It can be rejected."
+              />
+            ) : null}
+            <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+              {shadowMode ? null : (
+                <Button onPress={e => start('approve', e.target)}>
+                  Approve…
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                onPress={e => start('reject', e.target)}
+              >
+                Reject…
+              </Button>
+            </Flex>
+          </Flex>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <Flex direction="column" gap="3">
+      <Flex>
+        <Button size="small" variant="secondary" onPress={props.onBack}>
+          Back to the requests
+        </Button>
+      </Flex>
+      {shown ? (
+        <Alert
+          role={shown.refused ? 'alert' : 'status'}
+          aria-label={shown.refused ? undefined : 'Outcome of the decision'}
+          status={shown.kind}
+          icon
+          tabIndex={-1}
+          ref={noticeRef}
+          title={shown.title}
+          description={shown.description}
+        />
+      ) : null}
+      {body}
+      {dialog && deciding === 'approve' ? (
+        <ApproveDialog
+          {...dialog}
+          durations={durations}
+          seats={seats}
+          onDone={result => done(outcomeNotice(result))}
+        />
+      ) : null}
+      {dialog && deciding === 'reject' ? (
+        <RejectDialog
+          {...dialog}
+          shadowMode={shadowMode}
+          onDone={() =>
+            done({
+              kind: 'success',
+              title: 'Request rejected.',
+              description: shadowMode
+                ? 'The person reads the reason on My license; no e-mail is sent in shadow mode.'
+                : 'The person reads the reason on My license and in an e-mail.',
+            })
+          }
+        />
+      ) : null}
+    </Flex>
+  );
+}

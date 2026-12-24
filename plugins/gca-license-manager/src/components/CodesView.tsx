@@ -35,8 +35,10 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gcaLicenseManagerApiRef } from '../api';
+import { FieldAlert } from './FieldAlert';
 import { day, errorText, ErrorText, plural } from './format';
 import { LoadError } from './LoadError';
+import { useAlertDialog } from './useAlertDialog';
 import { useLoad } from './useLoad';
 
 export const CODES_PAGE_SIZE = 25;
@@ -67,22 +69,6 @@ function addError(error: ErrorText, description: string): string {
   )
     return `Nothing was added. The description is too long: ${CODE_DESCRIPTION_MAX} characters at most (${error.code})`;
   return `${error.message} (${error.code})`;
-}
-
-/** The refusal of a field, under it and named by its `aria-describedby`. */
-function FieldAlert(props: { id: string; children: string }) {
-  return (
-    <Text
-      as="p"
-      id={props.id}
-      role="alert"
-      variant="body-small"
-      color="danger"
-      weight="bold"
-    >
-      {props.children}
-    </Text>
-  );
 }
 
 /** Paste several codes; the answer says what became of each, or names those that are not valid. */
@@ -265,14 +251,8 @@ function ConfirmRemoval(props: {
     };
   }, [api, offset, props.item.code]);
 
-  const body = useRef<HTMLDivElement>(null);
+  const body = useAlertDialog('gca-remove-text');
   const failure = useRef<HTMLDivElement>(null);
-  // A confirmation is an alert dialog, described by its consequences; the library's `Dialog` takes neither.
-  useEffect(() => {
-    const dialog = body.current?.closest('[role="dialog"]');
-    dialog?.setAttribute('role', 'alertdialog');
-    dialog?.setAttribute('aria-describedby', 'gca-remove-text');
-  }, []);
   useEffect(() => {
     if (!busy && error) failure.current?.focus();
   }, [busy, error]);

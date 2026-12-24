@@ -13,14 +13,31 @@ import {
   AddCodesResult,
   AdminCapabilities,
   AllowedCodesPage,
+  ApprovalDetail,
+  ApprovalResult,
+  ApprovalsPage,
+  ApprovalsQuery,
+  ApproveBody,
   DirectoryCheckBody,
   EscalateBody,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
   MeStatus,
+  RejectBody,
   RemoveCodesResult,
   RenewBody,
   RequestResult,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+
+/**
+ * Paging, sort and filters of the waiting requests. The search by e-mail of the route is left out on purpose: it
+ * would put an address in a URL.
+ *
+ * @public
+ */
+export type ApprovalsListQuery = Partial<
+  Omit<ApprovalsQuery, 'search' | 'limit' | 'offset'>
+> &
+  Pick<ApprovalsQuery, 'limit' | 'offset'>;
 
 /** @public */
 export interface GcaLicenseManagerApi {
@@ -42,6 +59,11 @@ export interface GcaLicenseManagerApi {
     description: string;
   }): Promise<AddCodesResult>;
   removeCodes(codes: string[]): Promise<RemoveCodesResult>;
+  /** A page of the escalated requests waiting for a decision. */
+  listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage>;
+  getApproval(id: number): Promise<ApprovalDetail>;
+  approveRequest(id: number, body: ApproveBody): Promise<ApprovalResult>;
+  rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail>;
 }
 
 /** @public */
@@ -125,6 +147,25 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
 
   removeCodes(codes: string[]): Promise<RemoveCodesResult> {
     return this.post('/v1/admin/allowlist/remove', { codes });
+  }
+
+  listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) params.set(key, String(value));
+    return this.call(`/v1/admin/approvals?${params}`);
+  }
+
+  getApproval(id: number): Promise<ApprovalDetail> {
+    return this.call(`/v1/admin/approvals/${id}`);
+  }
+
+  approveRequest(id: number, body: ApproveBody): Promise<ApprovalResult> {
+    return this.post(`/v1/admin/approvals/${id}/approve`, body);
+  }
+
+  rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail> {
+    return this.post(`/v1/admin/approvals/${id}/reject`, body);
   }
 
   private post<T>(path: string, body: unknown): Promise<T> {
