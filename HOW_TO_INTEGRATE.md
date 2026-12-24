@@ -650,6 +650,43 @@ external-since-request`); the audit entry records it. `GET .../v1/admin/approval
   Replicas that keep different delays for good would never expire anything: give them all the same. A request checked before going live does not send its alert again: read the
   waiting list when you go live.
 
+### Renewals
+
+`POST /api/gca-license-manager/v1/me/renew` (`gca.license.self.request`, inside `policy.renewalWindowDays`, any
+duration of the form) applies the checks of a request: the directory is asked, then the eligibility rules, the
+authorised code and the external-account settings included. Your own rules receive the answers stored with the request
+of the license (the holder's last answers when that one has none: a license moved by an order switch or imported); the
+training is not attested again.
+
+- Accepted: the license is extended from its planned end (`outcome: RENEWED`, audit `license.renew`).
+- A license past its planned end is not extended anymore, even before the `purge` job removed it: `409`, at a renewal
+  as at an approval.
+- Refused (`DIRECTORY_KO`): the license is unchanged until its planned end. The holder reads the reason on
+  _My License_ and may escalate or withdraw, as for a request; a person the directory no longer has, or names inactive,
+  cannot escalate. Somebody who got the license by exception is refused unless they became eligible since, and an
+  external account is refused every time.
+- The directory cannot answer, or gives no status (`DIRECTORY_UNAVAILABLE`): nothing changes, nothing is removed, try
+  again later.
+- While an escalated renewal waits, another renewal answers `409`. Approving it extends the current license by the
+  duration approved, once: no new license, no seat taken, nothing written at Google, one `request.approve` audit entry
+  (with `details.renewal`) and one `requestApproved` e-mail. Rejected or expired, the license is as it was. Shadow mode
+  is as for any escalation.
+- An approval answers `409`, and nothing is decided, when the license was renewed since the renewal was asked for (a
+  replica of the previous version during an upgrade): reject the request.
+- The license ends or is removed while the escalation waits: an approval then assigns a new license, as for a new
+  request. When an order switch cannot seat the holder, the escalation is closed instead: the holder is already in the
+  waiting list for a new license of a full period, and the e-mail that says so tells them their renewal request is
+  closed.
+- The lists and the detail of the administrators mark these requests: `renewal.licenseEndsAt` is until when the
+  license runs (`null` once it ended), and `renewal` is `null` for any other request. `GET .../v1/me/status` gives the
+  holder's in `activeLicense.renewalRequest`, its state in `outcome` (`REFUSED`, `PENDING_ADMIN`, `APPROVED`,
+  `REJECTED`, `EXPIRED`).
+
+**Upgrading**: before this version a renewal was accepted without any check. From this one, holders who are not
+eligible today, exceptions included, are refused at their next renewal and have to escalate: tell your
+administrators. A migration adds two columns to `license_requests`; replicas of the previous version keep renewing
+without checks until they are replaced.
+
 ### Start checks of a live plugin
 
 With `gcaLicenseManager.shadowMode: false`, the backend refuses to start, naming every key to change and no configured

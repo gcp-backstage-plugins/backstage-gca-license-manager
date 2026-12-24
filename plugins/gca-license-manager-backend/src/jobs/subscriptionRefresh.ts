@@ -105,6 +105,12 @@ export interface SubscriptionRefreshOptions {
   onRefreshed?: () => void;
 }
 
+/** A holder put in the waiting list, and whether their renewal request was closed with it. */
+interface Requeued {
+  email: string;
+  renewalClosed: boolean;
+}
+
 interface StoredSubscription {
   id: string;
   state: 'ACTIVE' | 'INACTIVE' | 'CANCELLED';
@@ -259,9 +265,9 @@ export function createSubscriptionRefreshJob(
     from: string | null,
     to: string,
     at: Date,
-  ): Promise<{ moved: number; requeued: string[] }> {
+  ): Promise<{ moved: number; requeued: Requeued[] }> {
     return inSwitchTransaction(async (trx, audit, googleWrites) => {
-      let result = { moved: 0, requeued: [] as string[] };
+      let result = { moved: 0, requeued: [] as Requeued[] };
       if (from !== null)
         result = await moveLicenses(trx, googleWrites, to, at, from);
       await trx('subscriptions')
@@ -319,9 +325,9 @@ export function createSubscriptionRefreshJob(
     to: string,
     at: Date,
     from?: string,
-  ): Promise<{ moved: number; requeued: string[] }> {
+  ): Promise<{ moved: number; requeued: Requeued[] }> {
     let moved = 0;
-    const requeued: string[] = [];
+    const requeued: Requeued[] = [];
     const active: Array<ActiveRow & { subscription_id: string }> = await trx(
       'license_assignments',
     )
@@ -445,8 +451,8 @@ export function createSubscriptionRefreshJob(
       );
     }
     for (const { license, priority } of displaced) {
-      await requeue(trx, license, priority, at);
-      requeued.push(license.userEmail);
+      const renewalClosed = await requeue(trx, license, priority, at);
+      requeued.push({ email: license.userEmail, renewalClosed });
     }
     const reservedRequeued = displaced
       .filter(d => d.license.adminReserved)
@@ -546,7 +552,7 @@ export function createSubscriptionRefreshJob(
    * A license that does not fit in the new pool: ended, and its holder queued with a MIGRATION request; an admin
    * reservation stays one, of the same administrator, without a new decision date (oracle: subscription.go:289-319).
    * An open request of the holder (which the one-open-request rule allows only through an admin path) is closed so
-   * that the requeue keeps its priority.
+   * that the requeue keeps its priority. Returns whether it was a renewal request.
    */
   async function requeue(
     trx: Knex.Transaction,
@@ -571,7 +577,7 @@ export function createSubscriptionRefreshJob(
         'QUEUED',
         'BUFFERED',
       ])
-      .select('id');
+      .select('id', 'renewal_of');
     if (open.length > 0) {
       const ids = open.map(o => o.id);
       await trx('license_requests').whereIn('id', ids).update({
@@ -628,11 +634,13 @@ export function createSubscriptionRefreshJob(
       priority,
       enqueued_at: at,
     });
+    return open.some(o => o.renewal_of !== null);
   }
 
   /** After the commit: roles revoked (best effort) and the position told (oracle: subscription.go:155, 296). */
-  async function afterRequeue(users: string[], at: Date) {
-    if (users.length === 0) return;
+  async function afterRequeue(requeued: Requeued[], at: Date) {
+    if (requeued.length === 0) return;
+    const users = requeued.map(r => r.email);
     // An owner or manager added by hand stays (spec §7.3). Roles unknown: nobody is removed here, the reconciliation
     // removes the members left without a license.
     let members: string[] = [];
@@ -647,6 +655,8 @@ export function createSubscriptionRefreshJob(
       logger.warn(`group roles not read after a requeue: ${String(e)}`);
     }
     for (const email of members) {
+      // Served again since the switch committed: their access stays.
+      if (await entitled(email)) continue;
       try {
         await guardedShadowWrite({
           shadowMode: opts.shadowMode,
@@ -674,11 +684,16 @@ export function createSubscriptionRefreshJob(
         enqueuedAt: new Date(w.enqueued_at),
       })),
     );
-    for (const email of users) {
+    for (const { email, renewalClosed } of requeued) {
       const entry = waiting.find(w => w.user_email === email);
       await opts.notifier.notify(
         'removedSubscription',
-        { email, at, queuePosition: positions.get(email) },
+        {
+          email,
+          at,
+          queuePosition: positions.get(email),
+          ...(renewalClosed ? { renewal: true } : {}),
+        },
         entry ? Number(entry.request_id) : undefined,
       );
     }
@@ -892,8 +907,11 @@ export function createSubscriptionRefreshJob(
         if (await entitled(e)) await call('credentials.grant', e);
       }
     }
-    for (const e of plan.grant)
-      if (await call('credentials.grant', e)) granted++;
+    for (const e of plan.grant) {
+      // The license may have ended while the calls above waited.
+      if (!(await entitled(e))) kept++;
+      else if (await call('credentials.grant', e)) granted++;
+    }
     return {
       members: principals.length,
       revoked,

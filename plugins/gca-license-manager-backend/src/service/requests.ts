@@ -21,7 +21,9 @@ import {
   lastActivity,
   MeStatus,
   newSteps,
+  OPEN_REQUEST_STATUSES,
   queuePositions,
+  RenewalOutcome,
   RenewBody,
   RequestResult,
   RequestStatus,
@@ -66,6 +68,7 @@ import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
 import { countingCodes } from './allowlist';
+import { renewalVars } from './renewal';
 import { auditIn } from './writes';
 
 // oracle: internal/service/request.go:145-147
@@ -78,6 +81,15 @@ export const EXPIRED_MESSAGE =
 const CORRECT_RECORD =
   'Have your directory record corrected, then check your eligibility again.';
 const CAN_ESCALATE = 'You can escalate your request to an administrator.';
+const RENEWAL_UNAVAILABLE_MESSAGE =
+  'The enterprise directory is unavailable. Your license is unchanged: please try again in a few minutes.';
+const RENEWAL_EXPIRED =
+  'Your license has expired: it cannot be renewed anymore. You can make a new request once it is removed.';
+const RENEWAL_WAITING =
+  'Your renewal is waiting for an administrator: your license is unchanged until then.';
+const LICENSE_CHANGED =
+  'The license changed meanwhile, please refresh the page.';
+const OTHER_REQUEST_OPEN = 'A request of yours is already in progress.';
 const CHECK_AGAIN =
   'The directory check of this request cannot be used anymore: check your eligibility again.';
 /** The outcome of the new check a job makes before it serves a request. */
@@ -94,6 +106,17 @@ export interface Recheck {
 /** A directory validation older than this must be done again (oracle: internal/service/request.go:336-338). */
 export const DIRECTORY_CHECK_VALIDITY_MS = 60 * 60 * 1000;
 const HISTORY_ROWS = 10;
+
+/** What *My License* calls the state of a renewal request; a withdrawn or superseded one is not shown. */
+const RENEWAL_OUTCOMES: Partial<Record<RequestStatus, RenewalOutcome>> = {
+  DIRECTORY_KO: 'REFUSED',
+  PENDING_ADMIN: 'PENDING_ADMIN',
+  REJECTED: 'REJECTED',
+  EXPIRED: 'EXPIRED',
+  ASSIGNED: 'APPROVED',
+};
+
+const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 
 const iso = (d: Date | string | null | undefined) =>
   d ? new Date(d).toISOString() : null;
@@ -311,6 +334,8 @@ export class RequestService {
         credentials: access === 'UNMANAGED' ? 'OK' : access,
         credentialsManaged: access !== 'UNMANAGED',
       };
+      const renewal = await this.renewalView(Number(active.id), expiresAt);
+      if (renewal) out.activeLicense.renewalRequest = renewal;
       return out;
     }
 
@@ -384,6 +409,28 @@ export class RequestService {
         : TECHNICAL_FAILURE_MESSAGE;
     if (latest?.status === 'EXPIRED') out.lastFailure = EXPIRED_MESSAGE;
     return out;
+  }
+
+  /** The last renewal request about this license, while its end is the one that request was about. */
+  private async renewalView(licenseId: number, expiresAt: Date) {
+    const r: Row | undefined = await this.knex('license_requests')
+      .where({ renewal_of: licenseId })
+      .orderBy('id', 'desc')
+      .first();
+    const outcome = r && RENEWAL_OUTCOMES[r.status as RequestStatus];
+    if (
+      !r ||
+      !outcome ||
+      new Date(r.renewal_expires_at).getTime() !== expiresAt.getTime()
+    )
+      return undefined;
+    return {
+      ...this.requestView(r),
+      outcome,
+      decidedAt: iso(r.decided_at),
+      decidedBy: r.decision_by ?? null,
+      decisionReason: r.decision_reason ?? null,
+    };
   }
 
   private stepOpts() {
@@ -485,6 +532,9 @@ export class RequestService {
       duration_code: body.duration,
       form_answers_json: JSON.stringify(v.answers),
       admin_reservation: false,
+      // A refused renewal left open after its license ended is taken over by this new request.
+      renewal_of: null,
+      renewal_expires_at: null,
       updated_at: now,
     };
     const open = await this.knex('license_requests')
@@ -743,7 +793,8 @@ export class RequestService {
           ? {
               eligible: false,
               reasonCode: 'ACCOUNT_NOT_FOUND',
-              message: 'Your account was not found in the enterprise directory.',
+              message:
+                'Your account was not found in the enterprise directory.',
             }
           : {
               eligible: false,
@@ -1045,7 +1096,7 @@ export class RequestService {
     if (n !== 1) throw conflict('This request cannot be escalated anymore.');
     await this.options.notifier.notify(
       'requestEscalated',
-      { email, at: now },
+      { email, at: now, ...(await renewalVars(this.knex, before)) },
       id,
     );
     void this.options.adminAlerts?.kick();
@@ -1205,7 +1256,11 @@ export class RequestService {
 
   // ------------------------------------------------------------------ renew / leave queue
 
-  /** spec §4.3 *Active*: renew within `policy.renewalWindowDays` before the planned end; the new period starts there. */
+  /**
+   * spec §4.3 *Active*: renew within `policy.renewalWindowDays` before the planned end; the new period starts there.
+   * The checks of a request apply (docs/DECISIONS.md › renewal.checks): an eligible holder is extended at once; a
+   * refusal is kept as a renewal request, which can be escalated; a directory that cannot answer changes nothing.
+   */
   async renew(email: string, body: RenewBody): Promise<RequestResult> {
     const a = await this.knex('license_assignments')
       .where({ user_email: email })
@@ -1222,23 +1277,49 @@ export class RequestService {
       );
     const now = this.now();
     const expiresAt = new Date(a.expires_at);
+    // The purge removes an expired license at its next run: it is not extended meanwhile.
+    if (expiresAt <= now) throw conflict(RENEWAL_EXPIRED);
     const opensAt =
       expiresAt.getTime() - this.policy.renewalWindowDays * DAY_MS;
     if (now.getTime() < opensAt)
-      throw conflict(
-        `Renewal opens on ${new Date(opensAt).toISOString().slice(0, 10)}.`,
-      );
+      throw conflict(`Renewal opens on ${dayOf(new Date(opensAt))}.`);
+    // Asked before the lookup, and again under lock: whoever an administrator has is not checked again.
+    if (await this.renewalWaiting(this.knex, a.id))
+      throw conflict(RENEWAL_WAITING);
+
+    const answers = await this.answersOfLicense(a);
+    // The training was attested for the license: not asked again (as at a directory re-check).
+    const checked = await this.assess(email, answers, true);
+    const requestId = Number(a.request_id ?? 0);
+    if (checked.outcome === 'TECHNICAL_KO')
+      return {
+        requestId,
+        outcome: 'DIRECTORY_UNAVAILABLE',
+        message: RENEWAL_UNAVAILABLE_MESSAGE,
+      };
+    if (checked.outcome === 'FUNCTIONAL_KO')
+      return this.refuseRenewal(a, code, answers, checked);
     const next = new Date(expiresAt.getTime() + duration.days * DAY_MS);
     // The extension and its audit row commit together (defect class 2).
     await inPool(this.knex, async trx => {
+      // Requests before the license, as a decision locks them. An earlier refused attempt is over.
+      await trx('license_requests')
+        .where({ user_email: email, renewal_of: a.id })
+        .whereIn('status', ['DRAFT', 'DIRECTORY_KO'])
+        .update({
+          status: 'ABANDONED',
+          completed_at: now,
+          failure_reason: 'Closed: the license was renewed',
+          updated_at: now,
+        });
+      if (await this.renewalWaiting(trx, a.id)) throw conflict(RENEWAL_WAITING);
+      // Expired while it was checked, or while the pool was busy.
+      if (expiresAt <= this.now()) throw conflict(RENEWAL_EXPIRED);
       const n = await trx('license_assignments')
         .where({ id: a.id, expires_at: a.expires_at })
         .whereNull('ended_at')
         .update({ expires_at: next, duration_code: code });
-      if (n !== 1)
-        throw conflict(
-          'The license changed meanwhile, please refresh the page.',
-        );
+      if (n !== 1) throw conflict(LICENSE_CHANGED);
       await auditIn(trx).append({
         actor: email,
         action: 'license.renew',
@@ -1253,9 +1334,106 @@ export class RequestService {
       });
     });
     return {
-      requestId: Number(a.request_id ?? 0),
+      requestId,
       outcome: 'RENEWED',
-      message: `Your license now ends on ${next.toISOString().slice(0, 10)}.`,
+      message: `Your license now ends on ${dayOf(next)}.`,
+    };
+  }
+
+  private renewalWaiting(db: Knex, licenseId: number) {
+    return db('license_requests')
+      .where({ renewal_of: licenseId, status: 'PENDING_ADMIN' })
+      .first('id');
+  }
+
+  /**
+   * The answers the adopter's rules get at a renewal: those of the request of the license; a license moved by an order
+   * switch or brought by an import has none there, so the last answers of its holder.
+   */
+  private async answersOfLicense(a: Row): Promise<Record<string, string>> {
+    const rows: Row[] = await this.knex('license_requests')
+      .where({ user_email: a.user_email })
+      .where(q =>
+        q.where({ id: a.request_id ?? 0 }).orWhere({ status: 'ASSIGNED' }),
+      )
+      .orderByRaw('(id = ?) desc, id desc', [a.request_id ?? 0])
+      .select('form_answers_json');
+    return (
+      rows.find(r => Object.keys(r.form_answers_json ?? {}).length > 0)
+        ?.form_answers_json ?? {}
+    );
+  }
+
+  /** Keeps the refusal as the open renewal request of its holder; the license is not touched. */
+  private async refuseRenewal(
+    a: Row,
+    code: string,
+    answers: Record<string, string>,
+    checked: Assessment,
+  ): Promise<RequestResult> {
+    const email: string = a.user_email;
+    const now = this.now();
+    const fields = {
+      status: 'DIRECTORY_KO',
+      training_ack: this.trainingRequired(),
+      duration_code: code,
+      form_answers_json: JSON.stringify(answers),
+      admin_reservation: false,
+      renewal_of: a.id,
+      renewal_expires_at: a.expires_at,
+      updated_at: now,
+      ...this.checkColumns(checked, now),
+    };
+    let id: number;
+    try {
+      id = await inPool(this.knex, async trx => {
+        const open: Row | undefined = await trx('license_requests')
+          .where({ user_email: email })
+          .whereIn('status', [...OPEN_REQUEST_STATUSES])
+          .forUpdate()
+          .first();
+        if (open && open.status !== 'DRAFT' && open.status !== 'DIRECTORY_KO')
+          throw conflict(
+            open.renewal_of ? RENEWAL_WAITING : OTHER_REQUEST_OPEN,
+          );
+        // Extended or ended since the lookup: this refusal is about nothing anymore.
+        const unchanged = await trx('license_assignments')
+          .where({ id: a.id, expires_at: a.expires_at })
+          .whereNull('ended_at')
+          .forUpdate()
+          .first('id');
+        if (!unchanged) throw conflict(LICENSE_CHANGED);
+        if (open) {
+          await trx('license_requests').where({ id: open.id }).update(fields);
+          return Number(open.id);
+        }
+        const [row] = await trx('license_requests')
+          .insert({ user_email: email, origin: 'FORM', ...fields })
+          .returning('id');
+        return Number(row.id);
+      });
+    } catch (e) {
+      // Another attempt wrote its refusal at the same moment.
+      if ((e as { code?: string }).code === '23505')
+        throw conflict(OTHER_REQUEST_OPEN);
+      throw e;
+    }
+    return {
+      requestId: id,
+      outcome: 'DIRECTORY_KO',
+      message: [
+        checked.decision.message ?? 'Your renewal cannot be accepted.',
+        `Your license is unchanged: it ends on ${dayOf(
+          new Date(a.expires_at),
+        )}.`,
+        ...(this.departed(
+          checked.decision.reasonCode,
+          checked.account?.status,
+          this.directorySource,
+        )
+          ? [CORRECT_RECORD]
+          : []),
+      ].join(' '),
     };
   }
 
