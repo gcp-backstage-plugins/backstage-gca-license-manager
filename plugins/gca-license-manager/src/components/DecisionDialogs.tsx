@@ -24,10 +24,17 @@ import {
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { gcaLicenseManagerApiRef } from '../api';
-import { Durations, durationLabel, isWaiting } from './approvalText';
+import {
+  Durations,
+  durationLabel,
+  extendsLicense,
+  isWaiting,
+  renewalNote,
+  renewedUntil,
+} from './approvalText';
 import { ChoiceField } from './ChoiceField';
 import { FieldAlert } from './FieldAlert';
-import { errorText, ErrorText } from './format';
+import { day, errorText, ErrorText } from './format';
 import { useAlertDialog } from './useAlertDialog';
 
 const FORM = 'gca-decision-form';
@@ -47,14 +54,35 @@ export interface DecisionProps {
 
 /** A refusal the dialog can show and keep: nothing about the request changed. */
 const staysOpen = (error: ErrorText) =>
-  ['UPSTREAM_UNAVAILABLE', 'FORBIDDEN', 'INVALID_REQUEST'].includes(error.code);
+  ['UPSTREAM_UNAVAILABLE', 'FORBIDDEN', 'INVALID_REQUEST', 'LOCKED'].includes(
+    error.code,
+  );
 
 function dialogError(error: ErrorText): string {
   if (error.code === 'UPSTREAM_UNAVAILABLE')
     return `The directory is unavailable: nothing was decided. Try again later. (${error.code})`;
+  if (error.code === 'LOCKED')
+    return `Many requests are being processed: nothing was decided. Approve again in a minute. (${error.code})`;
   if (error.code === 'FORBIDDEN')
     return `You do not have permission to decide on requests. (${error.code})`;
   return `${error.message} (${error.code})`;
+}
+
+/** "request", or "renewal" for one that asks to extend a license. */
+const noun = (request: ApprovalDetail) =>
+  request.renewal ? 'renewal' : 'request';
+
+/** What approving does: an extension takes no seat; anything else a seat or a place in the waiting list. */
+function approvalEffect(request: ApprovalDetail, seats: string): string {
+  const end = renewedUntil(request);
+  if (end && Date.parse(end) > Date.now())
+    return `Approving extends the license, which runs out on ${day(
+      end,
+    )}, by the duration chosen.`;
+  // An expired license, or one that has ended: said as on the page.
+  if (end) return renewalNote(request)!;
+  const gets = `The person gets a license, or a place in the waiting list when no seat can be given. ${seats}`;
+  return request.renewal ? `${renewalNote(request)} ${gets}` : gets;
 }
 
 /** Reads the request again and runs the decision once. */
@@ -237,7 +265,7 @@ export function ApproveDialog(
 
   return (
     <DecisionDialog
-      title={`Approve the request of ${request.userEmail}?`}
+      title={`Approve the ${noun(request)} of ${request.userEmail}?`}
       confirm="Approve the request"
       ready={!!fresh}
       busy={busy}
@@ -247,10 +275,7 @@ export function ApproveDialog(
       focusCancel
     >
       <div id={CONSEQUENCES}>
-        <Text as="p">
-          The person gets a license, or a place in the waiting list when no seat
-          can be given. {props.seats}
-        </Text>
+        <Text as="p">{approvalEffect(request, props.seats)}</Text>
         {request.own ? (
           <Text as="p">
             This is your own request: the audit log records it.
@@ -351,7 +376,7 @@ export function RejectDialog(
 
   return (
     <DecisionDialog
-      title={`Reject the request of ${request.userEmail}?`}
+      title={`Reject the ${noun(request)} of ${request.userEmail}?`}
       confirm="Reject the request"
       destructive
       ready={!!fresh}
@@ -366,6 +391,12 @@ export function RejectDialog(
           {rejectionNotice(props)} A rejection cannot be undone: they would have
           to ask again.
         </Text>
+        {extendsLicense(request) ? (
+          <Text as="p">
+            Their license is unchanged: it runs out on{' '}
+            {day(renewedUntil(request))}.
+          </Text>
+        ) : null}
       </div>
       <TextAreaField
         ref={field}

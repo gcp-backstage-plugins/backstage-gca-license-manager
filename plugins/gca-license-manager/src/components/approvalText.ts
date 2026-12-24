@@ -47,3 +47,40 @@ export const expiry = (r: ApprovalRequest, shadowMode: boolean) => {
   if (r.expiresAt) return day(r.expiresAt);
   return shadowMode ? 'Does not expire in shadow mode' : 'No date for now';
 };
+
+/** The end of the license a renewal asks to extend, while there is one to extend. */
+export const renewedUntil = (r: ApprovalRequest) =>
+  r.renewal?.licenseEndsAt ?? undefined;
+
+/** A renewal whose license still runs: approving extends it, no seat is taken. */
+export const extendsLicense = (r: ApprovalRequest) => !!renewedUntil(r);
+
+const ranOut = (end: string) => Date.parse(end) <= Date.now();
+
+/** What the card of a renewal says of its license. */
+export function licenseEnd(end: string | null): string {
+  if (!end) return 'Ended meanwhile: an approval gives a new license';
+  return ranOut(end) ? `${day(end)} (ran out)` : day(end);
+}
+
+/** What the page of a request says when it is a renewal. */
+export function renewalNote(r: ApprovalRequest): string | undefined {
+  if (!r.renewal) return undefined;
+  const end = renewedUntil(r);
+  if (!isWaiting(r))
+    return end
+      ? `This was a renewal: the license now ends on ${day(end)}.`
+      : 'This was a renewal of a license that has ended.';
+  if (!end)
+    return 'This is a renewal, and the license it asked to extend has ended meanwhile: approving gives a new license.';
+  return ranOut(end)
+    ? `This is a renewal, and the license ran out on ${day(
+        end,
+      )}: approving is refused until that license is removed, then gives a new one.`
+    : `This is a renewal: the license runs out on ${day(end)}.`;
+}
+
+export const statusText = (r: ApprovalRequest) =>
+  r.status === 'ASSIGNED' && extendsLicense(r)
+    ? 'License renewed'
+    : STATUSES[r.status];

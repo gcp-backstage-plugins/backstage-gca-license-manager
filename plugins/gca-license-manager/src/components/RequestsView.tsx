@@ -29,10 +29,11 @@ import {
   durationLabel,
   Durations,
   expiry,
+  licenseEnd,
   or,
 } from './approvalText';
 import { ChoiceField } from './ChoiceField';
-import { Facts } from './Facts';
+import { Fact, Facts } from './Facts';
 import { FieldAlert } from './FieldAlert';
 import { day } from './format';
 import { LoadError } from './LoadError';
@@ -252,6 +253,7 @@ function RequestCard(props: {
             {r.own ? (
               <StatusChip status="grey" label="Your own request" />
             ) : null}
+            {r.renewal ? <StatusChip status="grey" label="Renewal" /> : null}
             {r.directory.accountType === 'external' ? (
               <StatusChip status="amber" label="External account" />
             ) : null}
@@ -262,8 +264,16 @@ function RequestCard(props: {
               ['What the requester was told', or(r.directory.reason)],
               ['Directory check', directoryOutcome(r)],
               ['Duration asked', durationLabel(props.durations, r.duration)],
+              ...(r.renewal
+                ? ([
+                    ['License runs out', licenseEnd(r.renewal.licenseEndsAt)],
+                  ] as Fact[])
+                : []),
               ['Escalated on', or(day(r.escalatedAt))],
-              ['Expires on', expiry(r, props.shadowMode)],
+              [
+                r.renewal ? 'Request expires on' : 'Expires on',
+                expiry(r, props.shadowMode),
+              ],
               [
                 'Earlier requests',
                 `${r.previousRequests}, ${r.previousRejections} rejected`,

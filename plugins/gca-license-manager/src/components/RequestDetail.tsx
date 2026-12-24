@@ -17,10 +17,14 @@ import {
   durationLabel,
   Durations,
   expiry,
+  extendsLicense,
   isWaiting,
   NOT_PROVIDED,
   or,
+  renewalNote,
+  renewedUntil,
   STATUSES,
+  statusText,
 } from './approvalText';
 import {
   ApproveDialog,
@@ -94,8 +98,21 @@ export interface Notice {
 }
 
 function outcomeNotice(result: ApprovalResult): Notice {
-  if (result.outcome === 'ASSIGNED')
-    return { kind: 'success', title: 'License given.' };
+  if (result.outcome === 'ASSIGNED') {
+    const end = renewedUntil(result);
+    if (end)
+      return {
+        kind: 'success',
+        title: `Renewal approved: the license now ends on ${day(end)}.`,
+      };
+    return {
+      kind: 'success',
+      title: 'License given.',
+      description: result.renewal
+        ? 'The license it was to renew had ended: this is a new one.'
+        : undefined,
+    };
+  }
   if (result.outcome === 'FAILED')
     return {
       kind: 'danger',
@@ -147,13 +164,17 @@ function refusalNotice(
       description,
     };
   }
+  let description: string | undefined;
+  // For a renewal the server's words say what to do: it may be to approve again.
+  if (waiting)
+    description = read!.request!.renewal
+      ? 'The request is still waiting.'
+      : 'The request is still waiting: you can reject it, or leave it to expire.';
   return {
     kind: 'danger',
     refused: true,
     title: `Your decision was not taken (${code}): ${message}`,
-    description: waiting
-      ? 'The request is still waiting: you can reject it, or leave it to expire.'
-      : undefined,
+    description,
   };
 }
 
@@ -185,11 +206,16 @@ function RequestFacts(props: {
       <Part title="Request">
         <Facts
           rows={[
-            ['Status', STATUSES[r.status]],
+            ['Status', statusText(r)],
             ['Duration asked', durationLabel(durations, r.duration)],
             ['Escalated on', or(day(r.escalatedAt))],
             ...(waiting
-              ? ([['Expires on', expiry(r, props.shadowMode)]] as Fact[])
+              ? ([
+                  [
+                    r.renewal ? 'Request expires on' : 'Expires on',
+                    expiry(r, props.shadowMode),
+                  ],
+                ] as Fact[])
               : []),
             ...decision,
             [
@@ -200,7 +226,7 @@ function RequestFacts(props: {
             ],
           ]}
         />
-        {waiting && !props.shadowMode ? (
+        {waiting && !props.shadowMode && !extendsLicense(r) ? (
           <Text as="p">{props.seats}</Text>
         ) : null}
       </Part>
@@ -407,6 +433,9 @@ export function RequestDetail(props: {
             icon
             title="This is your own request. You may decide on it; the audit log records it as yours."
           />
+        ) : null}
+        {data.renewal ? (
+          <Alert role="note" status="info" icon title={renewalNote(data)} />
         ) : null}
         {waiting && data.externalSinceRequest === true ? (
           <Alert

@@ -590,6 +590,8 @@ The view lists the waiting requests with filters (no search by e-mail: no addres
 id, and offers *Approve* (with the duration asked or another one of `policy.durations`) and *Reject* (with a reason the
 requester reads). In shadow mode it offers *Reject* only. The line about free seats comes from the administrator's own
 `/v1/me/status`: without `gca.license.self.read`, or while Google cannot be read, it says they are not known.
+A renewal (below) is marked as one, with the day its license runs out: approving it extends that license, so no seat and
+no waiting list are mentioned. Once that license has ended, the view says that an approval gives a new one.
 
 **A lost answer** (every change made from the pages): only an error envelope of the backend with a code answered before
 any write (`INVALID_REQUEST`, `UNAUTHENTICATED`, `FORBIDDEN`, `PROJECT_OUT_OF_SCOPE`, `NOT_FOUND`, `CONFLICT`,
