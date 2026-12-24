@@ -10,10 +10,11 @@ import type { GcaExtensions } from '../extensions';
 import { AUDIT_TABLE, GcaServices } from '../wiring';
 import { createBufferRetryJob } from './bufferRetry';
 import { createDirectoryRecheckJob } from './directoryRecheck';
+import { createEscalationStep } from './escalations';
 import { createHousekeepingJob } from './housekeeping';
 import { createPurgeJob } from './purge';
-import { createQueueJob } from './queue';
-import type { JobFn, JobRunner } from './runner';
+import { accessRefusedError, createQueueJob } from './queue';
+import { JobFailure, JobFn, JobRunner, JobSummary } from './runner';
 import { createSubscriptionRefreshJob } from './subscriptionRefresh';
 
 export function registerGcaJobs(opts: {
@@ -68,18 +69,45 @@ export function registerGcaJobs(opts: {
       }),
     ),
   );
+  const escalations = createEscalationStep({
+    knex,
+    notices: services.adminAlerts,
+    approvals: services.approvals,
+    logger,
+    shadowMode: config.shadowMode,
+    timeoutDays: config.policy.escalationTimeoutDays,
+  });
+  const retry = createBufferRetryJob({
+    knex,
+    fulfilment: services.fulfilment,
+    requests: services.requests,
+    logger,
+    shadowMode: config.shadowMode,
+    onProgress: kickQueue('buffer-retry'),
+  });
   runner.register(
     'buffer-retry',
-    thenTellFailures(
-      createBufferRetryJob({
-        knex,
-        fulfilment: services.fulfilment,
-        requests: services.requests,
-        logger,
-        shadowMode: config.shadowMode,
-        onProgress: kickQueue('buffer-retry'),
-      }),
-    ),
+    thenTellFailures(async ctx => {
+      // The retries first: what the next step sends to the buffer waits for the next run.
+      let retried: JobSummary = {};
+      let failure: unknown;
+      try {
+        retried = await retry(ctx);
+      } catch (e) {
+        failure = e;
+      }
+      // Also after a failed retry: one refused request must not stop the approvals and the expiry at every run.
+      const { summary, refusedBy } = await escalations();
+      if (failure instanceof JobFailure)
+        throw new JobFailure(failure.message, {
+          ...failure.summary,
+          ...summary,
+        });
+      if (failure) throw failure;
+      const all = { ...retried, ...summary };
+      if (refusedBy) throw new JobFailure(accessRefusedError(refusedBy), all);
+      return all;
+    }),
   );
   runner.register(
     'purge',

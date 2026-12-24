@@ -189,6 +189,11 @@ export interface ApprovalRequest {
 
 /** `GET /v1/admin/approvals/:id`: with the latest earlier requests of the user. */
 export interface ApprovalDetail extends ApprovalRequest {
+  /**
+   * The account is external now and was not when the request was made: approving it takes `acknowledgeExternal`.
+   * `null`: the request is not waiting, or the directory cannot say at the moment.
+   */
+  externalSinceRequest: boolean | null;
   history: {
     id: number;
     status: RequestStatus;
@@ -205,6 +210,24 @@ export interface ApprovalsPage {
   total: number;
   limit: number;
   offset: number;
+}
+
+/** `POST /v1/admin/approvals/:id/approve`: without a duration, the one requested. */
+export const approveBodySchema = z.strictObject({
+  duration: z.string().min(1).max(64).optional(),
+  /** Required for an account that became external since its request (`externalSinceRequest`). */
+  acknowledgeExternal: z.boolean().optional(),
+});
+export type ApproveBody = z.infer<typeof approveBodySchema>;
+
+/**
+ * The answer to an approval: the request, and where its license stands. `PROCESSING`: the decision is recorded and the
+ * license follows at the next `buffer-retry` run.
+ */
+export interface ApprovalResult extends ApprovalDetail {
+  outcome: 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED' | 'PROCESSING';
+  message: string;
+  queuePosition?: number;
 }
 
 /** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */

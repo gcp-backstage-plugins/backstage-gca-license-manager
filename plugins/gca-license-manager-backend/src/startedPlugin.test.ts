@@ -9,6 +9,7 @@ import {
   ME,
   ORDER,
   startPlugin,
+  CHECKED,
 } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
@@ -57,6 +58,7 @@ describeWithDatabase('started plugin, live (PostgreSQL 16)', () => {
     const id = await insert('license_requests', {
       user_email: ME,
       status: 'DIRECTORY_KO',
+      ...CHECKED,
       duration_code: '1M',
     });
     const res = await post(`/me/requests/${id}/escalate`).send(ESCALATION);

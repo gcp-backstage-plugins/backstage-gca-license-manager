@@ -18,6 +18,7 @@ import {
   AdminCapabilities,
   allowlistQuerySchema,
   approvalsQuerySchema,
+  approveBodySchema,
   gcaLicenseManagerPermissions,
   gcaPermissions,
   rejectBodySchema,
@@ -132,6 +133,18 @@ export function createAdminRouter(opts: {
     approvals,
     handle((req, res) =>
       opts.approvals.detail(res.locals.actor, requestId(req.params.id)),
+    ),
+  );
+  router.post(
+    '/v1/admin/approvals/:id/approve',
+    approvals,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.approvals.approve(
+        res.locals.actor,
+        requestId(req.params.id),
+        parse(approveBodySchema, req.body),
+      ),
     ),
   );
   router.post(

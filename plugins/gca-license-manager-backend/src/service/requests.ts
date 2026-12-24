@@ -29,7 +29,6 @@ import {
   stepsFor,
   userState,
   validateAnswers,
-  EXTERNAL_ACCOUNT_MESSAGE,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
@@ -40,13 +39,19 @@ import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import type { AccessHealth } from './accessHealth';
-import { needsNewCheck } from './checkSource';
+import {
+  CATALOG_SOURCE,
+  isRealSource,
+  needsNewCheck,
+  recordedSource,
+} from './checkSource';
 import {
   externalAccountPolicy,
   externalSnapshot,
   ExternalValueWarnings,
 } from './externalAccounts';
 import {
+  departure,
   directoryActivity,
   DirectoryUnavailableError,
   lookupWithTimeout,
@@ -68,6 +73,13 @@ export const DIRECTORY_UNAVAILABLE_MESSAGE =
   'The enterprise directory is unavailable. Your request was not sent: please try again in a few minutes.';
 const TECHNICAL_FAILURE_MESSAGE =
   'A technical error prevented the assignment. Please contact an administrator.';
+export const EXPIRED_MESSAGE =
+  'Your last request expired: no administrator decided on it in time. You can submit a new one.';
+const CORRECT_RECORD =
+  'Have your directory record corrected, then check your eligibility again.';
+const CAN_ESCALATE = 'You can escalate your request to an administrator.';
+const CHECK_AGAIN =
+  'The directory check of this request cannot be used anymore: check your eligibility again.';
 /** The outcome of the new check a job makes before it serves a request. */
 export interface Recheck {
   /**
@@ -370,6 +382,7 @@ export class RequestService {
       out.lastFailure = /shadow mode/.test(latest.failure_reason ?? '')
         ? SHADOW_FAILURE_MESSAGE
         : TECHNICAL_FAILURE_MESSAGE;
+    if (latest?.status === 'EXPIRED') out.lastFailure = EXPIRED_MESSAGE;
     return out;
   }
 
@@ -397,6 +410,9 @@ export class RequestService {
                 DIRECTORY_CHECK_VALIDITY_MS,
             ).toISOString()
           : null,
+      canEscalate: r.status === 'DIRECTORY_KO' && !this.escalationBlock(r),
+      escalationBlocked:
+        r.status === 'DIRECTORY_KO' ? this.escalationBlock(r) : null,
       escalation: r.escalated_at
         ? {
             orgUnit: r.escalation_org_unit ?? null,
@@ -532,8 +548,16 @@ export class RequestService {
       return {
         requestId: id,
         outcome: 'DIRECTORY_KO',
-        message:
+        message: [
           decision.message ?? 'You are not eligible for automatic approval.',
+          ...(this.departed(
+            decision.reasonCode,
+            checked.account?.status,
+            this.directorySource,
+          )
+            ? [CORRECT_RECORD]
+            : []),
+        ].join(' '),
       };
     return {
       requestId: id,
@@ -548,19 +572,6 @@ export class RequestService {
     answers: Record<string, string>,
     trainingCompleted: boolean,
   ): Promise<Assessment> {
-    // oracle: internal/service/request.go:92-99 (never auto-approved, no directory dependency)
-    const byEmail = this.recognise(email);
-    if (byEmail.status === 'external')
-      return {
-        outcome: 'FUNCTIONAL_KO',
-        decision: {
-          eligible: false,
-          reasonCode: 'EXTERNAL_ACCOUNT',
-          message: EXTERNAL_ACCOUNT_MESSAGE,
-        },
-        account: null,
-        external: byEmail,
-      };
     let account: Assessment['account'] = null;
     try {
       account = await lookupWithTimeout(
@@ -581,12 +592,13 @@ export class RequestService {
         );
         throw new DirectoryUnavailableError('account status unknown');
       }
-      const decision = await this.eligibility(
+      let decision = await this.eligibility(
         email,
         account,
         answers,
         trainingCompleted,
       );
+      decision = this.explained(decision, account);
       return {
         outcome: decision.eligible ? 'OK' : 'FUNCTIONAL_KO',
         decision,
@@ -605,6 +617,154 @@ export class RequestService {
         unknownStatus: e.message === 'account status unknown',
       };
     }
+  }
+
+  /**
+   * Whether a real directory says this person is absent or inactive: no administrator can give them a license, so
+   * there is nothing to escalate. A catalog or a simulator proves neither; an outage never gets here.
+   */
+  private departed(
+    reasonCode: string | undefined,
+    status: string | undefined,
+    source: string,
+  ): boolean {
+    if (!isRealSource(source) || source === CATALOG_SOURCE) return false;
+    return (
+      reasonCode === 'ACCOUNT_NOT_FOUND' ||
+      departure(
+        { status },
+        source,
+        this.policy.eligibility.allowedAccountStatuses,
+      ) === 'inactive'
+    );
+  }
+
+  /**
+   * The refusal as its user and the administrators read it. The external rule speaks first in the engine: an absent
+   * or inactive account is told that, since it decides what comes next. Anyone else refused on their presence or
+   * status is told an administrator can still decide.
+   */
+  private explained(
+    decision: EligibilityDecision,
+    account: Assessment['account'],
+  ): EligibilityDecision {
+    const source = this.directorySource;
+    let out = decision;
+    if (
+      out.reasonCode === 'EXTERNAL_ACCOUNT' &&
+      this.departed(
+        account ? undefined : 'ACCOUNT_NOT_FOUND',
+        account?.status,
+        source,
+      )
+    )
+      out = account
+        ? {
+            eligible: false,
+            reasonCode: 'ACCOUNT_STATUS',
+            message: `Your directory account status is ${JSON.stringify(
+              account.status,
+            )}.`,
+          }
+        : {
+            eligible: false,
+            reasonCode: 'ACCOUNT_NOT_FOUND',
+            message: 'Your account was not found in the enterprise directory.',
+          };
+    const about =
+      out.reasonCode === 'ACCOUNT_STATUS' ||
+      out.reasonCode === 'ACCOUNT_NOT_FOUND';
+    if (!about || this.departed(out.reasonCode, account?.status, source))
+      return out;
+    // Live, a simulated check is never escalated.
+    if (!this.options.config.shadowMode && !isRealSource(source)) return out;
+    return { ...out, message: `${out.message} ${CAN_ESCALATE}` };
+  }
+
+  /** Why a refused request cannot be sent to the administrators, on what its check found. */
+  private escalationBlock(r: Row): 'record' | 'new-check' | null {
+    // Live, only a check a real directory answered counts, as for a submission.
+    if (!this.options.config.shadowMode && needsNewCheck(r)) return 'new-check';
+    return this.departed(
+      r.dir_reason_code ?? undefined,
+      r.dir_snapshot_json?.status,
+      recordedSource(r) ?? this.directorySource,
+    )
+      ? 'record'
+      : null;
+  }
+
+  /** The refusal of an escalation, saying which case it is. */
+  private refuseEscalation(r: Row) {
+    const block = this.escalationBlock(r);
+    if (!block) return;
+    throw conflict(
+      block === 'new-check'
+        ? CHECK_AGAIN
+        : `This request cannot be sent to an administrator. ${CORRECT_RECORD}`,
+    );
+  }
+
+  /**
+   * The lookup at the escalation: whoever a real directory has lost or names inactive since the check is refused, and
+   * the request says so from then on. A directory that does not answer changes nothing.
+   */
+  private async lookUpBeforeEscalating(email: string, r: Row) {
+    const source = this.directorySource;
+    if (!isRealSource(source) || source === CATALOG_SOURCE) return;
+    let account: Assessment['account'];
+    try {
+      account = await lookupWithTimeout(
+        this.options.directory,
+        email,
+        this.options.config.directory.timeoutMs,
+      );
+    } catch (e) {
+      if (!(e instanceof DirectoryUnavailableError)) throw e;
+      this.options.logger.warn(
+        `enterprise directory unavailable: ${e.diagnosis}`,
+      );
+      throw new GcpCoreError(
+        'UPSTREAM_UNAVAILABLE',
+        DIRECTORY_UNAVAILABLE_MESSAGE,
+      );
+    }
+    const gone = departure(
+      account,
+      source,
+      this.policy.eligibility.allowedAccountStatuses,
+    );
+    if (!gone) return;
+    const now = this.now();
+    const found: Assessment = {
+      outcome: 'FUNCTIONAL_KO',
+      decision:
+        gone === 'absent'
+          ? {
+              eligible: false,
+              reasonCode: 'ACCOUNT_NOT_FOUND',
+              message: 'Your account was not found in the enterprise directory.',
+            }
+          : {
+              eligible: false,
+              reasonCode: 'ACCOUNT_STATUS',
+              message: `Your directory account status is ${JSON.stringify(
+                account!.status,
+              )}.`,
+            },
+      account,
+      external: this.recognise(email, account),
+    };
+    // A check recorded meanwhile is newer than this lookup's subject: it is left as it is.
+    await inPool(this.knex, trx =>
+      trx('license_requests')
+        .where({
+          id: r.id,
+          status: 'DIRECTORY_KO',
+          dir_checked_at: r.dir_checked_at,
+        })
+        .update({ ...this.checkColumns(found, now), updated_at: now }),
+    );
   }
 
   /** The columns of a check, with the directory that answered it. */
@@ -648,7 +808,6 @@ export class RequestService {
     if (!r || !needsNewCheck(r)) return kept('ready');
     // With an empty list everyone would be refused: the operator has not finished going live.
     if (!(await this.allowedCodes().first())) return kept('no-code');
-    const external = this.recognise(r.user_email).status === 'external';
     const failed = (why: string, answered: boolean) => {
       this.options.logger.warn(`request ${id} could not be checked: ${why}`);
       return kept('unchecked', answered);
@@ -663,16 +822,13 @@ export class RequestService {
       );
     } catch (e) {
       // An adopter rule that throws concerns this request only. Its message may name the user: not logged.
-      return failed(
-        `the eligibility check threw ${(e as Error)?.name}`,
-        !external,
-      );
+      return failed(`the eligibility check threw ${(e as Error)?.name}`, true);
     }
     if (checked.outcome === 'TECHNICAL_KO')
       return checked.unknownStatus
         ? failed('its account has no status', true)
         : failed('the directory lookup failed', false);
-    const answered = !external;
+    const answered = true;
     const now = this.now();
     const refused = checked.outcome === 'FUNCTIONAL_KO';
     // docs/DECISIONS.md `directory.sources`: the catalog cannot confirm a departure, an administrator decides.
@@ -862,9 +1018,15 @@ export class RequestService {
     id: number,
     body: EscalateBody,
   ): Promise<RequestResult> {
-    await this.owned(email, id);
+    const before = await this.owned(email, id);
+    // No lookup for what cannot be escalated anyway, and none under the row lock.
+    if (before.status === 'DIRECTORY_KO' && !this.escalationBlock(before))
+      await this.lookUpBeforeEscalating(email, before);
     const now = this.now();
     const n = await inPool(this.knex, async trx => {
+      // Read and written under the row lock: a check made meanwhile is the one that counts.
+      const r = await trx('license_requests').where({ id }).forUpdate().first();
+      if (r.status === 'DIRECTORY_KO') this.refuseEscalation(r);
       const changed = await trx('license_requests')
         .where({ id, status: 'DIRECTORY_KO' })
         .update({
@@ -976,15 +1138,12 @@ export class RequestService {
         actor: opts.approvedBy ?? email,
         at: now,
       });
-    } else if (res.outcome === 'QUEUED' && (opts.approvedBy || res.newly)) {
+    } else if (opts.approvedBy) {
+      // Not active at once: the notice outbox sends `requestApproved`, and tries again after a failure.
+    } else if (res.outcome === 'QUEUED' && res.newly) {
       await this.options.notifier.notify(
-        opts.approvedBy ? 'requestApproved' : 'queued',
-        {
-          email,
-          at: now,
-          queuePosition: res.queuePosition,
-          actor: opts.approvedBy,
-        },
+        'queued',
+        { email, at: now, queuePosition: res.queuePosition },
         res.requestId,
       );
     } else if (res.outcome === 'BUFFERED' && res.newly) {
@@ -1137,10 +1296,9 @@ export class RequestService {
       try {
         await h[name]?.(event);
       } catch (e) {
+        // A hook's message may name the user: only the class of its error is logged.
         this.options.logger.warn(
-          `approval hook ${h.id}.${name} failed: ${
-            e instanceof Error ? e.message : String(e)
-          }`,
+          `approval hook ${h.id}.${name} failed: ${(e as Error)?.name}`,
         );
       }
     }

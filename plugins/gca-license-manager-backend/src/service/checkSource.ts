@@ -9,6 +9,9 @@ export const APPROVAL_SOURCE = 'approval';
 /** The ids of the plugin's own simulator and of gcp-core's. An adopter's module is recorded as `module:<id>`. */
 const SIMULATED_SOURCES = new Set(['simulated', 'gcp-core:simulated']);
 
+/** gcp-core's degraded directory, where an absent account is no proof of anything (decision directory.sources). */
+export const CATALOG_SOURCE = 'gcp-core:catalog';
+
 export const isRealSource = (source: string | null | undefined): boolean =>
   !!source && !SIMULATED_SOURCES.has(source);
 

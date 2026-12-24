@@ -276,7 +276,11 @@ export function createGcaServices(opts: {
     approvals: new ApprovalsService({
       knex,
       config,
-      notifier,
+      notices: adminAlerts,
+      fulfilment,
+      requests,
+      directory,
+      directorySource,
       hooks: extensions.hooks,
       logger,
       now: opts.now,

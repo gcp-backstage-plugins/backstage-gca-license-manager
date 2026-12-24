@@ -111,6 +111,11 @@ Whatever the source:
   `ACTIVE` in `policy.eligibility.allowedAccountStatuses`). An attribute named by `fieldMapping.status` (by default one
   called `status`) replaces `ACTIVE` and unknown, never `INACTIVE`: an account the source says has left stays inactive.
   Statuses are compared without case.
+- **Departed or only not allowed**: a person is a departure only when a real directory does not find them or answers
+  `INACTIVE` (the source's own `inactive`; a directory module of your own names it with the status `INACTIVE`). Any
+  other status that `allowedAccountStatuses` does not list (`ON_LEAVE`) only refuses the automatic approval: the person
+  can escalate and an administrator can approve. So list every departure in the source's `inactiveValues`: a status
+  such as `TERMINATED` that the source does not turn into `inactive` can still be approved by an administrator.
 - **One value per attribute**: an LDAP attribute that holds several values (`employeeType` may) reads as missing. With
   `http` and `google-workspace`, a list is not read, even a list of one item (a Workspace path may pick `primary`).
 - **An account not found is a confirmed leaver** for `http`, `ldap` and `google-workspace`, so the account the backend
@@ -321,7 +326,8 @@ administrators (`requestFailed`).
 When [Google refuses the plugin](#when-google-refuses-the-plugin), the administrators are e-mailed
 (`adminAccessRefused`) with the refused call and the request it was noticed at.
 
-Nobody waits for these e-mails: they are written in the database, then sent in the background. What cannot be sent is
+Nobody waits for these e-mails, nor for those about a decision on an escalated request (`requestApproved`,
+`requestRejected`, `requestExpired`): they are written in the database, then sent in the background. What cannot be sent is
 tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
 `buffer-retry` run, so keep one of them enabled.
 
@@ -331,6 +337,13 @@ An external account (contractor) is never approved automatically: its user can e
 and ask the operator** how the organization marks external accounts, on the address, in the directory, or both. An
 account is external as soon as **one** pattern or **one** rule matches. With nothing set, only a directory flag named
 `isExternal` is read.
+
+> **Before going live: your external people must be in the directory.** With `http`, `ldap`, `google-workspace` or a
+> directory module of your own, external people are looked up like anybody else, at the request, at the escalation and
+> at the approval: one the directory does not find, or names inactive, is **blocked** and no administrator can give
+> them a license. If your contractors are not in the directory, add them there first (or they can get no license).
+> gcp-core's `catalog` mode blocks nobody for being absent. An external person who is present and active is still never
+> approved automatically.
 
 ```yaml
 gcaLicenseManager:
@@ -485,6 +498,16 @@ codes are there.
 A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
 with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
 
+**Who cannot ask**: a person a real directory (HTTP API, LDAP, Google Workspace, or a directory module of your own)
+does not find or names inactive, external people included. The directory is asked again at the escalation:
+`POST .../v1/me/requests/<id>/escalate` answers `409` for such a person, no administrator is told, and _My License_ asks
+them to have their directory record corrected, then check again; it answers `503` while the directory cannot answer,
+with nothing changed. Once live, a check the simulator made cannot be escalated either: the person checks again.
+`GET .../v1/me/status` says it in `request.canEscalate`, and why in `request.escalationBlocked` (`record` or
+`new-check`). Any other refusal can be escalated, a status that is not allowed (`ON_LEAVE`) included. In gcp-core's
+`catalog` mode neither absence nor a status proves a departure. A directory that cannot answer is never read as absent
+or inactive.
+
 - `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
   `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
   `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
@@ -492,7 +515,8 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
-- Both show what the directory answered when the request was checked; the directory is not asked again. The account
+- Both show what the directory answered when the request was checked; only the detail asks it again, to say whether
+  the account became external. The account
   values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
   could not answer, the last answer stays. A `null` field was not provided (`accountType` too, when the directory gives
   no external flag and the e-mail has no external suffix). Requests checked before this version have no division, no
@@ -502,11 +526,42 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
 - Pages are by offset: a request decided between two calls moves the following ones up, so one can be missed. Read
   again from the first page after deciding.
 
+- `POST .../v1/admin/approvals/<id>/approve` approves a waiting request: `{}` keeps the duration asked,
+  `{"duration": "<code>"}` gives another of `policy.durations` (an unknown one answers `400`, as does any key other than these and `acknowledgeExternal`, below).
+  The answer is the request with `outcome`: `ASSIGNED`; `QUEUED` (no seat: waiting list, behind those already
+  waiting); `BUFFERED` (Google did not answer: retried); `FAILED`; or `PROCESSING` (_Approved, being processed_: the
+  decision is recorded and the next `buffer-retry` run grants the license, so keep that job enabled). The requester
+  gets `licenseAssigned` when the license is active at once, else `requestApproved` then `licenseAssigned`. An approved
+  request is not checked against the eligibility rules again.
+- The approval replaces the eligibility check, not the existence of the account: the directory is asked once, for
+  external people too. It answers `409` for an account the directory does not know or names inactive (neither in
+  gcp-core's `catalog` mode, where nothing proves a departure), and `503` while the directory is unavailable: the request
+  keeps waiting, try again later. The audit entry records what was found in `directory`: `active`,
+  `status-not-allowed`, `unknown` (no status) or `absent` (`catalog` only).
+- An account that is external now, by the directory or by your address patterns, and was not when the request was made:
+  each approval of it must say `"acknowledgeExternal": true`, else `409` (`error.details.reason:
+external-since-request`); the audit entry records it. `GET .../v1/admin/approvals/<id>` says so beforehand in
+  `externalSinceRequest` (`true`, `false`, or `null` when the directory cannot answer or the request is not waiting).
+- While [Google refuses the plugin](#when-google-refuses-the-plugin), an approval is recorded and the request joins
+  the waiting list; the answer says so. `buffer-retry` takes up one unprocessed approval per run then, and is reported
+  `FAILED`.
+- Approving also answers `409` when the person already holds a license, and in shadow mode, where nothing can be
+  approved: the request keeps waiting.
 - `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
   waiting request. The requester reads the reason on _My License_ and in the `requestRejected` e-mail. `404` for an
-  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
-  decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
-  where no e-mail is sent.
+  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. Rejecting works in shadow
+  mode, where no e-mail is sent.
+- An administrator may decide on their own request: the audit entry (`request.approve`, `request.reject`) records it
+  as such. One request gets one decision, whoever and whatever comes at the same time.
+- A request nobody decides on for `policy.escalationTimeoutDays` (15; 0 = never) is closed as `EXPIRED` by the
+  `buffer-retry` job: its user reads it on _My License_, gets a `requestExpired` e-mail and may ask again. Keep that
+  job enabled. In shadow mode nothing expires. The days count from the escalation, and never from before the expiry
+  started to run live: after going live, after upgrading to this version, or after setting the delay again from 0, every
+  waiting request has the full delay. Shortening the delay also gives every waiting request the new delay in full,
+  counted from the first run that reads it; lengthening it never shortens anybody's. While replicas with different
+  delays run side by side (a rolling change), the count can restart several times: requests only expire later.
+  Replicas that keep different delays for good would never expire anything: give them all the same. A request checked before going live does not send its alert again: read the
+  waiting list when you go live.
 
 ### Start checks of a live plugin
 

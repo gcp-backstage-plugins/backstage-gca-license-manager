@@ -40,6 +40,12 @@ export const GROUP = 'gca-users@example.com';
 export const ORDER = 'billingAccounts/BA/orders/order-1';
 const BASE = '/api/gca-license-manager/v1';
 export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
+/** The columns of a request row that the fake directory checked. */
+export const CHECKED = {
+  dir_provider: 'gcp-core:hr-system',
+  dir_provider_at: new Date('2030-01-01T00:00:00Z'),
+  dir_checked_at: new Date('2030-01-01T00:00:00Z'),
+};
 
 /**
  * The body of a call a test builds on. Any other answer than 200 fails here, naming the call, its status and its body:
@@ -129,6 +135,8 @@ export function fakeDirectory(id = 'hr-system') {
     down: false,
     /** E-mails without an eligibility code. */
     noCode: new Set<string>(),
+    /** E-mails of accounts the directory names inactive. */
+    inactive: new Set<string>(),
     /** E-mails the directory knows without saying whether they are active. */
     noStatus: new Set<string>(),
     /** E-mails whose lookup always errors, the directory answering for the others. */
@@ -150,9 +158,11 @@ export function fakeDirectory(id = 'hr-system') {
     if (state.gone.has(email)) return undefined;
     const attributes: Record<string, string> = { ...state.attributes };
     if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
-    const activity = state.noStatus.has(email) ? 'unknown' : 'active';
+    let activity: 'active' | 'inactive' | 'unknown' = 'active';
+    if (state.inactive.has(email)) activity = 'inactive';
+    if (state.noStatus.has(email)) activity = 'unknown';
     Object.assign(attributes, state.attributesOf.get(email));
-    return { email, activity: activity as 'active' | 'unknown', attributes };
+    return { email, activity, attributes };
   });
   return { state, provider };
 }

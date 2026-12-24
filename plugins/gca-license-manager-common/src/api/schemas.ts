@@ -157,6 +157,13 @@ export interface MeStatus {
     dirOutcome?: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO' | null;
     /** Until when a draft validated by the directory can be submitted; `null` when it is not validated. */
     dirValidUntil?: string | null;
+    /** Whether the user may escalate this request: the server's answer, not to be derived from the reason. */
+    canEscalate?: boolean;
+    /**
+     * Why a refused request cannot be escalated: `record`, the directory says the person is absent or inactive;
+     * `new-check`, the check cannot be used anymore. `null` or absent: nothing blocks it.
+     */
+    escalationBlocked?: 'record' | 'new-check' | null;
     escalation: {
       orgUnit: string | null;
       project: string | null;
@@ -190,7 +197,7 @@ export interface MeStatus {
     durationCode: string;
     endReason: EndReason;
   }>;
-  /** The last request failed technically (shown on *New Request*). */
+  /** Why the last request ended without a license, a technical error or an expiry (shown on *New Request*). */
   lastFailure: string | null;
   form: {
     durations: Array<{ code: string; label: string; days: number }>;

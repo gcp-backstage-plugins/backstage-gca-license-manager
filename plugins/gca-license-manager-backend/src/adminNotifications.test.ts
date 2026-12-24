@@ -12,6 +12,7 @@ import {
   OTHER,
   StartOptions,
   startPlugin,
+  CHECKED,
 } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
@@ -169,6 +170,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
     const id = await insert('license_requests', {
       user_email: email,
       status: 'DIRECTORY_KO',
+      ...CHECKED,
       duration_code: '1M',
       dir_reason: 'Your code is not allowed',
     });
@@ -341,6 +343,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       const id = await insert('license_requests', {
         user_email: ME,
         status: 'DIRECTORY_KO',
+        ...CHECKED,
         duration_code: '1M',
       });
       const res = await raw
@@ -362,6 +365,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       const id = await insert('license_requests', {
         user_email: ME,
         status: 'DIRECTORY_KO',
+        ...CHECKED,
         duration_code: '1M',
       });
       await first.raw.post(`/me/requests/${id}/escalate`).send(ESCALATION);
