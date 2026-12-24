@@ -555,7 +555,16 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       permissions: expect.arrayContaining([MANAGE, 'gca.admin.audit.read']),
       codeLabel: 'Eligibility code',
       shadowMode: true,
+      // Issue #93: what an approval may give, without asking the user routes.
+      durations: expect.arrayContaining([{ code: '1M', label: '1 month' }]),
     });
+    expect(res.body.durations.map((d: { code: string }) => d.code)).toEqual([
+      '7d',
+      '1M',
+      '3M',
+      '6M',
+      '1Y',
+    ]);
     expect(res.body.permissions).not.toContain('gca.license.self.read');
   });
 
@@ -578,6 +587,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       permissions: [],
       codeLabel: 'Eligibility code',
       shadowMode: false,
+      durations: [],
     });
     const none = await anonymous()
       .get('/api/gca-license-manager/v1/admin/capabilities')

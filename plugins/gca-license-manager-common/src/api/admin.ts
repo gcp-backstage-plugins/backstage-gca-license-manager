@@ -103,6 +103,8 @@ export interface AdminCapabilities {
   codeLabel: string;
   /** Told to administrators only, as on `GET /v1/me/status`: `false` for the others. */
   shadowMode: boolean;
+  /** `policy.durations`, in their order: what an approval may give. Empty for the others. */
+  durations: { code: string; label: string }[];
 }
 
 /** Largest page of waiting requests. */
@@ -158,6 +160,8 @@ export interface ApprovalRequest {
   source: 'portal' | 'imported';
   duration: string;
   escalatedAt: string | null;
+  /** From when the waiting request expires; `null`: none can be given, or it is not waiting. */
+  expiresAt: string | null;
   escalation: {
     orgUnit: string | null;
     project: string | null;

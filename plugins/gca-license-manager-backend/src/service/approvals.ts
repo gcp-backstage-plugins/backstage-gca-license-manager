@@ -14,8 +14,12 @@ import type {
   DirectoryAccount,
   GcaConfig,
   RejectBody,
+  ExpiryState,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
-import { recogniseExternal } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import {
+  escalationExpiresAt,
+  recogniseExternal,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
   GcaDirectoryProvider,
@@ -118,7 +122,7 @@ export class ApprovalsService {
       .limit(query.limit)
       .offset(query.offset);
     return {
-      items: rows.map((r: Row) => this.toRequest(actor, r)),
+      items: await this.toRequests(actor, rows),
       total: Number(count),
       limit: query.limit,
       offset: query.offset,
@@ -144,8 +148,9 @@ export class ApprovalsService {
       .where('id', '<', id)
       .orderBy('id', 'desc')
       .limit(HISTORY_MAX);
+    const [request] = await this.toRequests(actor, [row]);
     return {
-      ...this.toRequest(actor, row),
+      ...request,
       externalSinceRequest:
         row.status === 'PENDING_ADMIN' && !row.decision
           ? await this.externalSince(row)
@@ -553,7 +558,25 @@ export class ApprovalsService {
       .orderBy('id');
   }
 
-  private toRequest(actor: string, r: Row): ApprovalRequest {
+  private async toRequests(
+    actor: string,
+    rows: Row[],
+  ): Promise<ApprovalRequest[]> {
+    const state: Row | undefined = this.options.config.shadowMode
+      ? undefined
+      : await this.options.knex('escalation_expiry').first();
+    const expiry = state && {
+      since: new Date(state.active_since),
+      timeoutDays: Number(state.timeout_days),
+    };
+    return rows.map(r => this.toRequest(actor, r, expiry));
+  }
+
+  private toRequest(
+    actor: string,
+    r: Row,
+    expiry: ExpiryState | undefined,
+  ): ApprovalRequest {
     const snapshot: Row | null = r.dir_snapshot_json;
     const said: boolean | undefined =
       snapshot?.isExternal ??
@@ -571,6 +594,16 @@ export class ApprovalsService {
       source: r.origin === 'IMPORT' ? 'imported' : 'portal',
       duration: r.duration_code,
       escalatedAt: iso(r.escalated_at),
+      expiresAt:
+        r.status === 'PENDING_ADMIN' && !r.decision
+          ? iso(
+              escalationExpiresAt(
+                new Date(r.escalated_at ?? r.created_at),
+                this.options.config.policy.escalationTimeoutDays,
+                expiry,
+              ),
+            )
+          : null,
       escalation: {
         orgUnit: text(r.escalation_org_unit),
         project: text(r.escalation_project),

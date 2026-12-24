@@ -22,6 +22,7 @@ function app(result: AuthorizeResult) {
     identity: { resolve: async () => ({ email: 'jane@example.com' }) } as any,
     codeLabel: 'Eligibility code',
     shadowMode: false,
+    durations: [],
   });
   return { a: express().use(router).use(mockErrorHandler()), list };
 }

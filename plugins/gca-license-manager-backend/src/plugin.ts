@@ -305,6 +305,9 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             identity,
             codeLabel: settings.config.policy.eligibility.codeLabel,
             shadowMode: settings.config.shadowMode,
+            durations: settings.config.policy.durations.map(
+              ({ code, label }) => ({ code, label }),
+            ),
           }),
         );
         router.use(
