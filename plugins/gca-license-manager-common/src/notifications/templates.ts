@@ -54,6 +54,8 @@ export interface NotificationVars {
   project?: string;
   comment?: string;
   requestId?: number;
+  /** The request asks to extend a license that is still active; `expiresAt` is its end. */
+  renewal?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
   /** The last administrator alert of this kind sent to this address within the hour. */
@@ -74,12 +76,19 @@ const block = (s?: string) =>
     .join('\n');
 
 function adminEscalation(v: NotificationVars): [string, string[]] {
+  const who = `${inline(v.requester)}${
+    v.external ? ' (external account)' : ''
+  }`;
   return [
-    `New Gemini Code Assist request to review: ${inline(v.requester)}`,
+    `New Gemini Code Assist ${
+      v.renewal ? 'renewal' : 'request'
+    } to review: ${inline(v.requester)}`,
     [
-      `${inline(v.requester)}${
-        v.external ? ' (external account)' : ''
-      } escalated a Gemini Code Assist license request.`,
+      v.renewal
+        ? `${who} escalated the renewal of a Gemini Code Assist license, which ends on ${day(
+            v.expiresAt,
+          )}.`
+        : `${who} escalated a Gemini Code Assist license request.`,
       `Why not automatic: ${inline(v.checkReason) || 'Not provided'}`,
       ...(v.externalSettings ? [`Setting: ${inline(v.externalSettings)}`] : []),
       `Organization unit: ${inline(v.orgUnit) || 'Not provided'}`,
@@ -104,6 +113,54 @@ function adminAccessRefused(v: NotificationVars): [string, string[]] {
       'Check the permissions and the credential of the identity of the license manager (docs/iam-permissions.md of the plugin).',
     ],
   ];
+}
+
+/** The e-mails to the holder about the renewal of an active license; `undefined`: the event has no other wording. */
+function renewal(
+  event: GcaEvent,
+  v: NotificationVars,
+): [string, string[]] | undefined {
+  const unchanged = `Your license is unchanged: it ends on ${day(
+    v.expiresAt,
+  )}.`;
+  switch (event) {
+    case 'requestEscalated':
+      return [
+        'Your Gemini Code Assist renewal is under review',
+        [
+          'Your renewal was sent to the license administrators with your justification.',
+          unchanged,
+          'You will receive an e-mail when they decide.',
+        ],
+      ];
+    case 'requestApproved':
+      return [
+        'Your Gemini Code Assist renewal is approved',
+        [
+          `Your renewal was approved${v.actor ? ` by ${v.actor}` : ''}.`,
+          `Your license now ends on ${day(v.expiresAt)}.`,
+        ],
+      ];
+    case 'requestRejected':
+      return [
+        'Your Gemini Code Assist renewal was rejected',
+        [
+          `Your renewal was rejected${v.actor ? ` by ${v.actor}` : ''}.`,
+          `Reason: ${v.reason ?? ''}`,
+          unchanged,
+        ],
+      ];
+    case 'requestExpired':
+      return [
+        'Your Gemini Code Assist renewal request expired',
+        [
+          'No administrator decided on your renewal request in time.',
+          unchanged,
+        ],
+      ];
+    default:
+      return undefined;
+  }
 }
 
 /** A request a job ended as FAILED; the technical error itself is for the logs, never e-mailed. */
@@ -284,7 +341,8 @@ export function renderNotification(
   vars: NotificationVars,
   links: { userGuide: string; adminGuide?: string },
 ): { subject: string; text: string } {
-  const [subject, lines] = body(event, vars);
+  const [subject, lines] =
+    (vars.renewal && renewal(event, vars)) || body(event, vars);
   if (vars.lastAlert)
     lines.push(
       'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',

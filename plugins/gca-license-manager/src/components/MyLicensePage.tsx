@@ -230,6 +230,82 @@ const FIELDS = { width: '100%', maxWidth: 480 } as const;
 
 type Act = (run: () => Promise<RequestResult>) => void;
 
+type RenewalRequest = NonNullable<
+  NonNullable<MeStatus['activeLicense']>['renewalRequest']
+>;
+
+const RENEWAL_TITLES: Record<RenewalRequest['outcome'], string> = {
+  REFUSED: 'Your renewal was not accepted automatically',
+  PENDING_ADMIN: 'Your renewal is waiting for an administrator',
+  APPROVED: 'Your renewal was approved',
+  REJECTED: 'An administrator rejected your renewal',
+  EXPIRED: 'No administrator decided on your renewal in time',
+};
+
+/** What became of the last renewal that was not accepted at once; the license itself is shown above it. */
+function Renewal(props: {
+  r: RenewalRequest;
+  expiresAt: string;
+  act: Act;
+  api: Actions;
+}) {
+  const { r, act, api } = props;
+  if (r.outcome === 'APPROVED')
+    return (
+      <Text as="p">
+        {`Your renewal was approved${
+          r.decidedBy ? ` by ${r.decidedBy}` : ''
+        }: your license now ends on ${day(props.expiresAt)}.`}
+      </Text>
+    );
+  return (
+    <>
+      <Text as="h3" variant="body-large" weight="bold">
+        {RENEWAL_TITLES[r.outcome]}
+      </Text>
+      <Text as="p">
+        {`Your license is unchanged: it ends on ${day(props.expiresAt)}.`}
+      </Text>
+      {r.outcome === 'REFUSED' ? (
+        <>
+          <Text as="p">{r.dirReason}</Text>
+          {r.dirReasonCode ? (
+            <Text as="p" variant="body-small" color="secondary">
+              {`For support: ${r.dirReasonCode}`}
+            </Text>
+          ) : null}
+          {r.canEscalate === false ? (
+            <Text as="p">
+              {r.escalationBlocked === 'new-check'
+                ? 'Renew again: the last check cannot be used anymore.'
+                : 'This renewal cannot be sent to an administrator. Have your directory record corrected, then renew again.'}
+            </Text>
+          ) : (
+            <EscalationForm requestId={r.id} act={act} api={api} />
+          )}
+          <ActionButton
+            variant="secondary"
+            onPress={() => act(() => api.withdraw(r.id))}
+          >
+            Withdraw the renewal request
+          </ActionButton>
+        </>
+      ) : null}
+      {r.outcome === 'PENDING_ADMIN' ? (
+        <Facts
+          rows={[
+            ['Asked on', day(r.createdAt)],
+            ['Justification', r.escalation?.reason ?? ''],
+          ]}
+        />
+      ) : null}
+      {r.outcome === 'REJECTED' ? (
+        <Text as="p">{`${r.decidedBy}: ${r.decisionReason ?? ''}`}</Text>
+      ) : null}
+    </>
+  );
+}
+
 function ActiveFrame(props: {
   status: MeStatus;
   now: Date;
@@ -244,6 +320,31 @@ function ActiveFrame(props: {
     l.credentialsManaged === false
       ? ACCESS_UNMANAGED
       : ACCESS[l.credentials] ?? ACCESS.UNKNOWN;
+  const renewForm = l.renewable ? (
+    <form
+      onSubmit={e => {
+        e.preventDefault();
+        act(() => api.renew({ duration }));
+      }}
+    >
+      <Flex align="end" gap="3" style={{ flexWrap: 'wrap' }}>
+        <ChoiceField
+          label="Renewal duration"
+          isRequired
+          style={{ minWidth: '12rem' }}
+          value={duration}
+          onChange={setDuration}
+          options={status.form.durations.map(d => ({
+            id: d.code,
+            label: d.label,
+          }))}
+        />
+        <ActionButton type="submit">Renew</ActionButton>
+      </Flex>
+    </form>
+  ) : (
+    <Text as="p">Renewal opens on {day(l.renewalOpensAt)}.</Text>
+  );
   return (
     <FrameSection title="Your license is active">
       <Facts
@@ -275,31 +376,15 @@ function ActiveFrame(props: {
         ]}
       />
       <Links links={status.links} keys={['ideSetupGuide', 'usagePolicy']} />
-      {l.renewable ? (
-        <form
-          onSubmit={e => {
-            e.preventDefault();
-            act(() => api.renew({ duration }));
-          }}
-        >
-          <Flex align="end" gap="3" style={{ flexWrap: 'wrap' }}>
-            <ChoiceField
-              label="Renewal duration"
-              isRequired
-              style={{ minWidth: '12rem' }}
-              value={duration}
-              onChange={setDuration}
-              options={status.form.durations.map(d => ({
-                id: d.code,
-                label: d.label,
-              }))}
-            />
-            <ActionButton type="submit">Renew</ActionButton>
-          </Flex>
-        </form>
-      ) : (
-        <Text as="p">Renewal opens on {day(l.renewalOpensAt)}.</Text>
-      )}
+      {l.renewalRequest ? (
+        <Renewal
+          r={l.renewalRequest}
+          expiresAt={l.expiresAt}
+          act={act}
+          api={api}
+        />
+      ) : null}
+      {l.renewalRequest?.outcome === 'PENDING_ADMIN' ? null : renewForm}
     </FrameSection>
   );
 }

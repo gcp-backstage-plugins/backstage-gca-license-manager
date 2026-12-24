@@ -16,6 +16,7 @@ import { DAY_MS } from '@gcp-backstage/backstage-plugin-gca-license-manager-comm
 import { Knex } from 'knex';
 import type { ApprovalsService } from '../service/approvals';
 import type { NoticeOutbox } from '../service/noticeOutbox';
+import { renewalVars } from '../service/renewal';
 import { auditIn } from '../service/writes';
 
 /** Actor of what this step does on its own. */
@@ -66,7 +67,7 @@ export function createEscalationStep(opts: EscalationStepOptions) {
         .whereNull('decision')
         .whereRaw('coalesce(escalated_at, created_at) < ?', [before])
         .update({ status: 'EXPIRED', completed_at: at, updated_at: at })
-        .returning(['user_email', 'created_at']);
+        .returning(['user_email', 'created_at', 'renewal_of']);
       if (!row) return false;
       await auditIn(trx).append({
         actor: ESCALATIONS_ACTOR,
@@ -80,7 +81,7 @@ export function createEscalationStep(opts: EscalationStepOptions) {
         'requestExpired',
         id,
         row.user_email,
-        { at: new Date(row.created_at) },
+        { at: new Date(row.created_at), ...(await renewalVars(trx, row)) },
       );
       return true;
     });

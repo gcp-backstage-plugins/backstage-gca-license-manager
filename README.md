@@ -69,7 +69,7 @@ Rows marked *planned* are not built yet.
 | Seat check | The developer submits the accepted request. It gets a seat when one is free in the Google pool and nobody is waiting; otherwise it joins the **waiting list**, which a job serves in order |
 | Shadow mode check | **On by default**: nothing is written to Google, the request is closed and the developer is told; requests already waiting stay in the list |
 | Two writes to Google | In live mode: the user joins the access groups, then the license is assigned. After a timeout, a 429 or a 5xx, the request goes to the **recovery buffer**, keeps its seat, and a job tries again |
-| License active | *My License* shows the end date; renewal opens a configurable time before it |
+| License active | *My License* shows the end date; renewal opens a configurable time before it, with the same checks as a request: refused, the license runs to its end and the holder may escalate |
 | Hourly purge | In live mode, removes expired licenses and those without recent use (never an admin reservation for lack of use), then has the waiting list served at once |
 
 ### What it is made of

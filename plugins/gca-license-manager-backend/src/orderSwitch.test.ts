@@ -213,6 +213,7 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       newOrder,
       holder,
       holdCall,
+      directory: directory.state,
     };
   }
 
@@ -757,5 +758,29 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       await s.run('purge');
       expect(await s.records()).toHaveLength(1);
     });
+  });
+
+  // Issue #95: the one-open-request rule; the holder is in line for a new license, a full period.
+  it('closes the waiting renewal of a holder the new pool cannot seat', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER, { admin_reserved: true });
+    await s.holder(OTHER, ORDER, { expires_at: ago(-5) });
+    s.directory.code = 'XXX999';
+    const refused = await s.post('/me/renew', OTHER).send({});
+    const id = refused.body.requestId;
+    await s.post(`/me/requests/${id}/escalate`, OTHER).send({
+      orgUnit: 'Unit A',
+      project: 'Project B',
+      reason: 'I still need it for the migration',
+    });
+    s.newOrder(1);
+    await s.run('subscription-refresh');
+    expect(
+      await db.knex('license_requests').where({ id }).first(),
+    ).toMatchObject({ status: 'ABANDONED', decision: null });
+    const status = await s.get('/me/status', OTHER);
+    expect(status.body.state).toBe('WAITING_LIST');
+    const approval = await s.post(`/admin/approvals/${id}/approve`, ME);
+    expect(approval.status).toBe(409);
   });
 });

@@ -60,3 +60,10 @@ Not asked to the operator.
 
 - `accounts.one-match`: an account is external as soon as one pattern, the suffix, the directory flag or one rule matches (#117).
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
+- `renewal.answers`: the adopter's rules get at a renewal the answers stored with the request of the license, or the
+  holder's last ones when it has none; the training is not attested again (#95).
+- `renewal.ended-license`: when the license ends while its escalated renewal waits, an approval assigns as a new
+  request (#95).
+- `renewal.order-switch`: when an order switch cannot seat the holder, the escalated renewal is closed: the holder is
+  already in the waiting list for a new license (#95).
+- `renewal.waiting`: while an escalated renewal waits, the holder cannot renew again, even if eligible meanwhile (#95).
