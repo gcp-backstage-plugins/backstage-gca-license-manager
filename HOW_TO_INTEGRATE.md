@@ -254,19 +254,106 @@ Apps created by `create-app` on this release already do; without it the pages ar
 fields, tables, lists and confirmation dialog have no layout.
 Checked on Backstage 1.57.4 (new and legacy frontend systems): on an older release, check the links between the
 views, which rely on the app's router being given to Backstage UI.
-Until npm publication the
-packages are consumed from git (SUITE.md §2). They depend on `@gcp-backstage/backstage-plugin-gcp-core-common`,
-`-node` (backend) and `-react` (frontend) pinned by commit: copy their three lines from the `resolutions` of this
-repository's root `package.json` into the `resolutions` of your root `package.json`, so that Yarn resolves them to the
-same commit. The backend needs PostgreSQL (it refuses SQLite at start) and runs its migrations on start. Each job
+The packages come from GitHub ([Install from GitHub](#install-from-github)).
+The backend needs PostgreSQL (it refuses SQLite at start) and runs its migrations on start. Each job
 holds a session-level advisory lock on one pool connection for the whole run (no open transaction, so
 `idle_in_transaction_session_timeout` does not end it): size the pool for it. If that connection is lost during a run
 (killed backend, a proxy or firewall that closes idle connections), the job may run twice at once across replicas;
 such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
-gcp-core's `ldap` source brings the `ldapts` library (^9.3.11). If your package manager holds back young releases (Yarn
-`npmMinimalAgeGate` of 7 days), 9.3.11 clears that gate on 2026-12-29.
 
-`🚧 Planned`: the exact install commands land with the first release.
+### Install from GitHub
+
+The packages are not on npm yet: your application takes them from this repository, pinned to a commit (SUITE.md §2,
+[how gcp-core does it](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/master/docs/adr/0004-distribution-as-git-dependency.md)).
+Yarn clones the repository, installs it and builds each package, once per commit.
+
+**Inputs**: an application on **Yarn 4** (what `@backstage/create-app` makes) and **Node `^24.15.0 || ^26.13.0`**;
+`git`, and access to `github.com` from the machines that install; `<sha>`, the full commit of this repository you
+install (a commit of `master`, or the one of the pull request you were asked to try).
+
+**Before you install**, in the adopter's application:
+
+- **Backstage release.** `npx @backstage/create-app@0.9.5` (Backstage 1.58) makes an application that builds as it is.
+  On Backstage 1.57, new (`create-app@0.9.4`) or existing, add one line to the root `resolutions`:
+
+  ```json
+      "@backstage/cli": "0.37.0",
+  ```
+
+  Without it, `yarn build:all` or `yarn start` can stop, with or without this plugin, with `TypeError: Cannot read
+  properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
+  `@backstage/cli-module-*` releases that the 0.36 CLI cannot load. Remove the line when you move to 1.58.
+- **`git`** is needed wherever `yarn install` runs, the image build included: in `packages/backend/Dockerfile` of a new
+  application, add `git ca-certificates` to the `apt-get install` line, else the image build stops (`spawn git ENOENT`).
+- **First install.** Yarn builds each package from its repository and prints nothing meanwhile: allow several minutes.
+- **PostgreSQL** as the database (a new 1.57 application comes with SQLite, which the plugin does not support; a new
+  1.58 one with `embedded-postgres`). In `app-config.yaml`, for your own server:
+
+  ```yaml
+  backend:
+    database:
+      client: pg
+      connection:
+        host: ${POSTGRES_HOST}
+        port: ${POSTGRES_PORT}
+        user: ${POSTGRES_USER}
+        password: ${POSTGRES_PASSWORD}
+  ```
+- **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
+  (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
+  2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
+
+1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
+   version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
+   the suite, install commits that pin the same one):
+
+```json
+  "resolutions": {
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-gca-license-manager-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-backend&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-gca-license-manager-common": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-common&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-gca-license-manager-node": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-node&commit=<sha>"
+  }
+```
+
+2. In `packages/backend/package.json`, add to `dependencies`:
+
+```json
+    "@gcp-backstage/backstage-plugin-gca-license-manager-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-backend&commit=<sha>"
+```
+
+3. In `packages/app/package.json`, add to `dependencies`:
+
+```json
+    "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>"
+```
+
+4. Wire them: add `backend.add(import('@gcp-backstage/backstage-plugin-gca-license-manager-backend'));` to
+   `packages/backend/src/index.ts`. A dependency alone loads nothing in the backend (health then answers `404`). The
+   frontend needs no code when `app.packages` is `all`, else see [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
+   `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
+
+**To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's
+root `package.json` at the new commit, run `yarn install`; database migrations run when the backend starts.
+
+| What you see | What to do |
+| --- | --- |
+| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
+| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
+| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
+
+**To try it without cloud access**: configure PostgreSQL (above) and copy the `gcaLicenseManager` block of Phase 2 as it is: everything is simulated,
+in shadow mode, and no `gcpCore` block is needed. The _My license_ page answers once the signed-in user's `User`
+entity has `spec.profile.email`; with guest sign-in, also set `auth.providers.guest.userEntityRef` to that entity
+(the guest of a new application is `user:default/guest` in `examples/org.yaml`, with no e-mail).
+
+**Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
+`github.com`, or company policy forbids dependencies built at install time.
 
 ## Phase 5. Verify
 
