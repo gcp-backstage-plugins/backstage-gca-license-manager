@@ -29,12 +29,17 @@
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
-Backstage: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer, admin operations
-(approvals, **Assign / reserve**, transfers, deviations and back-port, re-date), and observability. Google is the
-source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released**: the domain
-core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet (see [Progress](#progress)).
+Backstage. **Built today**: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer,
+and the jobs that follow a renewed order, reconcile the access groups, reclaim idle seats and record deviations.
+Administrators have a REST API only: the authorised codes, reading and rejecting escalations, running a job.
+**Planned, not built**: approving an escalation, **Assign / reserve**, transfers, back-port and re-date (their rules
+exist as tested engines that nothing calls yet), the admin pages, the inventory, CSV exports and KPIs. Google is the
+source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see
+[Progress](#progress)).
 
 ## What it changes, concretely
+
+Rows marked *planned* are not built yet.
 
 | Without it | With it |
 |---|---|
@@ -42,9 +47,9 @@ core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in
 | A license is assigned but the user lacks the IAM roles on the target project | The user is added to the **target groups** bound to the roles, reconciled every 3 hours |
 | The pool is full, requests pile up in tickets | A **waiting list** with a live position, a **recovery buffer** for Google timeouts that keeps the seat |
 | Seats stay held by people who never use them | **Idle reclaim** after N days on database dates (admin reservations excepted), expiry reminders |
-| Licenses assigned by another tool or in the console are invisible | **Deviations** (Google only / portal only), **back-port** with the best known dates (`dates_source`) |
-| Switching tools is a big bang | **Shadow mode**: every page and job runs, writes to Google are logged and skipped until you switch |
-| Nobody can answer "who holds a seat, since when, why" | An append-only **audit log**, an inventory with safe bulk actions, CSV everywhere, business and technical KPIs |
+| Licenses assigned by another tool or in the console are invisible | **Deviations** (Google only / portal only) are recorded every 3 hours. *Planned*: a screen to read them, and **back-port** with the best known dates (`dates_source`) |
+| Switching tools is a big bang | **Shadow mode**: the page and every job run, writes to Google are logged and skipped until you switch |
+| Nobody can answer "who holds a seat, since when, why" | An append-only **audit log** is written today. *Planned*: reading it in Backstage, an inventory with safe bulk actions, CSV exports, business and technical KPIs |
 
 ## How it works
 
