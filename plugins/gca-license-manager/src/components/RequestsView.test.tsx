@@ -1033,6 +1033,190 @@ describe('the escalated requests view: an answer that says nothing', () => {
   );
 });
 
+// Issue #95: an escalated renewal asks to extend the license its holder has.
+const UNTIL = '2030-04-01T00:00:00.000Z';
+const renewal = (licenseEndsAt: string | null = UNTIL) =>
+  approval({ renewal: { licenseEndsAt } });
+const renewalApi = (
+  request = renewal(),
+  more: Parameters<typeof adminApi>[0] = {},
+) =>
+  adminApi({
+    getApproval: jest.fn(async () => request),
+    getStatus: jest.fn(async () =>
+      poolStatus({
+        assigned: 10,
+        total: 10,
+        effectiveAvailable: 0,
+        exhausted: true,
+        nextPosition: 4,
+      }),
+    ),
+    ...more,
+  });
+
+/** Nothing of seats or of the waiting list, which an extension does not touch. */
+const expectNoSeat = () => {
+  expect(document.body).not.toHaveTextContent('seat');
+  expect(document.body).not.toHaveTextContent('waiting list');
+};
+
+describe('the escalated requests view: a renewal', () => {
+  it('says on the card that it is one, and when the license runs out', async () => {
+    await render(
+      adminApi({
+        listApprovals: jest.fn(async () =>
+          approvalsPage([renewal(), approval({ id: 8 }), renewal(null)]),
+        ),
+      }),
+    );
+    const [running, plain, ended] = await screen.findAllByRole('listitem');
+    expect(within(running).getByText('Renewal')).toBeInTheDocument();
+    expect(running).toHaveTextContent('License runs out2030-04-01');
+    expect(within(plain).queryByText('Renewal')).toBeNull();
+    expect(plain).not.toHaveTextContent('License');
+    expect(within(ended).getByText('Renewal')).toBeInTheDocument();
+    expect(ended).toHaveTextContent(
+      'Ended meanwhile: an approval gives a new license',
+    );
+  });
+
+  it('speaks of no seat and no waiting list, on the page and in the dialog', async () => {
+    await open(renewalApi());
+    expect(
+      await screen.findByText(
+        'This is a renewal: the license runs out on 2030-04-01.',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => expectNoSeat());
+    await openApprove();
+    expect(dialog()).toHaveTextContent('Approve the renewal of');
+    expect(dialog()).toHaveTextContent(
+      'extends the license, which runs out on 2030-04-01, by the duration chosen',
+    );
+    expectNoSeat();
+  });
+
+  it('says that the license ended meanwhile: an approval gives a new one', async () => {
+    await open(renewalApi(renewal(null)));
+    expect(
+      await screen.findByText(
+        /the license it asked to extend has ended meanwhile: approving gives a new license/,
+      ),
+    ).toBeInTheDocument();
+    await openApprove();
+    expect(dialog()).toHaveTextContent('has ended meanwhile');
+    // A new license takes a seat, or a place.
+    expect(dialog()).toHaveTextContent('waiting list');
+  });
+
+  it('says that an expired license not yet removed cannot be extended', async () => {
+    await open(renewalApi(renewal('2020-01-01T00:00:00.000Z')));
+    expect(
+      await screen.findByText(/ran out on 2020-01-01: approving is refused/),
+    ).toBeInTheDocument();
+    await openApprove();
+    expect(dialog()).not.toHaveTextContent('extends the license');
+  });
+
+  it('tells until when the license now runs', async () => {
+    let done = false;
+    const extended = {
+      ...renewal('2030-05-01T00:00:00.000Z'),
+      status: 'ASSIGNED' as const,
+    };
+    await open(
+      renewalApi(renewal(), {
+        getApproval: jest.fn(async () => (done ? extended : renewal())),
+        approveRequest: jest.fn(async () => {
+          done = true;
+          return {
+            ...extended,
+            outcome: 'ASSIGNED' as const,
+            message: 'Approved: the license now ends on 2030-05-01.',
+          };
+        }),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByLabelText('Outcome of the decision');
+    expect(notice).toHaveTextContent(
+      'Renewal approved: the license now ends on 2030-05-01.',
+    );
+    expect(notice).not.toHaveTextContent('License given');
+    await screen.findByText(
+      'This was a renewal: the license now ends on 2030-05-01.',
+    );
+    expect(document.body).toHaveTextContent('StatusLicense renewed');
+  });
+
+  it('says that the license given replaces one that had ended', async () => {
+    await open(
+      renewalApi(renewal(null), {
+        approveRequest: jest.fn(async () => ({
+          ...renewal(null),
+          status: 'ASSIGNED' as const,
+          outcome: 'ASSIGNED' as const,
+          message: 'Approved: the license is active.',
+        })),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByLabelText('Outcome of the decision');
+    expect(notice).toHaveTextContent('License given.');
+    expect(notice).toHaveTextContent(
+      'The license it was to renew had ended: this is a new one.',
+    );
+  });
+
+  // The words of the server (issue #95), and no advice that they contradict.
+  it.each([
+    'the license of this renewal has expired: once it is removed, approving assigns a new one',
+    'the license of this renewal just ended: try again',
+    'this license was renewed since this renewal was asked for: reject the request, approving it would extend the license twice',
+  ])('tells the refusal: %s', async message => {
+    await open(
+      renewalApi(renewal(), {
+        approveRequest: jest.fn(async () => {
+          throw conflict(message);
+        }),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByRole('alert');
+    expect(notice).toHaveTextContent(
+      `Your decision was not taken (CONFLICT): ${message}`,
+    );
+    await waitFor(() =>
+      expect(notice).toHaveTextContent('The request is still waiting.'),
+    );
+    expect(notice).not.toHaveTextContent('leave it to expire');
+  });
+
+  it('keeps the dialog when the server is busy, to approve again', async () => {
+    await open(
+      renewalApi(renewal(), {
+        approveRequest: jest.fn(async () => {
+          throw new GcaApiError('LOCKED', 'Many requests', 423);
+        }),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(
+      'Many requests are being processed: nothing was decided. Approve again in a minute. (LOCKED)',
+    );
+  });
+
+  it('says in the rejection dialog that the license stays as it is', async () => {
+    await open(renewalApi());
+    await openReject();
+    expect(dialog()).toHaveTextContent('Reject the renewal of');
+    expect(dialog()).toHaveTextContent(
+      'Their license is unchanged: it runs out on 2030-04-01.',
+    );
+  });
+});
+
 it('keeps addresses out of the browser storage', async () => {
   const set = jest.spyOn(Storage.prototype, 'setItem');
   const status: MeStatus | undefined = undefined;
