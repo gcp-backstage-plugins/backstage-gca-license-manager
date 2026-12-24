@@ -15,11 +15,16 @@ export async function holdPoolLock(
   return { release: async () => void (await trx.commit()) };
 }
 
-/** Waits until `n` sessions wait for an advisory lock (`pg_locks.granted = false`). */
+/**
+ * Waits until `n` sessions of this database wait for an advisory lock (`pg_locks.granted = false`). `pg_locks` lists
+ * the whole server (https://www.postgresql.org/docs/16/view-pg-locks.html): without the database filter, a test
+ * running at the same time on another database would open the barrier before the code under test reached it.
+ */
 export async function waitForLockWaiters(knex: Knex, n: number): Promise<void> {
   for (let i = 0; i < 2000; i++) {
     const { rows } = await knex.raw(
-      "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())",
+      "select count(*)::int as n from pg_locks where locktype = 'advisory' and not granted " +
+        'and database = (select oid from pg_database where datname = current_database())',
     );
     if (rows[0].n >= n) return;
     await new Promise(r => setImmediate(r));

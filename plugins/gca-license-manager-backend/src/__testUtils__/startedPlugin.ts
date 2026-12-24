@@ -47,6 +47,20 @@ export const CHECKED = {
   dir_checked_at: new Date('2030-01-01T00:00:00Z'),
 };
 
+/**
+ * The body of a call a test builds on. Any other answer than 200 fails here, naming the call, its status and its body:
+ * without this, the next call of the test fails on a missing field and hides the cause (issue #127).
+ */
+export function answered(res: request.Response) {
+  if (res.status !== 200)
+    throw new Error(
+      `${(res as any).req?.method} ${(res as any).req?.path}: ${res.status} ${
+        res.text
+      }`,
+    );
+  return res.body;
+}
+
 /** The Consumer Procurement REST API: one order, five seats unless changed. */
 export function fakeGoogle() {
   const state = {
@@ -332,7 +346,7 @@ export async function startPlugin(
   const run = async (job: string) => {
     for (let i = 0; i < 100; i++) {
       const res = await post(`/admin/jobs/${job}/run`);
-      if (res.status !== 409) return res.body;
+      if (res.status !== 409) return answered(res);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     throw new Error(`job ${job} stayed locked`);

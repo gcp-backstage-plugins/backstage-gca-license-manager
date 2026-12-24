@@ -2,6 +2,7 @@
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { GcaEligibilityRule } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import {
+  answered,
   CHECK,
   fakeDirectory,
   fakeGoogle,
@@ -166,6 +167,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     expect((await entry(jane)).check_failed_at).not.toBeNull();
 
     const check = await plugin.post('/me/requests', OTHER).send(CHECK);
+    answered(check);
     const submit = await plugin.post(
       `/me/requests/${check.body.requestId}/submit`,
       OTHER,
@@ -178,6 +180,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     const jane = await waiting(ME);
     directory.state.broken.add(ME);
     const check = await plugin.post('/me/requests', OTHER).send(CHECK);
+    answered(check);
     const submit = await plugin.post(
       `/me/requests/${check.body.requestId}/submit`,
       OTHER,
@@ -364,6 +367,7 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
     const plugin = await live();
     directory.state.noCode.add(ME);
     const check = await plugin.post('/me/requests').send(CHECK);
+    answered(check);
     expect(check.body).toMatchObject({ outcome: 'DIRECTORY_KO' });
     // What the previous version writes on a new check: everything but the directory that answered.
     await db.knex('license_requests').update({
@@ -405,13 +409,16 @@ describeWithDatabase('re-check of waiting requests (PostgreSQL 16)', () => {
       { knex: db.knex, shadow: true, directory: 'gcp-core' },
       { directory, groups },
     );
+    plugins.push(before);
     await addCode();
     const check = await before.post('/me/requests').send(CHECK);
+    answered(check);
     const submit = await before.post(
       `/me/requests/${check.body.requestId}/submit`,
     );
     expect(submit.body).toMatchObject({ outcome: 'QUEUED' });
     await before.stop();
+    plugins.splice(plugins.indexOf(before), 1);
 
     directory = fakeDirectory();
     directory.state.noCode.add(ME);
