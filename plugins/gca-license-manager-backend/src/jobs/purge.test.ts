@@ -194,6 +194,26 @@ describeWithDatabase('purge job (PostgreSQL 16 + simulator)', () => {
     });
   });
 
+  it.each([
+    ['reserved by an administrator', { admin_reserved: true }],
+    ['moved to another order', { migrated_at: now }],
+  ])(
+    'keeps an idle license %s while Google was read',
+    async (_what, change) => {
+      const s = await setup();
+      const id = await s.grant('lazy.idle@example.com', 8, 30);
+      const read = s.procurement.enumerateLicensedUsers.bind(s.procurement);
+      jest
+        .spyOn(s.procurement, 'enumerateLicensedUsers')
+        .mockImplementation(async (order, origin) => {
+          await db.knex('license_assignments').where({ id }).update(change);
+          return read(order, origin);
+        });
+      expect(await s.job(ctx)).toEqual({ expired: 0, unused: 0, failed: 0 });
+      expect(await s.licensed()).toEqual(['lazy.idle@example.com']);
+    },
+  );
+
   it('counts the idle days from the order switch, not the first assignment', async () => {
     const s = await setup();
     await s.grant('moved.idle@example.com', 20, 90, { migrated_at: ago(2) });

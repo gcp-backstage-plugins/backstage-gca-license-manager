@@ -120,6 +120,11 @@ export function fakeGoogle() {
       for (const u of users) state.licensed.add(u);
       return json({});
     }
+    if (url.endsWith(`${ORDER}/licensePool:unassign`)) {
+      for (const u of JSON.parse(String(init?.body)).usernames)
+        state.licensed.delete(u);
+      return json({});
+    }
     if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`))
       return json({
         licensedUsers: [...state.licensed].map(username => ({ username })),
