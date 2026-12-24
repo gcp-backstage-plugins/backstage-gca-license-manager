@@ -264,6 +264,9 @@ export class RequestService {
           : null,
         adminReserved: active.admin_reserved,
       });
+      const access =
+        (await this.options.access?.(email, new Date(active.assigned_at))) ??
+        'UNKNOWN';
       out.activeLicense = {
         assignedAt: iso(active.assigned_at)!,
         expiresAt: iso(expiresAt)!,
@@ -275,9 +278,9 @@ export class RequestService {
         durationCode: active.duration_code,
         renewable: now.getTime() >= opensAt.getTime(),
         renewalOpensAt: opensAt.toISOString(),
-        credentials:
-          (await this.options.access?.(email, new Date(active.assigned_at))) ??
-          'UNKNOWN',
+        // `OK` when unmanaged, as before the flag: a page that ignores it reads the same.
+        credentials: access === 'UNMANAGED' ? 'OK' : access,
+        credentialsManaged: access !== 'UNMANAGED',
       };
       return out;
     }

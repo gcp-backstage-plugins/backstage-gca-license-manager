@@ -2,7 +2,8 @@
  * Administration REST endpoints (spec §9.2 `/v1/admin/*`). Every route is declared behind `requires(permission)`:
  * a signed-in user, the permission of that route, then the user's lowercased e-mail as the audit actor, all before
  * the body is read. Errors use the suite's envelope; lists are paged with `limit` (default 50) and `offset` and
- * answer `{ items, total, limit, offset }`; an unknown or out-of-range parameter is refused.
+ * answer `{ items, total, limit, offset }`; an unknown or out-of-range parameter is refused. One route needs no
+ * permission: `/v1/admin/capabilities` answers a signed-in user which of them they hold.
  */
 import type {
   HttpAuthService,
@@ -14,8 +15,10 @@ import {
 } from '@backstage/plugin-permission-common';
 import {
   addCodesBodySchema,
+  AdminCapabilities,
   allowlistQuerySchema,
   approvalsQuerySchema,
+  gcaLicenseManagerPermissions,
   gcaPermissions,
   rejectBodySchema,
   removeCodesBodySchema,
@@ -28,12 +31,19 @@ import type { AllowlistService } from './allowlist';
 import type { ApprovalsService } from './approvals';
 import { fail, handle, jsonBody, parse, requestId } from './http';
 
+/** Every permission but the user's own ones (`gca.license.self.*`). */
+const ADMIN_PERMISSIONS = gcaLicenseManagerPermissions.filter(
+  p => !p.name.startsWith('gca.license.'),
+);
+
 export function createAdminRouter(opts: {
   allowlist: AllowlistService;
   approvals: ApprovalsService;
   httpAuth: HttpAuthService;
   permissions: PermissionsService;
   identity: UserIdentityResolver;
+  codeLabel: string;
+  shadowMode: boolean;
 }) {
   const router = Router();
 
@@ -58,6 +68,27 @@ export function createAdminRouter(opts: {
       }
       next();
     };
+
+  router.get(
+    '/v1/admin/capabilities',
+    handle(async (req): Promise<AdminCapabilities> => {
+      const credentials = await opts.httpAuth.credentials(req, {
+        allow: ['user'],
+      });
+      const decisions = await opts.permissions.authorize(
+        ADMIN_PERMISSIONS.map(permission => ({ permission })),
+        { credentials },
+      );
+      const permissions = ADMIN_PERMISSIONS.filter(
+        (_, i) => decisions[i].result === AuthorizeResult.ALLOW,
+      ).map(p => p.name);
+      return {
+        permissions,
+        codeLabel: opts.codeLabel,
+        shadowMode: permissions.length > 0 && opts.shadowMode,
+      };
+    }),
+  );
 
   const allowlist = requires(gcaPermissions.allowlistManage);
   router.get(

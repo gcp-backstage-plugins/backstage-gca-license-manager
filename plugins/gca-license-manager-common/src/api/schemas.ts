@@ -141,6 +141,8 @@ export interface MeStatus {
     renewable: boolean;
     renewalOpensAt: string;
     credentials: 'OK' | 'MISSING' | 'UNKNOWN';
+    /** `false`: the portal provisions no access and checks none; `credentials` then says nothing. */
+    credentialsManaged?: boolean;
   };
   request?: {
     id: number;

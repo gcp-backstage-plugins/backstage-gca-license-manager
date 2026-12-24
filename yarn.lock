@@ -2732,6 +2732,7 @@ __metadata:
     "@backstage/core-plugin-api": "npm:^1.13.0"
     "@backstage/frontend-plugin-api": "npm:^1.0.0"
     "@backstage/test-utils": "npm:^1.8.0"
+    "@backstage/ui": "npm:^0.20.0"
     "@gcp-backstage/backstage-plugin-gca-license-manager-common": "workspace:^"
     "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006"
     "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006"

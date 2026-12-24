@@ -25,15 +25,16 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet. See [Progress](#progress).
+> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, of the admin views only the authorised codes are built. See [Progress](#progress).
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
 Backstage. **Built today**: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer,
 and the jobs that follow a renewed order, reconcile the access groups, reclaim idle seats and record deviations.
-Administrators have a REST API only: the authorised codes, reading and rejecting escalations, running a job.
+Administrators have a page for the authorised codes; the rest is a REST API: reading and rejecting escalations,
+running a job.
 **Planned, not built**: approving an escalation, **Assign / reserve**, transfers, back-port and re-date (their rules
-exist as tested engines that nothing calls yet), the admin pages, the inventory, CSV exports and KPIs. Google is the
+exist as tested engines that nothing calls yet), the other admin pages, the inventory, CSV exports and KPIs. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see
 [Progress](#progress)).
 
@@ -64,7 +65,7 @@ Rows marked *planned* are not built yet.
 |---|---|
 | Request | On *My License*, the developer attests the training, picks a duration and answers the questions |
 | Directory check | Account status, format and authorisation of the eligibility code, business unit, then the adopter's own rules. A directory that does not answer is not a refusal: the developer tries again |
-| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators read and reject escalations and manage the authorised codes through the REST API; there is no admin page and **no approval yet** |
+| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators manage the authorised codes on a page, and read and reject escalations through the REST API; there is **no approval yet** |
 | Seat check | The developer submits the accepted request. It gets a seat when one is free in the Google pool and nobody is waiting; otherwise it joins the **waiting list**, which a job serves in order |
 | Shadow mode check | **On by default**: nothing is written to Google, the request is closed and the developer is told; requests already waiting stay in the list |
 | Two writes to Google | In live mode: the user joins the access groups, then the license is assigned. After a timeout, a 429 or a 5xx, the request goes to the **recovery buffer**, keeps its seat, and a job tries again |

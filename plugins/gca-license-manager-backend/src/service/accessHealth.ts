@@ -7,7 +7,10 @@ import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { MeStatus } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 
-export type AccessState = NonNullable<MeStatus['activeLicense']>['credentials'];
+/** `UNMANAGED`: the portal provisions no access, so nothing is checked. */
+export type AccessState =
+  | NonNullable<MeStatus['activeLicense']>['credentials']
+  | 'UNMANAGED';
 /** `since`: when the license was assigned; an answer older than it says nothing about this holder. */
 export type AccessHealth = (email: string, since: Date) => Promise<AccessState>;
 
@@ -70,8 +73,7 @@ export function createAccessHealth(opts: {
   }
 
   return async (email, since) => {
-    // Nothing to provision: nothing can be missing.
-    if (credentials.id === 'none') return 'OK';
+    if (credentials.id === 'none') return 'UNMANAGED';
     // Shadow mode: another tool owns the groups, the plugin does not ask.
     if (opts.shadowMode) return 'UNKNOWN';
     const at = now().getTime();

@@ -5,6 +5,27 @@
  */
 import { useApi } from '@backstage/core-plugin-api';
 import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardBody,
+  Cell,
+  Checkbox,
+  Column,
+  Container,
+  Flex,
+  Grid,
+  Link,
+  Row,
+  TableBody,
+  TableHeader,
+  TableRoot,
+  Text,
+  TextAreaField,
+  TextField,
+} from '@backstage/ui';
+import {
   ESCALATION_REASON_MAX,
   ESCALATION_REASON_MIN,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
@@ -20,12 +41,19 @@ import {
   ShadowModeBadge,
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
-import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  GcaApiError,
-  GcaLicenseManagerApi,
-  gcaLicenseManagerApiRef,
-} from '../api';
+  ComponentProps,
+  createContext,
+  ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import { GcaLicenseManagerApi, gcaLicenseManagerApiRef } from '../api';
+import { ChoiceField } from './ChoiceField';
+import { day, errorText, plural, READABLE_ERRORS } from './format';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -38,14 +66,33 @@ const STEP_STATES: Record<Step['state'], [RagStatus, string]> = {
   skipped: ['grey', 'Skipped'],
 };
 
-const CREDENTIALS: Record<string, [RagStatus, string]> = {
-  OK: ['green', 'Present'],
-  MISSING: ['red', 'Missing'],
-  UNKNOWN: ['grey', 'Unknown'],
+/** The access to the projects of a license holder: its state, then what the person can do. */
+const ACCESS: Record<string, [RagStatus, string, string]> = {
+  OK: [
+    'green',
+    'Present',
+    'Your account has the access the license needs. There is nothing to do.',
+  ],
+  MISSING: [
+    'red',
+    'Missing',
+    'Your account does not have all the access the license needs. Contact support to have it granted.',
+  ],
+  UNKNOWN: [
+    'grey',
+    'Unknown',
+    'The access could not be checked. If Gemini Code Assist works in your IDE, there is nothing to do; otherwise try again later, then contact support.',
+  ],
 };
 
+const ACCESS_UNMANAGED: [RagStatus, string, string] = [
+  'grey',
+  'Not checked',
+  'This portal does not manage the project access. If Gemini Code Assist does not work in your IDE, contact support.',
+];
+
 const STAGES: Record<string, string> = {
-  CREDENTIALS: 'Target credentials',
+  CREDENTIALS: 'Project access',
   LICENSE: 'License assignment',
   NOTIFICATION: 'Confirmation notification',
 };
@@ -70,65 +117,116 @@ const LINK_LABELS: Record<string, string> = {
   support: 'Support',
 };
 
-const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '');
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** The label of a duration; one no longer offered keeps its code. */
+const durationLabel = (s: MeStatus, code: string) =>
+  s.form.durations.find(d => d.code === code)?.label ?? code;
 
-function errorText(e: unknown): { code: string; message: string } {
-  if (e instanceof GcaApiError) return { code: e.code, message: e.message };
-  return {
-    code: 'UNKNOWN',
-    message: e instanceof Error ? e.message : String(e),
-  };
-}
+/** The label of a question; one no longer configured keeps its id. */
+const questionLabel = (s: MeStatus, id: string) =>
+  s.form.questions.find(q => q.id === id)?.label ?? id;
 
 /** The configured links among `keys`; an empty one is hidden. */
 function Links(props: { links: Record<string, string>; keys: string[] }) {
   const shown = props.keys.filter(k => props.links[k]);
   if (shown.length === 0) return null;
   return (
-    <ul>
+    <Flex gap="4" style={{ flexWrap: 'wrap' }}>
       {shown.map(k => (
-        <li key={k}>
-          <a href={props.links[k]} target="_blank" rel="noopener noreferrer">
-            {LINK_LABELS[k] ?? k}
-          </a>
-        </li>
+        <Link
+          key={k}
+          href={props.links[k]}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {LINK_LABELS[k] ?? k}
+        </Link>
       ))}
-    </ul>
+    </Flex>
   );
 }
 
 function Facts(props: { rows: Array<[string, ReactNode]> }) {
   return (
-    <dl>
+    <Box as="dl" m="0">
+      {/* Label over value on a narrow screen, side by side on a wider one. */}
       {props.rows.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value}</dd>
-        </div>
+        <Flex
+          key={label}
+          direction={{ initial: 'column', sm: 'row' }}
+          gap={{ initial: '0.5', sm: '3' }}
+          py="1"
+        >
+          <dt style={{ minWidth: '12rem' }}>
+            <Text color="secondary">{label}</Text>
+          </dt>
+          <dd style={{ margin: 0, overflowWrap: 'anywhere' }}>
+            <Text as="div">{value}</Text>
+          </dd>
+        </Flex>
       ))}
-    </dl>
+    </Box>
   );
 }
 
 function StepTracker(props: { steps: Step[] }) {
   return (
-    <ol aria-label="Request progress">
+    <Box as="ol" aria-label="Request progress" m="0" p="0">
       {props.steps.map(s => {
         const [rag, label] = STEP_STATES[s.state];
         return (
-          <li
+          <Box
+            as="li"
             key={s.id}
+            py="2"
             aria-current={s.state === 'active' ? 'step' : undefined}
+            style={{ listStyle: 'none' }}
           >
-            <span>{s.label}</span> <StatusChip status={rag} label={label} />
-            {s.hint ? <div>{s.hint}</div> : null}
-          </li>
+            <Flex align="center" justify="between" gap="3">
+              <Text weight={s.state === 'active' ? 'bold' : 'regular'}>
+                {s.label}
+              </Text>{' '}
+              <StatusChip status={rag} label={label} />
+            </Flex>
+            {s.hint ? (
+              <Text as="p" variant="body-small" color="secondary">
+                {s.hint}
+              </Text>
+            ) : null}
+          </Box>
         );
       })}
-    </ol>
+    </Box>
   );
 }
+
+/** An action is running: every button waits for it. */
+const Busy = createContext(false);
+
+function ActionButton(props: ComponentProps<typeof Button>) {
+  const busy = useContext(Busy);
+  return <Button {...props} isDisabled={busy || props.isDisabled} />;
+}
+
+/** The frame of the state the user is in, under its title. */
+function FrameSection(props: { title: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby="gca-frame">
+      <Card>
+        <CardBody>
+          <Flex direction="column" align="start" gap="3">
+            <Text as="h2" id="gca-frame" variant="title-x-small" weight="bold">
+              {props.title}
+            </Text>
+            {props.children}
+          </Flex>
+        </CardBody>
+      </Card>
+    </section>
+  );
+}
+
+/** Fields one under the other, never wider than they can be read. */
+const FIELDS = { width: '100%', maxWidth: 480 } as const;
 
 type Act = (run: () => Promise<RequestResult>) => void;
 
@@ -142,11 +240,12 @@ function ActiveFrame(props: {
   const l = status.activeLicense!;
   const [duration, setDuration] = useState(l.durationCode);
   const left = Math.ceil((Date.parse(l.expiresAt) - now.getTime()) / DAY_MS);
-  const [credRag, credLabel] =
-    CREDENTIALS[l.credentials] ?? CREDENTIALS.UNKNOWN;
+  const [accessRag, accessLabel, accessText] =
+    l.credentialsManaged === false
+      ? ACCESS_UNMANAGED
+      : ACCESS[l.credentials] ?? ACCESS.UNKNOWN;
   return (
-    <section aria-labelledby="gca-frame">
-      <h2 id="gca-frame">Your license is active</h2>
+    <FrameSection title="Your license is active">
       <Facts
         rows={[
           ['Start date', day(l.assignedAt)],
@@ -167,8 +266,11 @@ function ActiveFrame(props: {
               : day(l.idleRemovalAt),
           ],
           [
-            'Target credentials',
-            <StatusChip status={credRag} label={credLabel} />,
+            'Project access',
+            <Flex direction="column" align="start" gap="1">
+              <StatusChip status={accessRag} label={accessLabel} />
+              <span>{accessText}</span>
+            </Flex>,
           ],
         ]}
       />
@@ -180,24 +282,25 @@ function ActiveFrame(props: {
             act(() => api.renew({ duration }));
           }}
         >
-          <label htmlFor="gca-renew-duration">Renewal duration</label>{' '}
-          <select
-            id="gca-renew-duration"
-            value={duration}
-            onChange={e => setDuration(e.target.value)}
-          >
-            {status.form.durations.map(d => (
-              <option key={d.code} value={d.code}>
-                {d.label}
-              </option>
-            ))}
-          </select>{' '}
-          <button type="submit">Renew</button>
+          <Flex align="end" gap="3" style={{ flexWrap: 'wrap' }}>
+            <ChoiceField
+              label="Renewal duration"
+              isRequired
+              style={{ minWidth: '12rem' }}
+              value={duration}
+              onChange={setDuration}
+              options={status.form.durations.map(d => ({
+                id: d.code,
+                label: d.label,
+              }))}
+            />
+            <ActionButton type="submit">Renew</ActionButton>
+          </Flex>
         </form>
       ) : (
-        <p>Renewal opens on {day(l.renewalOpensAt)}.</p>
+        <Text as="p">Renewal opens on {day(l.renewalOpensAt)}.</Text>
       )}
-    </section>
+    </FrameSection>
   );
 }
 
@@ -208,43 +311,31 @@ function Question(props: {
   onChange: (v: string) => void;
 }) {
   const { q, value, onChange } = props;
-  const id = `gca-q-${q.id}`;
   const common = {
-    id,
+    label: q.label,
     value,
-    required: q.required,
+    onChange,
+    isRequired: q.required,
     minLength: q.minLength,
     maxLength: q.maxLength,
+    style: FIELDS,
   };
-  let field: ReactNode;
-  if (q.type === 'select') {
-    field = (
-      <select
-        id={id}
+  if (q.type === 'select')
+    return (
+      <ChoiceField
+        label={q.label}
+        isRequired={q.required}
+        style={FIELDS}
         value={value}
-        required={q.required}
-        onChange={e => onChange(e.target.value)}
-      >
-        <option value="">—</option>
-        {(q.options ?? []).map(o => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
+        onChange={onChange}
+        options={['', ...(q.options ?? [])].map(o => ({
+          id: o,
+          label: o || '—',
+        }))}
+      />
     );
-  } else if (q.type === 'textarea') {
-    field = <textarea {...common} onChange={e => onChange(e.target.value)} />;
-  } else {
-    field = (
-      <input type="text" {...common} onChange={e => onChange(e.target.value)} />
-    );
-  }
-  return (
-    <div>
-      <label htmlFor={id}>{q.label}</label> {field}
-    </div>
-  );
+  if (q.type === 'textarea') return <TextAreaField {...common} />;
+  return <TextField {...common} />;
 }
 
 /** Steps 1-5 of spec §4.2: identity, training, duration, usage details, then the directory check. */
@@ -269,6 +360,8 @@ function RequestWizard(props: {
   return (
     <form
       aria-label="New license request"
+      // The whole frame: without it the fields shrink to their content, far under their 480 px.
+      style={{ width: '100%' }}
       onSubmit={e => {
         e.preventDefault();
         const filled = Object.fromEntries(
@@ -279,47 +372,52 @@ function RequestWizard(props: {
         );
       }}
     >
-      <p>Signed in as {s.email}</p>
-      {s.form.trainingRequired ? (
-        <fieldset>
-          <legend>Training</legend>
-          <Links links={s.links} keys={['training']} />
-          <input
-            id="gca-training"
-            type="checkbox"
-            checked={trainingAck}
-            onChange={e => setTrainingAck(e.target.checked)}
-          />{' '}
-          <label htmlFor="gca-training">
-            I completed the required training
-          </label>
-        </fieldset>
-      ) : null}
-      <div>
-        <label htmlFor="gca-duration">License duration</label>{' '}
-        <select
-          id="gca-duration"
+      <Flex direction="column" align="start" gap="3">
+        <Text as="p">Signed in as {s.email}</Text>
+        {s.form.trainingRequired ? (
+          <fieldset
+            style={{
+              ...FIELDS,
+              minWidth: 0,
+              margin: 0,
+              padding: 'var(--bui-space-3)',
+              border: '1px solid var(--bui-border-1)',
+              borderRadius: 'var(--bui-radius-3)',
+            }}
+          >
+            <legend>
+              <Text variant="body-small" weight="bold">
+                Training
+              </Text>
+            </legend>
+            <Flex direction="column" gap="2">
+              <Links links={s.links} keys={['training']} />
+              <Checkbox isSelected={trainingAck} onChange={setTrainingAck}>
+                I completed the required training
+              </Checkbox>
+            </Flex>
+          </fieldset>
+        ) : null}
+        <ChoiceField
+          label="License duration"
+          isRequired
+          style={FIELDS}
           value={duration}
-          onChange={e => setDuration(e.target.value)}
-        >
-          {s.form.durations.map(d => (
-            <option key={d.code} value={d.code}>
-              {d.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      {s.form.questions.map(q => (
-        <Question
-          key={q.id}
-          q={q}
-          value={answers[q.id] ?? ''}
-          onChange={v => setAnswers(a => ({ ...a, [q.id]: v }))}
+          onChange={setDuration}
+          options={s.form.durations.map(d => ({ id: d.code, label: d.label }))}
         />
-      ))}
-      <button type="submit" disabled={blocked}>
-        Check my eligibility
-      </button>
+        {s.form.questions.map(q => (
+          <Question
+            key={q.id}
+            q={q}
+            value={answers[q.id] ?? ''}
+            onChange={v => setAnswers(a => ({ ...a, [q.id]: v }))}
+          />
+        ))}
+        <ActionButton type="submit" isDisabled={blocked}>
+          Check my eligibility
+        </ActionButton>
+      </Flex>
     </form>
   );
 }
@@ -332,6 +430,8 @@ function EscalationForm(props: { requestId: number; act: Act; api: Actions }) {
   return (
     <form
       aria-label="Escalate to an administrator"
+      // The whole frame: without it the fields shrink to their content, far under their 480 px.
+      style={{ width: '100%' }}
       onSubmit={e => {
         e.preventDefault();
         props.act(() =>
@@ -339,37 +439,79 @@ function EscalationForm(props: { requestId: number; act: Act; api: Actions }) {
         );
       }}
     >
-      <div>
-        <label htmlFor="gca-esc-org">Organizational unit</label>{' '}
-        <input
-          id="gca-esc-org"
-          required
+      <Flex direction="column" align="start" gap="3">
+        <TextField
+          label="Organizational unit"
+          isRequired
+          style={FIELDS}
           value={orgUnit}
-          onChange={e => setOrgUnit(e.target.value)}
+          onChange={setOrgUnit}
         />
-      </div>
-      <div>
-        <label htmlFor="gca-esc-project">Project</label>{' '}
-        <input
-          id="gca-esc-project"
-          required
+        <TextField
+          label="Project"
+          isRequired
+          style={FIELDS}
           value={project}
-          onChange={e => setProject(e.target.value)}
+          onChange={setProject}
         />
-      </div>
-      <div>
-        <label htmlFor="gca-esc-reason">Justification</label>{' '}
-        <textarea
-          id="gca-esc-reason"
-          required
+        <TextAreaField
+          label="Justification"
+          isRequired
           minLength={ESCALATION_REASON_MIN}
           maxLength={ESCALATION_REASON_MAX}
+          style={FIELDS}
           value={reason}
-          onChange={e => setReason(e.target.value)}
+          onChange={setReason}
         />
-      </div>
-      <button type="submit">Escalate</button>
+        <ActionButton type="submit">Escalate</ActionButton>
+      </Flex>
     </form>
+  );
+}
+
+/** The columns of a history that hold a date: it is never broken across lines. */
+const DATE_COLUMNS = new Set(['Date', 'Start', 'End']);
+
+/** A short history under its title; the first column names each row. */
+function History(props: {
+  title: string;
+  columns: string[];
+  rows: ReactNode[][];
+}) {
+  return (
+    <Box style={{ width: '100%', overflowX: 'auto' }}>
+      <Text as="p" variant="body-large" weight="bold">
+        {props.title}
+      </Text>
+      <TableRoot aria-label={props.title} style={{ tableLayout: 'auto' }}>
+        <TableHeader>
+          {props.columns.map((c, i) => (
+            <Column key={c} id={c} isRowHeader={i === 0}>
+              {c}
+            </Column>
+          ))}
+        </TableHeader>
+        <TableBody>
+          {props.rows.map((cells, row) => (
+            <Row key={row} id={row}>
+              {cells.map((value, i) => (
+                <Cell key={props.columns[i]}>
+                  <Text
+                    style={
+                      DATE_COLUMNS.has(props.columns[i])
+                        ? { whiteSpace: 'nowrap' }
+                        : { overflowWrap: 'break-word' }
+                    }
+                  >
+                    {value}
+                  </Text>
+                </Cell>
+              ))}
+            </Row>
+          ))}
+        </TableBody>
+      </TableRoot>
+    </Box>
   );
 }
 
@@ -382,9 +524,10 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
       ) : null;
     case 'BUFFERED':
       return (
-        <section aria-labelledby="gca-frame">
-          <h2 id="gca-frame">Your request is being completed</h2>
-          <p>Priority assignment in progress — check back in ~10 minutes.</p>
+        <FrameSection title="Your request is being completed">
+          <Text as="p">
+            Priority assignment in progress — check back in ~10 minutes.
+          </Text>
           {s.buffer ? (
             <Facts
               rows={[
@@ -398,70 +541,60 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
               ]}
             />
           ) : null}
-        </section>
+        </FrameSection>
       );
     case 'PENDING_ADMIN':
       return (
-        <section aria-labelledby="gca-frame">
-          <h2 id="gca-frame">Waiting for an administrator</h2>
+        <FrameSection title="Waiting for an administrator">
           {s.request ? (
             <Facts
               rows={[
                 ['Submitted on', day(s.request.createdAt)],
-                ['Duration', s.request.durationCode],
+                ['Duration', durationLabel(s, s.request.durationCode)],
                 ['Directory result', s.request.dirReason ?? ''],
                 ['Organizational unit', s.request.escalation?.orgUnit ?? ''],
                 ['Project', s.request.escalation?.project ?? ''],
                 ['Justification', s.request.escalation?.reason ?? ''],
                 ...Object.entries(s.request.answers).map(
-                  ([k, v]) => [k, v] as [string, ReactNode],
+                  ([k, v]) => [questionLabel(s, k), v] as [string, ReactNode],
                 ),
               ]}
             />
           ) : null}
-          <p>
-            {plural(s.counts.requests, 'request')},{' '}
-            {plural(s.counts.rejections, 'rejection')}
-          </p>
-        </section>
+          <Text as="p">
+            {`${plural(s.counts.requests, 'request')}, ${plural(
+              s.counts.rejections,
+              'rejection',
+            )}`}
+          </Text>
+        </FrameSection>
       );
     case 'REJECTED':
       return (
-        <section aria-labelledby="gca-frame">
-          <h2 id="gca-frame">Your last request was rejected</h2>
-          <table>
-            <caption>Past rejections</caption>
-            <thead>
-              <tr>
-                <th scope="col">Date</th>
-                <th scope="col">Your justification</th>
-                <th scope="col">Administrator</th>
-                <th scope="col">Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {s.rejections.map((r, i) => (
-                <tr key={i}>
-                  <td>{day(r.decidedAt)}</td>
-                  <td>{r.escalationReason}</td>
-                  <td>{r.decidedBy}</td>
-                  <td>{r.reason}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <h3>Submit a new request</h3>
+        <FrameSection title="Your last request was rejected">
+          <History
+            title="Past rejections"
+            columns={['Date', 'Your justification', 'Administrator', 'Reason']}
+            rows={s.rejections.map(r => [
+              day(r.decidedAt),
+              r.escalationReason,
+              r.decidedBy,
+              r.reason,
+            ])}
+          />
+          <Text as="h3" variant="body-large" weight="bold">
+            Submit a new request
+          </Text>
           <RequestWizard status={s} act={act} api={api} from={s.request} />
-        </section>
+        </FrameSection>
       );
     case 'WAITING_LIST':
       return (
-        <section aria-labelledby="gca-frame">
-          <h2 id="gca-frame">Pool exhausted</h2>
-          <p>
+        <FrameSection title="Pool exhausted">
+          <Text as="p">
             You are on the waiting list: a license is assigned as soon as a seat
             is free.
-          </p>
+          </Text>
           {s.queue ? (
             <Facts
               rows={[
@@ -471,50 +604,58 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
               ]}
             />
           ) : null}
-          <button type="button" onClick={() => act(() => api.leaveQueue())}>
+          <ActionButton
+            variant="secondary"
+            onPress={() => act(() => api.leaveQueue())}
+          >
             Leave the waiting list
-          </button>
-        </section>
+          </ActionButton>
+        </FrameSection>
       );
     case 'DIRECTORY_KO':
       return (
-        <section aria-labelledby="gca-frame">
-          <h2 id="gca-frame">Your request cannot be approved automatically</h2>
+        <FrameSection title="Your request cannot be approved automatically">
           {s.request ? (
             <>
-              <p>{s.request.dirReason}</p>
-              <p>
-                Reason code: <code>{s.request.dirReasonCode}</code>
-              </p>
+              <Text as="p">{s.request.dirReason}</Text>
+              {s.request.dirReasonCode ? (
+                <Text as="p" variant="body-small" color="secondary">
+                  {`For support: ${s.request.dirReasonCode}`}
+                </Text>
+              ) : null}
               <EscalationForm requestId={s.request.id} act={act} api={api} />
-              <button
-                type="button"
-                onClick={() => act(() => api.withdraw(s.request!.id))}
+              <ActionButton
+                variant="secondary"
+                onPress={() => act(() => api.withdraw(s.request!.id))}
               >
                 Withdraw
-              </button>
+              </ActionButton>
             </>
           ) : null}
-        </section>
+        </FrameSection>
       );
     default:
       return (
-        <section aria-labelledby="gca-frame">
-          <h2 id="gca-frame">Request a license</h2>
+        <FrameSection title="Request a license">
           {s.pool?.exhausted ? (
-            <p role="note">
-              Pool exhausted — your request will join the waiting list at
-              position #{s.pool.nextPosition}.
-            </p>
+            <Alert
+              role="note"
+              status="warning"
+              icon
+              title={`Pool exhausted — your request will join the waiting list at position #${s.pool.nextPosition}.`}
+            />
           ) : null}
-          {s.lastFailure ? <p>{s.lastFailure}</p> : null}
+          {s.lastFailure ? <Text as="p">{s.lastFailure}</Text> : null}
           <DraftOrWizard status={s} now={props.now} act={act} api={api} />
-        </section>
+        </FrameSection>
       );
   }
 }
 
-type Actions = Omit<GcaLicenseManagerApi, 'getStatus'>;
+type Actions = Pick<
+  GcaLicenseManagerApi,
+  'createRequest' | 'submit' | 'escalate' | 'withdraw' | 'leaveQueue' | 'renew'
+>;
 
 /** New request: Submit for a draft validated and still valid, else the check again from the draft, else the wizard. */
 function DraftOrWizard(props: {
@@ -527,28 +668,35 @@ function DraftOrWizard(props: {
   const draft = s.request?.status === 'DRAFT' ? s.request : undefined;
   if (!draft) return <RequestWizard status={s} act={act} api={api} />;
   const withdraw = (
-    <button type="button" onClick={() => act(() => api.withdraw(draft.id))}>
+    <ActionButton
+      variant="secondary"
+      onPress={() => act(() => api.withdraw(draft.id))}
+    >
       Withdraw
-    </button>
+    </ActionButton>
   );
   if (isValidated(draft, props.now))
     return (
       <>
-        <p>The directory validated your request: you can submit it.</p>
-        <button type="button" onClick={() => act(() => api.submit(draft.id))}>
-          Submit my request
-        </button>{' '}
-        {withdraw}
+        <Text as="p">
+          The directory validated your request: you can submit it.
+        </Text>
+        <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+          <ActionButton onPress={() => act(() => api.submit(draft.id))}>
+            Submit my request
+          </ActionButton>
+          {withdraw}
+        </Flex>
       </>
     );
   // Review LOT-002 finding 2: not validated (directory unavailable) or too old: check again from the draft.
   return (
     <>
-      <p>
+      <Text as="p">
         {draft.dirOutcome === 'OK'
           ? 'The directory validation has expired: please check your eligibility again.'
           : draft.dirReason ?? 'Your eligibility has not been checked yet.'}
-      </p>
+      </Text>
       <RequestWizard status={s} act={act} api={api} from={draft} />
       {withdraw}
     </>
@@ -580,7 +728,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
   }>();
   const [busy, setBusy] = useState(false);
   // The result of an action takes the focus, so a screen reader reads it and the keyboard starts from it (#18).
-  const result = useRef<HTMLParagraphElement>(null);
+  const result = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!busy) result.current?.focus();
   }, [busy, notice, actionError]);
@@ -613,83 +761,111 @@ export function MyLicensePage(props: { now?: () => Date }) {
   let body: ReactNode;
   if (loadError) {
     body = (
-      <div role="alert">
-        <p>
-          Your license status could not be loaded ({loadError.code}):{' '}
-          {loadError.message}
-        </p>
-        <button type="button" onClick={() => load()}>
-          Retry
-        </button>
-      </div>
+      <Alert
+        role="alert"
+        status="danger"
+        icon
+        title={`Your license status could not be loaded (${loadError.code}): ${loadError.message}`}
+        customActions={
+          <Button size="small" variant="secondary" onPress={() => load()}>
+            Retry
+          </Button>
+        }
+      />
     );
   } else if (!status) {
-    body = <p aria-busy="true">Loading your license status…</p>;
+    body = (
+      <Text as="p" aria-busy="true">
+        Loading your license status…
+      </Text>
+    );
   } else {
     body = (
-      <div aria-busy={busy}>
+      <Flex direction="column" gap="4" aria-busy={busy}>
         {notice ? (
-          <p role="status" tabIndex={-1} ref={result}>
-            {notice}
-          </p>
+          <Alert
+            role="status"
+            status="success"
+            icon
+            tabIndex={-1}
+            ref={result}
+            title={notice}
+          />
         ) : null}
         {actionError ? (
-          <p role="alert" tabIndex={-1} ref={result}>
-            The action failed ({actionError.code}): {actionError.message}
-          </p>
+          <Alert
+            role="alert"
+            status="danger"
+            icon
+            tabIndex={-1}
+            ref={result}
+            title={`The action failed (${actionError.code}): ${actionError.message}`}
+          />
         ) : null}
-        <StepTracker steps={status.steps} />
-        {/* Every control is disabled while an action runs: no second click, no other action meanwhile (#18). */}
-        <fieldset
-          disabled={busy}
-          style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}
-        >
-          <Frame status={status} now={now()} act={act} api={api} />
-        </fieldset>
+        <Grid.Root columns={{ initial: '1', md: '3' }} gap="4">
+          <Grid.Item>
+            <Card>
+              <CardBody>
+                <StepTracker steps={status.steps} />
+              </CardBody>
+            </Card>
+          </Grid.Item>
+          <Grid.Item colSpan={{ initial: '1', md: '2' }}>
+            {/* Every control is disabled while an action runs: no second click, no other action meanwhile (#18). */}
+            <fieldset
+              disabled={busy}
+              style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}
+            >
+              <Busy.Provider value={busy}>
+                <Frame status={status} now={now()} act={act} api={api} />
+              </Busy.Provider>
+            </fieldset>
+          </Grid.Item>
+        </Grid.Root>
         {!status.activeLicense && status.previousLicenses.length > 0 ? (
-          <table>
-            <caption>Previous licenses</caption>
-            <thead>
-              <tr>
-                <th scope="col">Start</th>
-                <th scope="col">End</th>
-                <th scope="col">Duration</th>
-                <th scope="col">End reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {status.previousLicenses.map((p, i) => (
-                <tr key={i}>
-                  <td>{day(p.assignedAt)}</td>
-                  <td>{day(p.endedAt)}</td>
-                  <td>{p.durationCode}</td>
-                  <td>{END_REASONS[p.endReason] ?? p.endReason}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <History
+            title="Previous licenses"
+            columns={['Start', 'End', 'Duration', 'End reason']}
+            rows={status.previousLicenses.map(p => [
+              day(p.assignedAt),
+              day(p.endedAt),
+              durationLabel(status, p.durationCode),
+              END_REASONS[p.endReason] ?? p.endReason,
+            ])}
+          />
         ) : null}
         <Links links={status.links} keys={['userGuide', 'help', 'support']} />
-      </div>
+      </Flex>
     );
   }
 
   return (
     <main>
-      <header>
-        <h1>My license</h1>
-        {status ? (
-          <>
-            <span>
-              {status.pool
-                ? `${status.pool.assigned} / ${status.pool.total} seats assigned`
-                : 'Seat counters unavailable'}
-            </span>{' '}
-            <ShadowModeBadge shadowMode={status.shadowMode} />
-          </>
-        ) : null}
-      </header>
-      {body}
+      <Container pt="4" pb="6" style={READABLE_ERRORS}>
+        <Flex direction="column" gap="4">
+          <Flex
+            align="center"
+            justify="between"
+            gap="3"
+            style={{ flexWrap: 'wrap' }}
+          >
+            <Text as="h1" variant="title-medium" weight="bold">
+              My license
+            </Text>
+            {status ? (
+              <Flex align="center" gap="3" style={{ flexWrap: 'wrap' }}>
+                <Text color="secondary">
+                  {status.pool
+                    ? `${status.pool.assigned} / ${status.pool.total} seats assigned`
+                    : 'Seat counters unavailable'}
+                </Text>
+                <ShadowModeBadge shadowMode={status.shadowMode} />
+              </Flex>
+            ) : null}
+          </Flex>
+          {body}
+        </Flex>
+      </Container>
     </main>
   );
 }

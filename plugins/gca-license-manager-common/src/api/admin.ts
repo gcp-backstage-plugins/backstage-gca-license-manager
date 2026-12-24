@@ -53,6 +53,8 @@ export interface AllowedCode {
   addedAt: string;
   /** Active licenses whose holder's code this is. */
   activeLicenses: number;
+  /** Waiting and delayed requests checked with this code. */
+  waitingRequests: number;
   /** Seeded by the simulator and not counted by this setup: add it again to make it count. */
   ignored: boolean;
 }
@@ -88,6 +90,19 @@ export interface RemovedCode {
 export interface RemoveCodesResult {
   removed: RemovedCode[];
   notFound: string[];
+}
+
+/**
+ * `GET /v1/admin/capabilities`: what the signed-in user may administer, so that the interface offers only that. It
+ * grants nothing: every route checks its own permission.
+ */
+export interface AdminCapabilities {
+  /** Names of the administration permissions the user holds; empty for everybody else. */
+  permissions: string[];
+  /** What the policy calls the eligibility code (`policy.eligibility.codeLabel`). */
+  codeLabel: string;
+  /** Told to administrators only, as on `GET /v1/me/status`: `false` for the others. */
+  shadowMode: boolean;
 }
 
 /** Largest page of waiting requests. */
