@@ -1031,6 +1031,38 @@ describe('MyLicensePage', () => {
     ).toBeInTheDocument();
   });
 
+  it('DIRECTORY_KO: a check that cannot be used anymore asks for a new one, not for a corrected record', async () => {
+    await render(
+      api(
+        status({
+          state: 'DIRECTORY_KO',
+          request: {
+            id: 5,
+            status: 'DIRECTORY_KO',
+            createdAt: '2030-03-10T08:00:00Z',
+            durationCode: '1M',
+            answers: {},
+            trainingAck: false,
+            dirReasonCode: 'CODE_NOT_ALLOWED',
+            dirReason: 'Your account status is inactive.',
+            canEscalate: false,
+            escalationBlocked: 'new-check',
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    expect(
+      screen.getByText(/the last check cannot be used anymore/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/directory record corrected/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Escalate' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Withdraw' }),
+    ).toBeInTheDocument();
+  });
+
   it('DIRECTORY_KO: escalates with the organizational unit, the project and the justification', async () => {
     const escalate = jest.fn(async () => ({
       requestId: 5,

@@ -96,6 +96,7 @@ gcaLicenseManager:
     eligibility:
       codeLabel: 'Eligibility code'
       codePattern: '^[A-Za-z0-9]{4,16}$'
+      # Another status only refuses the automatic approval; absent or INACTIVE also rules out an exception.
       allowedAccountStatuses: ['ACTIVE']
       allowedBusinessUnits: [] # empty = every business unit
       requireTrainingAttestation: true

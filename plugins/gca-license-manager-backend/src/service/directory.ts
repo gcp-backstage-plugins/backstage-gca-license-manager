@@ -17,6 +17,7 @@ import {
   isGcpCoreError,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { DirectoryProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { CATALOG_SOURCE } from './checkSource';
 import { withoutAddresses } from './logText';
 
 export class DirectoryUnavailableError extends Error {
@@ -105,6 +106,31 @@ export function directoryActivity(
   return isAllowedAccountStatus(s, allowedStatuses)
     ? 'active'
     : 'inactive';
+}
+
+/**
+ * How a source names an inactive account: the status `INACTIVE`, whatever the case. gcp-core's sources give it for
+ * their own `inactive`; a directory module of your own answers it. Any other status that is not allowed (`ON_LEAVE`)
+ * refuses the automatic approval and is no departure.
+ */
+const INACTIVE_STATUS = 'INACTIVE';
+
+/**
+ * What a directory answer says that no administrator overrides (decisions approvals.inactive-account and
+ * directory.confirmed-leaver): the account is absent, or the source names it inactive. gcp-core's catalog proves
+ * neither. An outage gives no answer to read.
+ */
+export function departure(
+  account: { status?: string } | null,
+  source: string,
+  allowedStatuses: string[],
+): 'absent' | 'inactive' | undefined {
+  if (source === CATALOG_SOURCE) return undefined;
+  if (!account) return 'absent';
+  return account.status?.trim().toUpperCase() === INACTIVE_STATUS &&
+    directoryActivity(account.status, allowedStatuses) === 'inactive'
+    ? 'inactive'
+    : undefined;
 }
 
 function simulatedStatus(email: string, status: string): string {

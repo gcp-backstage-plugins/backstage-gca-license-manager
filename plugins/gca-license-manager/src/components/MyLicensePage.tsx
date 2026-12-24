@@ -626,9 +626,9 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
               {s.request.canEscalate === false ? (
                 <>
                   <Text as="p">
-                    This request cannot be sent to an administrator. Have your
-                    directory record corrected, then check your eligibility
-                    again.
+                    {s.request.escalationBlocked === 'new-check'
+                      ? 'Check your eligibility again: the last check cannot be used anymore.'
+                      : 'This request cannot be sent to an administrator. Have your directory record corrected, then check your eligibility again.'}
                   </Text>
                   <RequestWizard
                     status={s}

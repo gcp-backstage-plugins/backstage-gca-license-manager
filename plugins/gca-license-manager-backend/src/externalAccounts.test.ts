@@ -12,6 +12,7 @@ import {
   OTHER,
   StartOptions,
   startPlugin,
+  CHECKED,
 } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
@@ -113,7 +114,7 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
       .map(c => String(c[0]))
       .filter(m => m.includes(setting));
 
-  it('refuses an address a pattern matches, without asking the directory', async () => {
+  it('refuses an address a pattern matches, after asking the directory', async () => {
     const { post } = await start(
       accounts({ externalEmailPatterns: ['*.contract@*', 'JANE.*@*'] }),
     );
@@ -122,7 +123,7 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
       outcome: 'DIRECTORY_KO',
       message: EXTERNAL_MESSAGE,
     });
-    expect(directory.state.lookups).toEqual([]);
+    expect(directory.state.lookups).toEqual([ME]);
     const row = await stored();
     expect(row).toMatchObject({
       dir_reason_code: 'EXTERNAL_ACCOUNT',
@@ -131,6 +132,9 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
     expect(row.dir_snapshot_json).toEqual({
       isExternal: true,
       externalBy: ['policy.accounts.externalEmailPatterns[1]'],
+      status: 'ACTIVE',
+      eligibilityCode: 'ENG1',
+      at: expect.any(String),
     });
   });
 
@@ -369,6 +373,7 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
       .insert({
         user_email: ME,
         status: 'DIRECTORY_KO',
+        ...CHECKED,
         duration_code: '1M',
         dir_outcome: 'FUNCTIONAL_KO',
       })
@@ -380,7 +385,39 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
     expect(text).toContain('Setting: policy.accounts.externalEmailPatterns[0]');
   });
 
-  it('does not take a refusal on the address for an answer of the directory', async () => {
+  it('takes a waiting external account the directory lost off the list, for good', async () => {
+    const plugin = await start(
+      accounts({ externalEmailPatterns: ['john.*@*'] }),
+    );
+    const [{ id }] = await db
+      .knex('license_requests')
+      .insert({
+        user_email: OTHER,
+        status: 'QUEUED',
+        duration_code: '1M',
+        dir_outcome: 'OK',
+        training_ack: true,
+        queued_at: new Date(Date.UTC(2030, 0, 1)),
+      })
+      .returning('id');
+    await db.knex('queue_entries').insert({
+      request_id: id,
+      user_email: OTHER,
+      priority: 0,
+      enqueued_at: new Date(Date.UTC(2030, 0, 1)),
+    });
+    directory.state.gone.add(OTHER);
+    await plugin.run('queue');
+    await plugin.settled();
+    expect(await stored(OTHER)).toMatchObject({
+      status: 'DIRECTORY_KO',
+      dir_reason_code: 'ACCOUNT_NOT_FOUND',
+    });
+    const me = await plugin.get('/me/status', OTHER);
+    expect(me.body.request).toMatchObject({ canEscalate: false });
+  });
+
+  it('waits for the directory for an external address too', async () => {
     const plugin = await start(
       accounts({ externalEmailPatterns: ['john.*@*'] }),
     );
@@ -407,7 +444,7 @@ describeWithDatabase('external accounts (PostgreSQL 16)', () => {
     directory.state.down = true;
     await plugin.run('queue');
     await plugin.settled();
-    expect(await stored(OTHER)).toMatchObject({ status: 'DIRECTORY_KO' });
+    expect(await stored(OTHER)).toMatchObject({ status: 'QUEUED' });
     expect(
       await db.knex('queue_entries').where({ user_email: ME }).first(),
     ).toMatchObject({ status: 'WAITING', check_failed_at: null });

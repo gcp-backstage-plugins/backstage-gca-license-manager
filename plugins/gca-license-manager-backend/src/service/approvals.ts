@@ -24,8 +24,8 @@ import type {
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
 import type { LoggerService } from '@backstage/backend-plugin-api';
-import { CATALOG_SOURCE } from './checkSource';
 import {
+  departure,
   directoryActivity,
   DirectoryUnavailableError,
   lookupWithTimeout,
@@ -365,23 +365,15 @@ export class ApprovalsService {
   }
 
   /**
-   * A look at the directory before an approval: an account it does not know or names inactive is a confirmed leaver
-   * (decision directory.confirmed-leaver), and no approval gives it a license; in catalog mode absence proves nothing.
-   * An address that was external at the request was not looked up then, and is not now. Returns what the audit entry
-   * records, and whether the account is external today.
+   * A look at the directory before an approval, for every account, external ones too: one it does not know or names
+   * inactive is a confirmed leaver, and no approval gives it a license (`departure`; in catalog mode nothing is).
+   * Returns what the audit entry records, and whether the account is external today.
    */
   private async accountStillThere(
     request: Row,
   ): Promise<{ directory: string; external: boolean }> {
     const { config, directorySource } = this.options;
     const email: string = request.user_email;
-    const byAddress = this.isExternalAccount(email);
-    if (
-      byAddress &&
-      request.dir_reason_code === 'EXTERNAL_ACCOUNT' &&
-      !request.dir_snapshot_json
-    )
-      return { directory: 'not-asked', external: true };
     let account;
     try {
       account = await this.lookup(email);
@@ -392,23 +384,21 @@ export class ApprovalsService {
         'the directory is unavailable: nothing was decided, try again in a few minutes',
       );
     }
-    if (!account) {
-      if (directorySource === CATALOG_SOURCE)
-        return { directory: 'absent', external: byAddress };
+    const allowed = config.policy.eligibility.allowedAccountStatuses;
+    const gone = departure(account, directorySource, allowed);
+    if (gone === 'absent')
       throw conflict(
         'the directory does not know this account: it cannot be approved, reject the request instead',
       );
-    }
-    const activity = directoryActivity(
-      account.status,
-      config.policy.eligibility.allowedAccountStatuses,
-    );
-    if (activity === 'inactive')
+    if (gone === 'inactive')
       throw conflict(
-        'the directory says this account is not active: it cannot be approved, reject the request instead',
+        'the directory says this account is inactive: it cannot be approved, reject the request instead',
       );
+    if (!account)
+      return { directory: 'absent', external: this.isExternalAccount(email) };
+    const activity = directoryActivity(account.status, allowed);
     return {
-      directory: activity,
+      directory: activity === 'inactive' ? 'status-not-allowed' : activity,
       external: this.isExternalAccount(email, account),
     };
   }

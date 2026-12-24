@@ -40,6 +40,12 @@ export const GROUP = 'gca-users@example.com';
 export const ORDER = 'billingAccounts/BA/orders/order-1';
 const BASE = '/api/gca-license-manager/v1';
 export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
+/** The columns of a request row that the fake directory checked. */
+export const CHECKED = {
+  dir_provider: 'gcp-core:hr-system',
+  dir_provider_at: new Date('2030-01-01T00:00:00Z'),
+  dir_checked_at: new Date('2030-01-01T00:00:00Z'),
+};
 
 /** The Consumer Procurement REST API: one order, five seats unless changed. */
 export function fakeGoogle() {

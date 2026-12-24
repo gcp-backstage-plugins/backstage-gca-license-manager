@@ -98,6 +98,221 @@ describeWithDatabase('escalation of a person who left (PostgreSQL 16)', () => {
     expect((await escalate(plugin, res.requestId)).status).toBe(200);
   });
 
+  const onLeave = (p: Plugin) =>
+    p.directory.attributesOf.set(OTHER, { status: 'ON_LEAVE' });
+  const external = {
+    policy: { accounts: { externalEmailSuffix: 'roe' } },
+  };
+  const approvedAudit = async () =>
+    (await db.knex('gca_audit_log').where({ action: 'request.approve' }))[0];
+  const restart = async (options: Parameters<typeof start>[0]) => {
+    await started.pop()!.stop();
+    return start(options);
+  };
+
+  describe('an external address, always looked up', () => {
+    it.each([
+      ['not found', gone],
+      ['inactive', inactive],
+    ])('is blocked like anybody else when %s', async (_name, change) => {
+      const plugin = await start(external);
+      change(plugin);
+      const res = await check(plugin);
+      expect(res.message).toMatch(/directory record corrected/);
+      expect(res.message).not.toMatch(/can escalate/);
+      expect(await shown(plugin)).toMatchObject({ canEscalate: false });
+      expect((await escalate(plugin, res.requestId)).status).toBe(409);
+      await plugin.settled();
+      expect(plugin.state.sent).toEqual([]);
+    });
+
+    it('is never approved automatically when active: an administrator decides', async () => {
+      const plugin = await start(external);
+      const res = await check(plugin);
+      expect(res).toMatchObject({ outcome: 'DIRECTORY_KO' });
+      expect(plugin.directory.lookups).toContain(OTHER);
+      expect(await shown(plugin)).toMatchObject({
+        dirReasonCode: 'EXTERNAL_ACCOUNT',
+        canEscalate: true,
+      });
+      expect((await escalate(plugin, res.requestId)).status).toBe(200);
+      expect((await plugin.approve(res.requestId)).status).toBe(200);
+      expect(await approvedAudit()).toMatchObject({
+        details_json: { directory: 'active' },
+      });
+    });
+
+    it('waits out an outage, never reading it as absent', async () => {
+      const plugin = await start(external);
+      plugin.directory.down = true;
+      expect(await check(plugin)).toMatchObject({
+        outcome: 'DIRECTORY_UNAVAILABLE',
+      });
+      expect(await shown(plugin)).toMatchObject({ canEscalate: false });
+    });
+
+    it('is not approved once the directory lost it', async () => {
+      const plugin = await start(external);
+      const { requestId } = await check(plugin);
+      await escalate(plugin, requestId);
+      gone(plugin);
+      const res = await plugin.approve(requestId);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toMatch(/does not know this account/);
+    });
+
+    it('is not blocked by its absence from a catalog', async () => {
+      const plugin = await start({ ...external, directoryId: 'catalog' });
+      gone(plugin);
+      const { requestId } = await check(plugin);
+      expect(await shown(plugin)).toMatchObject({
+        dirReasonCode: 'EXTERNAL_ACCOUNT',
+        canEscalate: true,
+      });
+      expect((await escalate(plugin, requestId)).status).toBe(200);
+      expect((await plugin.approve(requestId)).status).toBe(200);
+    });
+  });
+
+  describe('a status that is not allowed, such as a leave', () => {
+    it.each([
+      ['a real directory', undefined, 'ON_LEAVE'],
+      ['a catalog', 'catalog', 'ON_LEAVE'],
+      ['a catalog, whatever the status says', 'catalog', 'INACTIVE'],
+    ])(
+      'is no departure in %s: escalation, then approval',
+      async (_name, directoryId, status) => {
+        const plugin = await start({ directoryId });
+        plugin.directory.attributesOf.set(OTHER, { status });
+        const res = await check(plugin);
+        expect(res.outcome).toBe('DIRECTORY_KO');
+        expect(res.message).toContain(status);
+        expect(res.message).toMatch(/can escalate/);
+        expect(res.message).not.toMatch(/record corrected/);
+        expect(await shown(plugin)).toMatchObject({ canEscalate: true });
+        expect((await escalate(plugin, res.requestId)).status).toBe(200);
+        const detail = await plugin.get(`/admin/approvals/${res.requestId}`);
+        expect(detail.body.directory).toMatchObject({
+          status,
+          reason: expect.stringMatching(/administrator/),
+        });
+        expect((await plugin.approve(res.requestId)).status).toBe(200);
+        expect(await approvedAudit()).toMatchObject({
+          details_json: { directory: 'status-not-allowed' },
+        });
+      },
+    );
+
+    it('is said to be a departure only when the source says inactive', async () => {
+      const plugin = await start();
+      onLeave(plugin);
+      inactive(plugin);
+      const res = await check(plugin);
+      expect(res.message).toMatch(/record corrected/);
+      expect(await shown(plugin)).toMatchObject({ canEscalate: false });
+    });
+  });
+
+  describe('the lookup at the escalation', () => {
+    it.each([
+      ['left', gone, 'ACCOUNT_NOT_FOUND'],
+      ['became inactive', inactive, 'ACCOUNT_STATUS'],
+    ])(
+      'refuses who %s since the check, and says so from then on',
+      async (_name, change, reasonCode) => {
+        const plugin = await start();
+        plugin.directory.noCode.add(OTHER);
+        const { requestId } = await check(plugin);
+        change(plugin);
+        const res = await escalate(plugin, requestId);
+        expect(res.status).toBe(409);
+        expect(res.body.error.message).toMatch(/directory record corrected/);
+        expect(await shown(plugin)).toMatchObject({
+          status: 'DIRECTORY_KO',
+          dirReasonCode: reasonCode,
+          canEscalate: false,
+        });
+        await plugin.settled();
+        expect(plugin.state.sent).toEqual([]);
+      },
+    );
+
+    it('asks to try again during an outage, and changes nothing', async () => {
+      const plugin = await start();
+      plugin.directory.noCode.add(OTHER);
+      const { requestId } = await check(plugin);
+      const before = await row(requestId);
+      plugin.directory.down = true;
+      const res = await escalate(plugin, requestId);
+      expect(res.status).toBe(503);
+      expect(res.body.error.message).toMatch(/try again/);
+      expect(await row(requestId)).toEqual(before);
+      plugin.directory.down = false;
+      expect((await escalate(plugin, requestId)).status).toBe(200);
+    });
+
+    it('counts a check recorded while the escalation was on its way', async () => {
+      const plugin = await start();
+      plugin.directory.noCode.add(OTHER);
+      const { requestId } = await check(plugin);
+      // Another worker holds the row with a newer verdict, not yet committed.
+      const other = await db.knex.transaction();
+      await other('license_requests')
+        .where({ id: requestId })
+        .update({ dir_reason_code: 'ACCOUNT_NOT_FOUND' });
+      const answer = escalate(plugin, requestId).then(r => r);
+      for (;;) {
+        const { rows } = await db.knex.raw(
+          "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+        );
+        if (rows[0].n > 0) break;
+        await new Promise(r => setImmediate(r));
+      }
+      await other.commit();
+      expect((await answer).status).toBe(409);
+    });
+  });
+
+  describe('the directory that made the check', () => {
+    const simulated = { directoryId: 'simulated' };
+
+    it('lets a simulated check be escalated while nothing is written', async () => {
+      const plugin = await start({ ...simulated, shadow: true });
+      gone(plugin);
+      const { requestId } = await check(plugin);
+      expect(await shown(plugin)).toMatchObject({ canEscalate: true });
+      expect((await escalate(plugin, requestId)).status).toBe(200);
+    });
+
+    it('asks for a new check of one the simulator made, once live', async () => {
+      const first = await start({ ...simulated, shadow: true });
+      first.directory.noCode.add(OTHER);
+      const { requestId } = await check(first);
+      const plugin = await restart({});
+      expect(await shown(plugin)).toMatchObject({
+        canEscalate: false,
+        escalationBlocked: 'new-check',
+      });
+      const res = await escalate(plugin, requestId);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toMatch(/check your eligibility again/);
+      plugin.directory.noCode.add(OTHER);
+      await check(plugin);
+      expect((await escalate(plugin, requestId)).status).toBe(200);
+    });
+
+    it('reads a departure by the directory that answered, not by the current one', async () => {
+      const first = await start();
+      gone(first);
+      await check(first);
+      const plugin = await restart({ directoryId: 'catalog' });
+      expect(await shown(plugin)).toMatchObject({
+        canEscalate: false,
+        escalationBlocked: 'record',
+      });
+    });
+  });
+
   it('never reads an outage or a missing status as inactive', async () => {
     const plugin = await start();
     plugin.directory.noStatus.add(OTHER);
@@ -185,7 +400,7 @@ describeWithDatabase('external since the request (PostgreSQL 16)', () => {
     expect((await plugin.approve(id)).status).toBe(409);
     plugin.directory.inactive.add(OTHER);
     const res = await plugin.approve(id, acknowledged);
-    expect(res.body.error.message).toMatch(/not active/);
+    expect(res.body.error.message).toMatch(/is inactive/);
   });
 
   it('asks nothing of who was external already', async () => {

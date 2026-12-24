@@ -159,6 +159,11 @@ export interface MeStatus {
     dirValidUntil?: string | null;
     /** Whether the user may escalate this request: the server's answer, not to be derived from the reason. */
     canEscalate?: boolean;
+    /**
+     * Why a refused request cannot be escalated: `record`, the directory says the person is absent or inactive;
+     * `new-check`, the check cannot be used anymore. `null` or absent: nothing blocks it.
+     */
+    escalationBlocked?: 'record' | 'new-check' | null;
     escalation: {
       orgUnit: string | null;
       project: string | null;

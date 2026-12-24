@@ -292,7 +292,7 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
       [
         'inactive',
         (p: Plugin) => p.directory.inactive.add(OTHER),
-        /not active/,
+        /is inactive/,
       ],
     ])('refuses an account %s since', async (_name, change, message) => {
       const plugin = await start();
@@ -319,15 +319,6 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
       const plugin = await start();
       const id = await plugin.escalate();
       plugin.directory.noStatus.add(OTHER);
-      expect((await plugin.approve(id)).status).toBe(200);
-    });
-
-    it('does not ask the directory about an external address', async () => {
-      const plugin = await start({
-        policy: { accounts: { externalEmailSuffix: 'roe' } },
-      });
-      const id = await plugin.escalate();
-      plugin.directory.gone.add(OTHER);
       expect((await plugin.approve(id)).status).toBe(200);
     });
   });

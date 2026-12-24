@@ -111,6 +111,11 @@ Whatever the source:
   `ACTIVE` in `policy.eligibility.allowedAccountStatuses`). An attribute named by `fieldMapping.status` (by default one
   called `status`) replaces `ACTIVE` and unknown, never `INACTIVE`: an account the source says has left stays inactive.
   Statuses are compared without case.
+- **Departed or only not allowed**: a person is a departure only when a real directory does not find them or answers
+  `INACTIVE` (the source's own `inactive`; a directory module of your own names it with the status `INACTIVE`). Any
+  other status that `allowedAccountStatuses` does not list (`ON_LEAVE`) only refuses the automatic approval: the person
+  can escalate and an administrator can approve. So list every departure in the source's `inactiveValues`: a status
+  such as `TERMINATED` that the source does not turn into `inactive` can still be approved by an administrator.
 - **One value per attribute**: an LDAP attribute that holds several values (`employeeType` may) reads as missing. With
   `http` and `google-workspace`, a list is not read, even a list of one item (a Workspace path may pick `primary`).
 - **An account not found is a confirmed leaver** for `http`, `ldap` and `google-workspace`, so the account the backend
@@ -333,6 +338,13 @@ and ask the operator** how the organization marks external accounts, on the addr
 account is external as soon as **one** pattern or **one** rule matches. With nothing set, only a directory flag named
 `isExternal` is read.
 
+> **Before going live: your external people must be in the directory.** With `http`, `ldap`, `google-workspace` or a
+> directory module of your own, external people are looked up like anybody else, at the request, at the escalation and
+> at the approval: one the directory does not find, or names inactive, is **blocked** and no administrator can give
+> them a license. If your contractors are not in the directory, add them there first (or they can get no license).
+> gcp-core's `catalog` mode blocks nobody for being absent. An external person who is present and active is still never
+> approved automatically.
+
 ```yaml
 gcaLicenseManager:
   policy:
@@ -487,11 +499,14 @@ A person refused by the directory check can ask for an exception; the request th
 with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
 
 **Who cannot ask**: a person a real directory (HTTP API, LDAP, Google Workspace, or a directory module of your own)
-does not find or names inactive. `POST .../v1/me/requests/<id>/escalate` answers `409`, no administrator is told, and
-_My License_ asks them to have their directory record corrected, then check again. `GET .../v1/me/status` says it in
-`request.canEscalate`. In gcp-core's `catalog` mode absence proves nothing: they can escalate. A directory that cannot
-answer, or an account without a status, is never read as inactive. An address with the external suffix is not looked
-up, so this rule does not reach it.
+does not find or names inactive, external people included. The directory is asked again at the escalation:
+`POST .../v1/me/requests/<id>/escalate` answers `409` for such a person, no administrator is told, and _My License_ asks
+them to have their directory record corrected, then check again; it answers `503` while the directory cannot answer,
+with nothing changed. Once live, a check the simulator made cannot be escalated either: the person checks again.
+`GET .../v1/me/status` says it in `request.canEscalate`, and why in `request.escalationBlocked` (`record` or
+`new-check`). Any other refusal can be escalated, a status that is not allowed (`ON_LEAVE`) included. In gcp-core's
+`catalog` mode neither absence nor a status proves a departure. A directory that cannot answer is never read as absent
+or inactive.
 
 - `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
   `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
@@ -518,10 +533,11 @@ up, so this rule does not reach it.
   decision is recorded and the next `buffer-retry` run grants the license, so keep that job enabled). The requester
   gets `licenseAssigned` when the license is active at once, else `requestApproved` then `licenseAssigned`. An approved
   request is not checked against the eligibility rules again.
-- The approval replaces the eligibility check, not the existence of the account: the directory is asked once. It answers
-  `409` for an account the directory does not know or names inactive (not for an absent account in gcp-core's `catalog`
-  mode, where absence proves nothing), and `503` while the directory is unavailable: the request keeps waiting, try again later. An address that was
-  external when the request was made is not looked up.
+- The approval replaces the eligibility check, not the existence of the account: the directory is asked once, for
+  external people too. It answers `409` for an account the directory does not know or names inactive (neither in
+  gcp-core's `catalog` mode, where nothing proves a departure), and `503` while the directory is unavailable: the request
+  keeps waiting, try again later. The audit entry records what was found in `directory`: `active`,
+  `status-not-allowed`, `unknown` (no status) or `absent` (`catalog` only).
 - An account that is external now, by the directory or by your address patterns, and was not when the request was made:
   each approval of it must say `"acknowledgeExternal": true`, else `409` (`error.details.reason:
 external-since-request`); the audit entry records it. `GET .../v1/admin/approvals/<id>` says so beforehand in
