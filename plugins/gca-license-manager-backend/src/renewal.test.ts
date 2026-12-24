@@ -655,4 +655,122 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
       expect(await ends()).toBe(before);
     });
   });
+
+  // Review of #137: an approval or a renewal extends only the license it was asked for, while it still runs.
+  describe('what can still be extended', () => {
+    const expire = () =>
+      db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({ expires_at: new Date(Date.now() - 1000) });
+
+    it('refuses to approve once the license has expired, then assigns a new one once it is removed', async () => {
+      const { plugin } = await holding();
+      const id = await waiting(plugin);
+      await expire();
+      const until = await ends();
+      plugin.state.sent.length = 0;
+
+      const res = await plugin.approve(id);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toContain('expired');
+      expect(await ends()).toBe(until);
+      expect(await row(id)).toMatchObject({
+        status: 'PENDING_ADMIN',
+        decision: null,
+      });
+      expect(await audits('request.approve')).toHaveLength(0);
+      expect(await mails(plugin)).toEqual([]);
+
+      await end();
+      plugin.google.licensed.clear();
+      expect((await plugin.approve(id)).body.outcome).toBe('ASSIGNED');
+      expect(await licenses()).toHaveLength(2);
+    });
+
+    it('refuses to renew a license that has expired', async () => {
+      const { plugin } = await holding();
+      await expire();
+      const until = await ends();
+      const res = await renew(plugin);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toContain('expired');
+      expect(await ends()).toBe(until);
+      expect(await audits('license.renew')).toHaveLength(0);
+    });
+
+    it('refuses to renew a license that expires while it is checked', async () => {
+      const state = { expiring: false };
+      const { plugin } = await holding({
+        rules: [
+          {
+            id: 'slow',
+            order: 1,
+            async evaluate() {
+              if (state.expiring)
+                await new Promise(resolve => setTimeout(resolve, 2500));
+              return { eligible: true };
+            },
+          },
+        ],
+      });
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({ expires_at: new Date(Date.now() + 2000) });
+      const until = await ends();
+      state.expiring = true;
+      const res = await renew(plugin);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toContain('expired');
+      expect(await ends()).toBe(until);
+    });
+
+    it('refuses to approve when the license was renewed since the renewal was asked for', async () => {
+      const { plugin, before } = await holding();
+      const id = await waiting(plugin);
+      // What a replica of the previous version does: the extension alone.
+      const renewed = before + 30 * DAY;
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({ expires_at: new Date(renewed) });
+
+      const res = await plugin.approve(id);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toContain('renewed');
+      expect(await ends()).toBe(renewed);
+      expect(await row(id)).toMatchObject({
+        status: 'PENDING_ADMIN',
+        decision: null,
+      });
+      expect(await audits('request.approve')).toHaveLength(0);
+      expect((await plugin.reject(id)).status).toBe(200);
+    });
+
+    it('gives the rules the last answers of a holder whose license has no request', async () => {
+      const seen: unknown[] = [];
+      const { plugin, before } = await holding({
+        rules: [
+          {
+            id: 'spy',
+            order: 1,
+            async evaluate(input) {
+              seen.push(input.formAnswers);
+              return { eligible: true };
+            },
+          },
+        ],
+      });
+      // As a license moved by an order switch or brought by an import.
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({ request_id: null });
+      seen.length = 0;
+      expect((await renew(plugin)).body.outcome).toBe('RENEWED');
+      expect(seen).toEqual([{ team: 'Blue' }]);
+      expect(await ends()).toBe(before + 30 * DAY);
+    });
+  });
 });

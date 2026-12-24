@@ -2,7 +2,12 @@
 // interleaving is forced: the switch runs inside the Google call it must overtake, or the pool lock is held until the
 // other side is known to wait on it. Nothing sleeps.
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
-import { holdPoolLock, waitForLockWaiters } from './__testUtils__/poolBarrier';
+import knexFactory from 'knex';
+import {
+  holdPoolLock,
+  waitForBlockedSessions,
+  waitForLockWaiters,
+} from './__testUtils__/poolBarrier';
 import {
   CHECK,
   fakeDirectory,
@@ -780,7 +785,60 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     ).toMatchObject({ status: 'ABANDONED', decision: null });
     const status = await s.get('/me/status', OTHER);
     expect(status.body.state).toBe('WAITING_LIST');
+    const [told] = await db
+      .knex('notifications')
+      .where({ recipient: OTHER, event_type: 'removedSubscription' });
+    expect(told.body_text).toContain('renewal request is closed');
     const approval = await s.post(`/admin/approvals/${id}/approve`, ME);
     expect(approval.status).toBe(409);
   });
+
+  // Review of #137: both take the pool lock first, so that neither holds a row the other needs.
+  it('approves a renewal while a switch displaces its holder, without a deadlock', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER, { admin_reserved: true });
+    await s.holder(OTHER, ORDER, { expires_at: ago(-5) });
+    s.directory.code = 'XXX999';
+    const refused = await s.post('/me/renew', OTHER).send({});
+    const id = refused.body.requestId;
+    await s.post(`/me/requests/${id}/escalate`, OTHER).send({
+      orgUnit: 'Unit A',
+      project: 'Project B',
+      reason: 'I still need it for the migration',
+    });
+    // The approval stops right after it locked the request, until the switch waits on a lock too.
+    await db.knex.raw(`
+      CREATE FUNCTION hold_decision() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM pg_advisory_xact_lock(1, 1);
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER hold_decision BEFORE UPDATE OF decision ON license_requests
+        FOR EACH ROW EXECUTE FUNCTION hold_decision();`);
+    // The barrier and the looks at the locks have their own connections: the plugin keeps its whole pool.
+    const own = knexFactory({
+      client: 'pg',
+      connection: db.knex.client.config.connection,
+      pool: { min: 0, max: 2 },
+    });
+    const barrier = await own.transaction();
+    await barrier.raw('select pg_advisory_xact_lock(1, 1)');
+    const approval = s
+      .post(`/admin/approvals/${id}/approve`, ME)
+      .then(r => r.status);
+    try {
+      await waitForLockWaiters(own, 1);
+      s.newOrder(1);
+      const switched = s.run('subscription-refresh');
+      // The switch waits for the pool (an advisory lock) or, without it, for the row of the request.
+      await waitForBlockedSessions(own, 2);
+      await barrier.commit();
+      expect(await approval).toBe(200);
+      expect(await switched).toMatchObject({ status: 'OK' });
+    } finally {
+      if (!barrier.isCompleted()) await barrier.commit();
+      await own.destroy();
+    }
+    expect(await s.records(OTHER)).toHaveLength(0);
+  }, 30_000);
 });

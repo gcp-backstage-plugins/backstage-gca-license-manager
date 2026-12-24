@@ -659,6 +659,8 @@ of the license (the holder's last answers when that one has none: a license move
 training is not attested again.
 
 - Accepted: the license is extended from its planned end (`outcome: RENEWED`, audit `license.renew`).
+- A license past its planned end is not extended anymore, even before the `purge` job removed it: `409`, at a renewal
+  as at an approval.
 - Refused (`DIRECTORY_KO`): the license is unchanged until its planned end. The holder reads the reason on
   _My License_ and may escalate or withdraw, as for a request; a person the directory no longer has, or names inactive,
   cannot escalate. Somebody who got the license by exception is refused unless they became eligible since, and an
@@ -669,9 +671,12 @@ training is not attested again.
   duration approved, once: no new license, no seat taken, nothing written at Google, one `request.approve` audit entry
   (with `details.renewal`) and one `requestApproved` e-mail. Rejected or expired, the license is as it was. Shadow mode
   is as for any escalation.
+- An approval answers `409`, and nothing is decided, when the license was renewed since the renewal was asked for (a
+  replica of the previous version during an upgrade): reject the request.
 - The license ends or is removed while the escalation waits: an approval then assigns a new license, as for a new
   request. When an order switch cannot seat the holder, the escalation is closed instead: the holder is already in the
-  waiting list for a new license of a full period.
+  waiting list for a new license of a full period, and the e-mail that says so tells them their renewal request is
+  closed.
 - The lists and the detail of the administrators mark these requests: `renewal.licenseEndsAt` is until when the
   license runs (`null` once it ended), and `renewal` is `null` for any other request. `GET .../v1/me/status` gives the
   holder's in `activeLicense.renewalRequest`, its state in `outcome` (`REFUSED`, `PENDING_ADMIN`, `APPROVED`,

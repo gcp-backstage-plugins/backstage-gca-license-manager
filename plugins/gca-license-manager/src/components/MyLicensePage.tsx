@@ -230,6 +230,17 @@ const FIELDS = { width: '100%', maxWidth: 480 } as const;
 
 type Act = (run: () => Promise<RequestResult>) => void;
 
+/** The colour of the answer to an action; `success` for the outcomes not listed. */
+const NOTICE_STATUS: Partial<
+  Record<RequestResult['outcome'], 'info' | 'warning' | 'danger'>
+> = {
+  QUEUED: 'info',
+  BUFFERED: 'info',
+  DIRECTORY_KO: 'warning',
+  DIRECTORY_UNAVAILABLE: 'warning',
+  FAILED: 'danger',
+};
+
 type RenewalRequest = NonNullable<
   NonNullable<MeStatus['activeLicense']>['renewalRequest']
 >;
@@ -822,7 +833,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
     code: string;
     message: string;
   }>();
-  const [notice, setNotice] = useState<string>();
+  const [notice, setNotice] = useState<RequestResult>();
   const [actionError, setActionError] = useState<{
     code: string;
     message: string;
@@ -853,7 +864,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
     setNotice(undefined);
     setActionError(undefined);
     run()
-      .then(r => setNotice(r.message))
+      .then(setNotice)
       .catch(e => setActionError(errorText(e)))
       .then(load)
       .finally(() => setBusy(false));
@@ -886,11 +897,11 @@ export function MyLicensePage(props: { now?: () => Date }) {
         {notice ? (
           <Alert
             role="status"
-            status="success"
+            status={NOTICE_STATUS[notice.outcome] ?? 'success'}
             icon
             tabIndex={-1}
             ref={result}
-            title={notice}
+            title={notice.message}
           />
         ) : null}
         {actionError ? (

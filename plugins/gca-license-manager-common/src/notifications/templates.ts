@@ -115,7 +115,7 @@ function adminAccessRefused(v: NotificationVars): [string, string[]] {
   ];
 }
 
-/** The e-mails to the holder about the renewal of an active license; `undefined`: the event has no other wording. */
+/** The e-mails to the holder about the renewal of a license; `undefined`: the event has no other wording. */
 function renewal(
   event: GcaEvent,
   v: NotificationVars,
@@ -158,6 +158,10 @@ function renewal(
           unchanged,
         ],
       ];
+    case 'removedSubscription': {
+      const [subject, lines] = body(event, v);
+      return [subject, [...lines, 'Your renewal request is closed.']];
+    }
     default:
       return undefined;
   }

@@ -1320,4 +1320,34 @@ describe('MyLicensePage', () => {
       answers: { project: 'Billing revamp' },
     });
   });
+
+  // Review of #137: a refusal is not announced in the colour of a success.
+  it.each([
+    ['RENEWED', 'success'],
+    ['DIRECTORY_KO', 'warning'],
+    ['DIRECTORY_UNAVAILABLE', 'warning'],
+    ['QUEUED', 'info'],
+    ['FAILED', 'danger'],
+  ] as const)('shows the answer %s as %s', async (outcome, colour) => {
+    const renew = jest.fn(async () => ({
+      requestId: 5,
+      outcome,
+      message: 'The answer of the server.',
+    }));
+    await render(
+      api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: { ...LICENSE, renewable: true },
+        }),
+        { renew },
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
+    const notice = await screen.findByText('The answer of the server.');
+    expect(notice.closest('[role="status"]')).toHaveAttribute(
+      'data-status',
+      colour,
+    );
+  });
 });

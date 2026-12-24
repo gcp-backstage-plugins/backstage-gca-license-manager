@@ -355,6 +355,38 @@ describeWithDatabase('purge job (PostgreSQL 16 + simulator)', () => {
       );
     });
 
+    // Review of #137: an approved renewal moves the end too; its audit row is the one of the approval.
+    it('does not repeat a reminder after an approved renewal that keeps the license inside its window', async () => {
+      let clock = now;
+      const s = await setup({ notices: true, clock: () => clock });
+      const id = await s.grant('busy.user@example.com', 60, 90);
+      expect(await s.job(ctx)).toMatchObject({ reminders: 1 });
+      clock = new Date(now.getTime() + 10 * DAY);
+      const from = new Date(now.getTime() + 30 * DAY);
+      const to = new Date(now.getTime() + 37 * DAY);
+      await db
+        .knex('license_assignments')
+        .where({ id })
+        .update({ expires_at: to });
+      // The row `ApprovalsService.extend` appends (approvals.ts).
+      await db.knex('gca_audit_log').insert({
+        occurred_at: clock,
+        actor: 'admin@example.com',
+        action: 'request.approve',
+        target: 'busy.user@example.com',
+        dry_run: false,
+        details_json: {
+          requestId: 1,
+          renewal: {
+            assignmentId: id,
+            from: from.toISOString(),
+            to: to.toISOString(),
+          },
+        },
+      });
+      expect(await s.job(ctx)).not.toHaveProperty('reminders');
+    });
+
     // Issue #51, decision notifications.unreachable-recipient: a live notice nobody could receive is not counted as
     // told (tried again at the next run), and the removal keeps its schedule.
     it('tries an unreachable reminder again at the next run, and still removes on schedule', async () => {
@@ -394,8 +426,14 @@ describeWithDatabase('purge job (PostgreSQL 16 + simulator)', () => {
       });
       // Assigned 6 days ago, for 90 days, never used (`.idle`): warned, nobody reached.
       await s.grant('quiet.idle@example.com', 6, 90);
-      expect(await s.job(ctx)).toMatchObject({ idleWarnings: 1, unreachable: 1 });
-      expect(await s.job(ctx)).toMatchObject({ idleWarnings: 1, unreachable: 1 });
+      expect(await s.job(ctx)).toMatchObject({
+        idleWarnings: 1,
+        unreachable: 1,
+      });
+      expect(await s.job(ctx)).toMatchObject({
+        idleWarnings: 1,
+        unreachable: 1,
+      });
     });
 
     // Review LOT-002 finding 3: probe of the review, a new 1M license and one purge run.

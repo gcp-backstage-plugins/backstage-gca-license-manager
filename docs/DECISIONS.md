@@ -65,5 +65,7 @@ Not asked to the operator.
 - `renewal.ended-license`: when the license ends while its escalated renewal waits, an approval assigns as a new
   request (#95).
 - `renewal.order-switch`: when an order switch cannot seat the holder, the escalated renewal is closed: the holder is
-  already in the waiting list for a new license (#95).
+  already in the waiting list for a new license, and the e-mail of the switch says the request is closed (#95).
+- `renewal.extendable`: neither a renewal nor its approval extends a license past its planned end, and an approval does
+  not extend a license renewed since the renewal was asked for (#95).
 - `renewal.waiting`: while an escalated renewal waits, the holder cannot renew again, even if eligible meanwhile (#95).

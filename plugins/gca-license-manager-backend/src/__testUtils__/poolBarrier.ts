@@ -31,3 +31,20 @@ export async function waitForLockWaiters(knex: Knex, n: number): Promise<void> {
   }
   throw new Error(`fewer than ${n} lock waiters`);
 }
+
+/** Waits until `n` sessions of this database wait for a lock of any kind, row locks included. */
+export async function waitForBlockedSessions(
+  knex: Knex,
+  n: number,
+): Promise<void> {
+  const until = Date.now() + 10_000;
+  while (Date.now() < until) {
+    const { rows } = await knex.raw(
+      "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' " +
+        'and datname = current_database()',
+    );
+    if (rows[0].n >= n) return;
+    await new Promise(r => setImmediate(r));
+  }
+  throw new Error(`fewer than ${n} blocked sessions`);
+}

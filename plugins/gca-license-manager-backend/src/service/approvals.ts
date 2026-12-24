@@ -32,7 +32,7 @@ import {
 } from './directory';
 import { externalAccountPolicy } from './externalAccounts';
 import type { FulfilmentService } from './fulfilment';
-import { PoolLockTimeoutError } from './pool';
+import { inPool, PoolLockTimeoutError } from './pool';
 import { logged } from './logged';
 import { renewalVars, renewedLicense } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
@@ -306,7 +306,9 @@ export class ApprovalsService {
 
   /**
    * The approval of a renewal: the decision and the new end of the current license commit together, so it is extended
-   * once. No seat is taken, nothing is written at Google, the access stays as it is.
+   * once. No seat is taken, nothing is written at Google, the access stays as it is. Only the license the renewal was
+   * asked for is extended: still running, with the planned end it had then. Under the pool lock, taken before any
+   * row, as an order switch does.
    */
   private async extend(
     actor: string,
@@ -319,7 +321,7 @@ export class ApprovalsService {
     const { days } = config.policy.durations.find(
       d => d.code === audited.duration,
     )!;
-    const done = await knex.transaction(async trx => {
+    const done = await inPool(knex, async trx => {
       const [row] = await trx(TABLE)
         .where({ id, status: 'PENDING_ADMIN' })
         .whereNull('decision')
@@ -336,7 +338,7 @@ export class ApprovalsService {
           completed_at: at,
           updated_at: at,
         })
-        .returning('user_email');
+        .returning(['user_email', 'renewal_expires_at']);
       if (!row) return undefined;
       const license = await trx('license_assignments')
         .where({ id: licenseId })
@@ -347,6 +349,16 @@ export class ApprovalsService {
       if (!license)
         throw conflict('the license of this renewal just ended: try again');
       const from = new Date(license.expires_at);
+      // The purge removes it at its next run: an extension now would be announced, then lost.
+      if (from <= (this.options.now?.() ?? new Date()))
+        throw conflict(
+          'the license of this renewal has expired: once it is removed, approving assigns a new one',
+        );
+      // Renewed by someone else meanwhile (a replica of the previous version checks nothing).
+      if (from.getTime() !== new Date(row.renewal_expires_at).getTime())
+        throw conflict(
+          'this license was renewed since this renewal was asked for: reject the request, approving it would extend the license twice',
+        );
       const to = new Date(from.getTime() + days * DAY);
       await trx('license_assignments')
         .where({ id: licenseId })
@@ -374,6 +386,12 @@ export class ApprovalsService {
         expiresAt: to,
       });
       return { userEmail: row.user_email as string, to };
+    }).catch(e => {
+      if (!(e instanceof PoolLockTimeoutError)) throw e;
+      throw new GcpCoreError(
+        'LOCKED',
+        'Many requests are being processed: nothing was decided, approve again in a minute.',
+      );
     });
     if (!done) throw await this.undecidable(id);
     void notices.kick();

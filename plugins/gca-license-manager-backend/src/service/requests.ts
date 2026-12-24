@@ -83,6 +83,8 @@ const CORRECT_RECORD =
 const CAN_ESCALATE = 'You can escalate your request to an administrator.';
 const RENEWAL_UNAVAILABLE_MESSAGE =
   'The enterprise directory is unavailable. Your license is unchanged: please try again in a few minutes.';
+const RENEWAL_EXPIRED =
+  'Your license has expired: it cannot be renewed anymore. You can make a new request once it is removed.';
 const RENEWAL_WAITING =
   'Your renewal is waiting for an administrator: your license is unchanged until then.';
 const LICENSE_CHANGED =
@@ -1275,6 +1277,8 @@ export class RequestService {
       );
     const now = this.now();
     const expiresAt = new Date(a.expires_at);
+    // The purge removes an expired license at its next run: it is not extended meanwhile.
+    if (expiresAt <= now) throw conflict(RENEWAL_EXPIRED);
     const opensAt =
       expiresAt.getTime() - this.policy.renewalWindowDays * DAY_MS;
     if (now.getTime() < opensAt)
@@ -1309,6 +1313,8 @@ export class RequestService {
           updated_at: now,
         });
       if (await this.renewalWaiting(trx, a.id)) throw conflict(RENEWAL_WAITING);
+      // Expired while it was checked, or while the pool was busy.
+      if (expiresAt <= this.now()) throw conflict(RENEWAL_EXPIRED);
       const n = await trx('license_assignments')
         .where({ id: a.id, expires_at: a.expires_at })
         .whereNull('ended_at')

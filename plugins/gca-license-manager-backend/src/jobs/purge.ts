@@ -12,7 +12,7 @@
  * either way, decision notifications.unreachable-recipient, and the run counts the notices left `unreachable`). That journal is purged after `retention.notificationsDays`: it must outlast the
  * largest reminder window, else a reminder is sent again (documented in config.d.ts and the example configuration).
  * A renewal that keeps the license inside the window of the reminder already sent does not repeat it (issue #49; the
- * renewals come from the `license.renew` audit rows).
+ * renewals come from the `license.renew` audit rows, and from the `request.approve` ones of an approved renewal).
  *
  * Shadow mode: a removal stays due at every run; it is reported (notice journalled SHADOW_SKIPPED, `license.unassign`
  * audited dry-run) once per license and reason, then only counted in `shadowSkipped`.
@@ -67,8 +67,9 @@ async function lastNotices(
 }
 
 /**
- * Renewals of the given assignments made since `since` (issue #49), from the `license.renew` audit rows that
- * `RequestService.renew` appends with the extension: a renewal that keeps the license inside the window of the
+ * Renewals of the given assignments made since `since` (issue #49), from the audit rows appended with an extension:
+ * `license.renew` (`RequestService.renew`) and, for an approved renewal, the `renewal` of `request.approve`
+ * (`ApprovalsService`). A renewal that keeps the license inside the window of the
  * reminder already sent does not open it again. Only the renewals after a reminder matter, so `since` is the oldest
  * last reminder of these licenses; it bounds the scan of the audit log (append-only, never purged) through its
  * `occurred_at` index.
@@ -80,18 +81,22 @@ async function renewals(
 ): Promise<Map<number, LicenseRenewal[]>> {
   const out = new Map<number, LicenseRenewal[]>();
   if (assignmentIds.length === 0) return out;
+  type Moved = { assignmentId?: unknown; from?: unknown; to?: unknown };
   const rows: {
     occurred_at: Date;
-    details_json: { assignmentId?: unknown; from?: unknown; to?: unknown };
+    details_json: Moved & { renewal?: Moved };
   }[] = await knex(AUDIT_TABLE)
-    .where({ action: 'license.renew', dry_run: false })
+    .whereIn('action', ['license.renew', 'request.approve'])
+    .where({ dry_run: false })
     .where('occurred_at', '>', since)
-    .whereRaw(`details_json->>'assignmentId' = ANY(?)`, [
-      assignmentIds.map(String),
-    ])
+    .whereRaw(
+      `coalesce(details_json->'renewal', details_json)->>'assignmentId' = ANY(?)`,
+      [assignmentIds.map(String)],
+    )
     .select('occurred_at', 'details_json');
   for (const r of rows) {
-    const { assignmentId, from, to } = r.details_json ?? {};
+    const { assignmentId, from, to } =
+      r.details_json?.renewal ?? r.details_json ?? {};
     if (typeof from !== 'string' || typeof to !== 'string') continue;
     const id = Number(assignmentId);
     const renewal = {
