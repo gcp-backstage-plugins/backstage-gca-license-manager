@@ -3,6 +3,7 @@ import defaultExport, {
   gcaLicenseManagerLegacyPlugin,
   GcaLicenseManagerPage,
 } from './index';
+import { isValidElement } from 'react';
 import { gcaLicenseManagerPlugin } from './plugin';
 
 describe('gca-license-manager frontend plugin', () => {
@@ -21,5 +22,11 @@ describe('gca-license-manager frontend plugin', () => {
       [...gcaLicenseManagerLegacyPlugin.getApis()].map(f => f.api.id),
     ).toEqual([gcaLicenseManagerApiRef.id]);
     expect(GcaLicenseManagerPage).toBeDefined();
+  });
+
+  // An app that discovers the plugin builds its navigation entry from these; the page declares none of its own.
+  it('names its navigation entry: a title and an icon', () => {
+    expect(gcaLicenseManagerPlugin.title).toBe('GCA licenses');
+    expect(isValidElement(gcaLicenseManagerPlugin.icon)).toBe(true);
   });
 });
