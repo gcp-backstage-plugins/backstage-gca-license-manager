@@ -12,6 +12,7 @@ export const GCA_EVENTS = [
   'requestEscalated',
   'requestApproved',
   'requestRejected',
+  'requestExpired',
   'licenseAssigned',
   'queued',
   'buffered',
@@ -46,6 +47,8 @@ export interface NotificationVars {
   /** Whom an administrator alert is about, and what they typed to escalate. */
   requester?: string;
   external?: boolean;
+  /** The `policy.accounts` settings that made the requester external or unconfirmed: keys, never values. */
+  externalSettings?: string;
   checkReason?: string;
   orgUnit?: string;
   project?: string;
@@ -78,6 +81,7 @@ function adminEscalation(v: NotificationVars): [string, string[]] {
         v.external ? ' (external account)' : ''
       } escalated a Gemini Code Assist license request.`,
       `Why not automatic: ${inline(v.checkReason) || 'Not provided'}`,
+      ...(v.externalSettings ? [`Setting: ${inline(v.externalSettings)}`] : []),
       `Organization unit: ${inline(v.orgUnit) || 'Not provided'}`,
       `Project: ${inline(v.project) || 'Not provided'}`,
       'Reason:',
@@ -124,7 +128,7 @@ function requestFailed(v: NotificationVars): [string, string[]] {
         v.stage
           ? ` (step: ${
               v.stage === 'CREDENTIALS'
-                ? 'cloud credentials'
+                ? 'project access'
                 : 'license assignment'
             })`
           : ''
@@ -150,7 +154,7 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         [
           `Your request was approved${v.actor ? ` by ${v.actor}` : ''}.`,
           v.queuePosition
-            ? `The license pool is full: you are #${v.queuePosition} in the waiting list.`
+            ? `No license can be assigned yet: you are #${v.queuePosition} in the waiting list.`
             : 'The license is being assigned.',
         ],
       ];
@@ -160,6 +164,15 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         [
           `Your request was rejected${v.actor ? ` by ${v.actor}` : ''}.`,
           `Reason: ${v.reason ?? ''}`,
+          'You can submit a new request from the portal.',
+        ],
+      ];
+    case 'requestExpired':
+      return [
+        'Your Gemini Code Assist request expired',
+        [
+          `No administrator decided on your request of ${day(v.at)} in time.`,
+          'It is closed: nothing was granted.',
           'You can submit a new request from the portal.',
         ],
       ];
@@ -200,9 +213,7 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         'Your Gemini Code Assist request is delayed',
         [
           `Google did not answer in time (${
-            v.stage === 'CREDENTIALS'
-              ? 'cloud credentials'
-              : 'license assignment'
+            v.stage === 'CREDENTIALS' ? 'project access' : 'license assignment'
           }). Your request keeps its seat and is retried automatically.`,
         ],
       ];

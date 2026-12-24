@@ -182,3 +182,20 @@ describe('recheckOutcome', () => {
     });
   });
 });
+
+describe('recheckOutcome and the setting an administrator sees (issue #117)', () => {
+  it('adds it to the reason', () => {
+    expect(
+      recheckOutcome({
+        adminReserved: false,
+        baseline: { site: null, businessUnit: null, eligibilityCode: null },
+        lookup: { found: { status: 'ACTIVE' } },
+        eligibility: {
+          eligible: false,
+          message: 'External.',
+          adminDetail: 'policy.accounts.externalEmailPatterns[0]',
+        },
+      }).ineligibleReason,
+    ).toBe('External. (policy.accounts.externalEmailPatterns[0])');
+  });
+});

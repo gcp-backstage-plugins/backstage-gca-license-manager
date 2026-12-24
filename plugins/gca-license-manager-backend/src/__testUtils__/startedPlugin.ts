@@ -8,6 +8,7 @@ import {
   startTestBackend,
 } from '@backstage/backend-test-utils';
 import {
+  BackendFeature,
   coreServices,
   createBackendModule,
   createServiceFactory,
@@ -39,6 +40,26 @@ export const GROUP = 'gca-users@example.com';
 export const ORDER = 'billingAccounts/BA/orders/order-1';
 const BASE = '/api/gca-license-manager/v1';
 export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
+/** The columns of a request row that the fake directory checked. */
+export const CHECKED = {
+  dir_provider: 'gcp-core:hr-system',
+  dir_provider_at: new Date('2030-01-01T00:00:00Z'),
+  dir_checked_at: new Date('2030-01-01T00:00:00Z'),
+};
+
+/**
+ * The body of a call a test builds on. Any other answer than 200 fails here, naming the call, its status and its body:
+ * without this, the next call of the test fails on a missing field and hides the cause (issue #127).
+ */
+export function answered(res: request.Response) {
+  if (res.status !== 200)
+    throw new Error(
+      `${(res as any).req?.method} ${(res as any).req?.path}: ${res.status} ${
+        res.text
+      }`,
+    );
+  return res.body;
+}
 
 /** The Consumer Procurement REST API: one order, five seats unless changed. */
 export function fakeGoogle() {
@@ -114,6 +135,8 @@ export function fakeDirectory(id = 'hr-system') {
     down: false,
     /** E-mails without an eligibility code. */
     noCode: new Set<string>(),
+    /** E-mails of accounts the directory names inactive. */
+    inactive: new Set<string>(),
     /** E-mails the directory knows without saying whether they are active. */
     noStatus: new Set<string>(),
     /** E-mails whose lookup always errors, the directory answering for the others. */
@@ -125,6 +148,8 @@ export function fakeDirectory(id = 'hr-system') {
     attributes: {} as Record<string, string>,
     /** The eligibility code of every account that has one. */
     code: 'ENG1',
+    /** Further directory attributes per e-mail. */
+    attributesOf: new Map<string, Record<string, string>>(),
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
@@ -133,8 +158,11 @@ export function fakeDirectory(id = 'hr-system') {
     if (state.gone.has(email)) return undefined;
     const attributes: Record<string, string> = { ...state.attributes };
     if (!state.noCode.has(email)) attributes.eligibilityCode = state.code;
-    const activity = state.noStatus.has(email) ? 'unknown' : 'active';
-    return { email, activity: activity as 'active' | 'unknown', attributes };
+    let activity: 'active' | 'inactive' | 'unknown' = 'active';
+    if (state.inactive.has(email)) activity = 'inactive';
+    if (state.noStatus.has(email)) activity = 'unknown';
+    Object.assign(attributes, state.attributesOf.get(email));
+    return { email, activity, attributes };
   });
   return { state, provider };
 }
@@ -164,14 +192,19 @@ export interface StartOptions {
   notifications?: GcaNotificationProvider;
   /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
   config?: Record<string, unknown>;
+  /** Further backend features, such as a logger to read. */
+  features?: BackendFeature[];
   /** Further catalog entities. */
   entities?: Array<Record<string, any>>;
+  /** `gcpCore.directory`: gcp-core's own source then answers, instead of the fake provider. */
+  coreDirectory?: Record<string, any>;
 }
 
 export async function startPlugin(
   opts: StartOptions,
   fakes: {
-    directory: ReturnType<typeof fakeDirectory>;
+    /** Unused with `coreDirectory`. */
+    directory?: ReturnType<typeof fakeDirectory>;
     groups: ReturnType<typeof createSimulatedCloudIdentityGroupsClient>;
   },
 ) {
@@ -189,6 +222,7 @@ export async function startPlugin(
   const backend = await startTestBackend({
     features: [
       gcaLicenseManagerPlugin,
+      ...(opts.features ?? []),
       createBackendModule({
         pluginId: 'gca-license-manager',
         moduleId: 'test-rules',
@@ -226,7 +260,9 @@ export async function startPlugin(
       gcpCoreServiceFactory({
         overrides: {
           auth,
-          directory: fakes.directory.provider,
+          ...(opts.coreDirectory
+            ? {}
+            : { directory: fakes.directory!.provider }),
           clients: { cloudIdentityGroups: fakes.groups },
         },
       }),
@@ -264,6 +300,7 @@ export async function startPlugin(
           gcpCore: {
             shadowMode: Boolean(opts.shadow),
             clients: { mode: 'google' },
+            ...(opts.coreDirectory ? { directory: opts.coreDirectory } : {}),
           },
           gcaLicenseManager: {
             shadowMode: Boolean(opts.shadow),
@@ -309,7 +346,7 @@ export async function startPlugin(
   const run = async (job: string) => {
     for (let i = 0; i < 100; i++) {
       const res = await post(`/admin/jobs/${job}/run`);
-      if (res.status !== 409) return res.body;
+      if (res.status !== 409) return answered(res);
       await new Promise(resolve => setTimeout(resolve, 20));
     }
     throw new Error(`job ${job} stayed locked`);

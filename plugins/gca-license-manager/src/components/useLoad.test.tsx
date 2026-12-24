@@ -1,0 +1,50 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { useLoad } from './useLoad';
+
+/** A read per call, answered by hand. */
+function deferredReads() {
+  const calls: Array<{
+    resolve: (v: string) => void;
+    reject: (e: Error) => void;
+  }> = [];
+  const read = () =>
+    new Promise<string>((resolve, reject) => calls.push({ resolve, reject }));
+  return { calls, read };
+}
+
+// Review of PR #114, finding 3: the answer of an earlier read never replaces a later one.
+describe('useLoad, two reads answered in reverse order', () => {
+  async function start() {
+    const { calls, read } = deferredReads();
+    const hook = renderHook(() => useLoad(read));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    act(() => {
+      hook.result.current.reload();
+    });
+    expect(calls).toHaveLength(2);
+    return { calls, hook };
+  }
+
+  it('keeps the value of the later read', async () => {
+    const { calls, hook } = await start();
+    await act(async () => calls[1].resolve('new'));
+    await act(async () => calls[0].resolve('old'));
+    expect(hook.result.current.data).toBe('new');
+  });
+
+  it('ignores the late failure of the earlier read', async () => {
+    const { calls, hook } = await start();
+    await act(async () => calls[1].resolve('new'));
+    await act(async () => calls[0].reject(new Error('late')));
+    expect(hook.result.current.data).toBe('new');
+    expect(hook.result.current.error).toBeUndefined();
+  });
+
+  it('keeps the failure of the later read over a late value', async () => {
+    const { calls, hook } = await start();
+    await act(async () => calls[1].reject(new Error('down')));
+    await act(async () => calls[0].resolve('old'));
+    expect(hook.result.current.data).toBeUndefined();
+    expect(hook.result.current.error?.message).toBe('down');
+  });
+});

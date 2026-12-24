@@ -162,7 +162,7 @@ The plugin MUST define granular permissions in `gca-license-manager-common` usin
 | **4** | Usage Details | All dynamic form fields (from `app-config.yaml`) pass validation; progressive reveal | — |
 | **5** | Directory & Eligibility Check | `POST /requests/directory-check`: account active + passes all eligibility rules (e.g., internal account + allowlisted code) | **Red (Functional KO):** shows exact reason + *Escalate* or *Withdraw*<br/>**Orange (Technical KO):** stops process (*"Directory unavailable, retry shortly"*); **never buffered** |
 | **6** | Admin Validation | Escalated request approved by an Admin | **Grey:** skipped if auto-approved<br/>**Blue:** pending admin review<br/>**Red:** rejected with reason |
-| **7** | Target Credentials | User added to configured IAM/Cloud Identity group(s) | **Orange:** Google timeout → buffered (seat reserved) |
+| **7** | Project access | User added to configured IAM/Cloud Identity group(s) | **Orange:** Google timeout → buffered (seat reserved) |
 | **8** | License Assignment | License assigned in active Google Consumer Procurement pool | **Blue:** pool exhausted → waiting list<br/>**Orange:** Google timeout → buffered (seat reserved) |
 | **9** | Confirmation Notification | Confirmation email/notification dispatched | **Orange:** delivery failed, or no reachable recipient (`UNREACHABLE`, administrators alerted) → retried automatically by buffer job |
 

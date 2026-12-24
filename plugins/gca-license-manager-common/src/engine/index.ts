@@ -1,6 +1,7 @@
 /** Pure, test-first business engines (ADR 0003). */
 export * from './domain';
 export * from './eligibility';
+export * from './external';
 export * from './seats';
 export * from './queue';
 export * from './purge';

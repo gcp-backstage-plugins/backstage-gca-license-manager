@@ -14,6 +14,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { GcaExtensions } from './extensions';
+import { externalAccountPolicy } from './service/externalAccounts';
 import { AdminRoster, RoleCatalog } from './service/adminRoster';
 import { LiveProcurementClient, ProcurementClient } from './procurement/client';
 import {
@@ -208,7 +209,7 @@ export function createGcaServices(opts: {
     notifier,
     roster,
     events: config.notifications.events,
-    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
+    externalAccounts: externalAccountPolicy(config),
     retentionDays: config.retention.notificationsDays,
     logger,
   });
@@ -275,7 +276,11 @@ export function createGcaServices(opts: {
     approvals: new ApprovalsService({
       knex,
       config,
-      notifier,
+      notices: adminAlerts,
+      fulfilment,
+      requests,
+      directory,
+      directorySource,
       hooks: extensions.hooks,
       logger,
       now: opts.now,

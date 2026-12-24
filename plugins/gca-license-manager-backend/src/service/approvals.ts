@@ -1,29 +1,69 @@
 /**
- * The escalated requests an administrator decides on (spec §5.1). Everything comes from what the request stored: the
- * directory is never asked when a request is read, so a user who has left it is shown like anyone else.
+ * The escalated requests an administrator decides on (spec §5.1). What is shown comes from what the request stored, so
+ * that a user who has left the directory is shown like anyone else; one request read by itself also asks the directory
+ * whether the account became external.
  */
 import type {
   ApprovalDecision,
   ApprovalDetail,
   ApprovalRequest,
+  ApprovalResult,
   ApprovalsPage,
+  ApproveBody,
   ApprovalsQuery,
+  DirectoryAccount,
   GcaConfig,
   RejectBody,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { recogniseExternal } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
+  GcaDirectoryProvider,
   GcaLifecycleEvent,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
 import type { LoggerService } from '@backstage/backend-plugin-api';
-import type { Notifier } from './notifier';
+import {
+  departure,
+  directoryActivity,
+  DirectoryUnavailableError,
+  lookupWithTimeout,
+} from './directory';
+import { externalAccountPolicy } from './externalAccounts';
+import type { FulfilmentService } from './fulfilment';
+import { PoolLockTimeoutError } from './pool';
+import { logged } from './logged';
+import type { NoticeOutbox } from './noticeOutbox';
+import type { RequestService } from './requests';
 import { auditIn } from './writes';
 
 const TABLE = 'license_requests';
 /** Earlier requests given with the detail. */
 const HISTORY_MAX = 20;
+/** Approved requests resumed per run at most; the next run takes the others. */
+const RESUME_BATCH = 500;
+const SHADOW_MESSAGE =
+  'the license manager runs in shadow mode: nothing can be approved until it assigns licenses. The request keeps waiting, and can be rejected';
+const OUTCOMES: Record<ApprovalResult['outcome'], string> = {
+  ASSIGNED: 'Approved: the license is active.',
+  QUEUED:
+    'Approved: no seat can be given now, the request is in the waiting list.',
+  BUFFERED:
+    'Approved: Google did not answer in time, the license is assigned at a later retry.',
+  FAILED:
+    'Approved, but the license could not be assigned: the request is closed.',
+  PROCESSING: 'Approved, being processed.',
+};
+const REFUSED_MESSAGE =
+  'Approved, but Google refused the access of the license manager: the request is kept and served once that is repaired. Check the permissions of its identity.';
+
+/** What the processing of an approval gave; `refusedBy` and `busy` stop the run that resumes several. */
+interface Processed {
+  answer: Pick<ApprovalResult, 'outcome' | 'message' | 'queuePosition'>;
+  refusedBy?: string;
+  busy?: boolean;
+}
 const DAY = 24 * 60 * 60 * 1000;
 
 type Row = Record<string, any>;
@@ -32,6 +72,7 @@ const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
 const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
 const like = (s: string) => `%${s.replace(/[\\%_]/g, '\\$&')}%`;
 
+const conflict = (message: string) => new GcpCoreError('CONFLICT', message);
 const notFound = () =>
   new GcpCoreError('NOT_FOUND', 'no such escalated request');
 
@@ -50,7 +91,12 @@ export class ApprovalsService {
     private readonly options: {
       knex: Knex;
       config: GcaConfig;
-      notifier: Pick<Notifier, 'notify'>;
+      notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
+      fulfilment: Pick<FulfilmentService, 'submit'>;
+      requests: Pick<RequestService, 'afterFulfilment'>;
+      directory: GcaDirectoryProvider;
+      /** What `dir_provider` records for this directory. */
+      directorySource: string;
       hooks: GcaApprovalHook[];
       logger: LoggerService;
       now?: () => Date;
@@ -100,6 +146,10 @@ export class ApprovalsService {
       .limit(HISTORY_MAX);
     return {
       ...this.toRequest(actor, row),
+      externalSinceRequest:
+        row.status === 'PENDING_ADMIN' && !row.decision
+          ? await this.externalSince(row)
+          : null,
       history: history.map(h => ({
         id: Number(h.id),
         status: h.status,
@@ -113,8 +163,9 @@ export class ApprovalsService {
 
   /**
    * Rejects a waiting request (oracle: internal/service/admin.go:61-108). One conditional update decides: a second
-   * administrator, an expiry or a closed request finds nothing to change. The e-mail and the hooks follow the commit
-   * and never undo it. Works in shadow mode, where the notifier sends nothing.
+   * administrator, an approval, an expiry or a closed request finds nothing to change. The e-mail is written with the
+   * decision and sent after the commit, with the hooks: neither undoes it. Works in shadow mode, where nothing is
+   * sent.
    */
   async reject(
     actor: string,
@@ -145,15 +196,18 @@ export class ApprovalsService {
         dryRun: false,
         details: { requestId: id, ownRequest: row.user_email === actor },
       });
+      await this.options.notices.toRequester(
+        trx,
+        'requestRejected',
+        id,
+        row.user_email,
+        { at, actor, reason: body.reason },
+      );
       return row.user_email as string;
     });
     if (userEmail === undefined) throw await this.undecidable(id);
-    await this.options.notifier.notify(
-      'requestRejected',
-      { email: userEmail, at, actor, reason: body.reason },
-      id,
-    );
-    await this.rejected({
+    void this.options.notices.kick();
+    await this.hook('onRejected', {
       requestId: id,
       userEmail,
       actor,
@@ -161,6 +215,227 @@ export class ApprovalsService {
       at,
     });
     return this.detail(actor, id);
+  }
+
+  /**
+   * Approves a waiting request and runs it through the fulfilment (oracle: internal/service/admin.go:29-59). The
+   * decision is one conditional update with its audit entry; what follows never undoes it: a request left unprocessed
+   * is taken up by `resume`. The approval replaces the eligibility check, not the existence of the account.
+   */
+  async approve(
+    actor: string,
+    id: number,
+    body: ApproveBody,
+  ): Promise<ApprovalResult> {
+    const { knex, config } = this.options;
+    const waiting: Row | undefined = await knex(TABLE)
+      .where({ id, status: 'PENDING_ADMIN' })
+      .whereNull('decision')
+      .first();
+    if (!waiting) throw await this.undecidable(id);
+    if (config.shadowMode) throw conflict(SHADOW_MESSAGE);
+    const duration: string = body.duration ?? waiting.duration_code;
+    if (!config.policy.durations.some(d => d.code === duration))
+      throw new GcpCoreError(
+        'INVALID_REQUEST',
+        'this duration is not offered: choose one of the configured durations',
+        { field: 'duration' },
+      );
+    const held = await knex('license_assignments')
+      .where({ user_email: waiting.user_email })
+      .whereNull('ended_at')
+      .first('id');
+    if (held)
+      throw conflict(
+        'this person already holds a license: reject the request instead',
+      );
+    const { directory, external } = await this.accountStillThere(waiting);
+    const becameExternal = external && !this.externalAtRequest(waiting);
+    // Every administrator confirms it for themselves (decision approvals.external-since-request).
+    if (becameExternal && body.acknowledgeExternal !== true)
+      throw new GcpCoreError(
+        'CONFLICT',
+        'this account became external since its request: approve it with acknowledgeExternal to confirm',
+        { reason: 'external-since-request' },
+      );
+
+    const at = this.options.now?.() ?? new Date();
+    const userEmail = await knex.transaction(async trx => {
+      const [row] = await trx(TABLE)
+        .where({ id, status: 'PENDING_ADMIN' })
+        .whereNull('decision')
+        .update({
+          decision: 'APPROVED',
+          decided_at: at,
+          decision_by: actor,
+          duration_code: duration,
+          updated_at: at,
+        })
+        .returning('user_email');
+      if (!row) return undefined;
+      await auditIn(trx).append({
+        actor,
+        action: 'request.approve',
+        target: row.user_email,
+        dryRun: false,
+        details: {
+          requestId: id,
+          ownRequest: row.user_email === actor,
+          duration,
+          requestedDuration: waiting.duration_code,
+          directory,
+          ...(becameExternal ? { externalAcknowledged: true } : {}),
+        },
+      });
+      return row.user_email as string;
+    });
+    if (userEmail === undefined) throw await this.undecidable(id);
+    await this.hook('onApproved', { requestId: id, userEmail, actor, at });
+    const { answer } = await this.process(id, userEmail, actor, actor);
+    return { ...(await this.detail(actor, id)), ...answer };
+  }
+
+  /**
+   * The approved requests nothing processed: a stop or a busy pool right after the decision. As the jobs do, it stops
+   * at the first refusal of the plugin's own access (each attempt grants the group), and at a busy pool (each would
+   * wait for it in turn).
+   */
+  async resume(): Promise<{ resumed: number; refusedBy?: string }> {
+    const { knex, config } = this.options;
+    if (config.shadowMode) return { resumed: 0 };
+    const rows: Row[] = await knex(TABLE)
+      .where({ status: 'PENDING_ADMIN', decision: 'APPROVED' })
+      .where(q =>
+        q
+          .whereNull('processing_until')
+          .orWhere('processing_until', '<', this.options.now?.() ?? new Date()),
+      )
+      .orderBy('decided_at')
+      .limit(RESUME_BATCH)
+      .select('id', 'user_email', 'decision_by');
+    let resumed = 0;
+    for (const r of rows) {
+      const { answer, refusedBy, busy } = await this.process(
+        Number(r.id),
+        r.user_email,
+        r.decision_by,
+      );
+      if (refusedBy) return { resumed, refusedBy };
+      if (busy) break;
+      if (answer.outcome !== 'PROCESSING') resumed++;
+    }
+    return { resumed };
+  }
+
+  /** `actor`: the administrator waiting for the answer; none for a job. Never throws. */
+  private async process(
+    id: number,
+    email: string,
+    approvedBy: string,
+    actor?: string,
+  ): Promise<Processed> {
+    const { fulfilment, requests, notices, logger } = this.options;
+    let res;
+    try {
+      // Only while it still waits: one that moved on belongs to the waiting list or the buffer.
+      res = await fulfilment.submit(id, { actor, from: ['PENDING_ADMIN'] });
+    } catch (e) {
+      logger.warn(`approved request ${id} not processed yet: ${logged(e)}`);
+      return {
+        answer: { outcome: 'PROCESSING', message: OUTCOMES.PROCESSING },
+        busy: e instanceof PoolLockTimeoutError,
+      };
+    }
+    try {
+      await requests.afterFulfilment(email, res, { approvedBy });
+    } catch (e) {
+      logger.warn(`approved request ${id}: not notified, ${logged(e)}`);
+    }
+    void notices.kick();
+    return {
+      answer: {
+        outcome: res.outcome,
+        message: res.refusal ? REFUSED_MESSAGE : OUTCOMES[res.outcome],
+        ...(res.queuePosition !== undefined
+          ? { queuePosition: res.queuePosition }
+          : {}),
+      },
+      refusedBy: res.refusal?.cause,
+    };
+  }
+
+  /**
+   * A look at the directory before an approval, for every account, external ones too: one it does not know or names
+   * inactive is a confirmed leaver, and no approval gives it a license (`departure`; in catalog mode nothing is).
+   * Returns what the audit entry records, and whether the account is external today.
+   */
+  private async accountStillThere(
+    request: Row,
+  ): Promise<{ directory: string; external: boolean }> {
+    const { config, directorySource } = this.options;
+    const email: string = request.user_email;
+    let account;
+    try {
+      account = await this.lookup(email);
+    } catch (e) {
+      if (!(e instanceof DirectoryUnavailableError)) throw e;
+      throw new GcpCoreError(
+        'UPSTREAM_UNAVAILABLE',
+        'the directory is unavailable: nothing was decided, try again in a few minutes',
+      );
+    }
+    const allowed = config.policy.eligibility.allowedAccountStatuses;
+    const gone = departure(account, directorySource, allowed);
+    if (gone === 'absent')
+      throw conflict(
+        'the directory does not know this account: it cannot be approved, reject the request instead',
+      );
+    if (gone === 'inactive')
+      throw conflict(
+        'the directory says this account is inactive: it cannot be approved, reject the request instead',
+      );
+    if (!account)
+      return { directory: 'absent', external: this.isExternalAccount(email) };
+    const activity = directoryActivity(account.status, allowed);
+    return {
+      directory: activity === 'inactive' ? 'status-not-allowed' : activity,
+      external: this.isExternalAccount(email, account),
+    };
+  }
+
+  /** For the screen, before anyone clicks: external today and not at the request; `null` when it cannot be told. */
+  private async externalSince(request: Row): Promise<boolean | null> {
+    if (this.externalAtRequest(request)) return false;
+    const email: string = request.user_email;
+    if (this.isExternalAccount(email)) return true;
+    try {
+      const account = await this.lookup(email);
+      return this.isExternalAccount(email, account ?? undefined);
+    } catch (e) {
+      if (!(e instanceof DirectoryUnavailableError)) throw e;
+      return null;
+    }
+  }
+
+  private externalAtRequest(request: Row): boolean {
+    return (
+      request.dir_reason_code === 'EXTERNAL_ACCOUNT' ||
+      request.dir_snapshot_json?.isExternal === true
+    );
+  }
+
+  private lookup(email: string) {
+    const { directory, config } = this.options;
+    return lookupWithTimeout(directory, email, config.directory.timeoutMs);
+  }
+
+  /** The one place where an approval says an account is external: by its address, or by what the directory says. */
+  private isExternalAccount(
+    email: string,
+    account?: DirectoryAccount,
+  ): boolean {
+    const policy = externalAccountPolicy(this.options.config);
+    return recogniseExternal(policy, email, account).status === 'external';
   }
 
   /** Why a decision changed nothing: unknown, decided by someone, or closed. */
@@ -171,24 +446,27 @@ export class ApprovalsService {
       .first();
     if (!r || (!r.escalated_at && !r.decision && r.status !== 'PENDING_ADMIN'))
       return notFound();
-    return new GcpCoreError(
-      'CONFLICT',
-      r.decision
-        ? `this request was already ${r.decision.toLowerCase()} by ${
-            r.decision_by
-          }`
-        : 'this request is not waiting for a decision anymore',
-    );
+    let why = 'this request is not waiting for a decision anymore';
+    if (r.decision)
+      why = `this request was already ${r.decision.toLowerCase()} by ${
+        r.decision_by
+      }`;
+    else if (r.status === 'EXPIRED')
+      why = 'this request expired without a decision';
+    return new GcpCoreError('CONFLICT', why);
   }
 
   /** A hook's message may name the user: only the class of its error is logged. */
-  private async rejected(event: GcaLifecycleEvent) {
+  private async hook(
+    name: 'onApproved' | 'onRejected',
+    event: GcaLifecycleEvent,
+  ) {
     for (const hook of this.options.hooks) {
       try {
-        await hook.onRejected?.(event);
+        await hook[name]?.(event);
       } catch (e) {
         this.options.logger.warn(
-          `approval hook ${hook.id}.onRejected failed: ${(e as Error)?.name}`,
+          `approval hook ${hook.id}.${name} failed: ${(e as Error)?.name}`,
         );
       }
     }
@@ -229,23 +507,37 @@ export class ApprovalsService {
     return query;
   }
 
-  /** The suffix of the local part of an external address (spec §8.2), or what the directory said. */
-  private get externalSuffix() {
-    return this.options.config.policy.accounts.externalEmailSuffix.toLowerCase();
+  /**
+   * The account type is what the check stored (`recogniseExternal`: suffix, patterns, directory), shown and filtered
+   * alike. Only a request with no stored verdict (never checked, or checked by an earlier version) is read from the
+   * address, by the suffix and the patterns (spec §8.2).
+   */
+  private externalByAddress(email: string) {
+    const { accounts } = this.options.config.policy;
+    return recogniseExternal(accounts, email).status === 'external';
   }
 
   private accountType(query: Knex.QueryBuilder, type: 'internal' | 'external') {
-    const suffix = this.externalSuffix;
-    const bySuffix = suffix
-      ? this.options.knex.raw(
-          "right(split_part(user_email, '@', 1), char_length(?)) = ?",
-          [suffix, suffix],
-        )
-      : this.options.knex.raw('false');
+    const { externalEmailSuffix, externalEmailPatterns } =
+      this.options.config.policy.accounts;
+    const literal = (v: string) => v.replace(/[\\%_]/g, '\\$&');
+    const patterns = externalEmailPatterns.map(p =>
+      literal(p.trim().toLowerCase()).replace(/\*/g, '%'),
+    );
+    const suffix = externalEmailSuffix.trim().toLowerCase();
+    if (suffix !== '') patterns.push(`%${literal(suffix)}@%`);
+    // Both Unicode compositions, not `normalize()`: it needs a UTF-8 database.
+    const byAddress = this.options.knex.raw('lower(user_email) like any (?)', [
+      patterns.flatMap(p => [p.normalize('NFC'), p.normalize('NFD')]),
+    ]);
     const said = "dir_snapshot_json->>'isExternal'";
     if (type === 'external')
-      void query.where(q => q.where(bySuffix).orWhereRaw(`${said} = 'true'`));
-    else void query.whereNot(bySuffix).whereRaw(`${said} = 'false'`);
+      void query.where(q =>
+        q
+          .whereRaw(`${said} = 'true'`)
+          .orWhere(u => u.whereRaw(`${said} is null`).where(byAddress)),
+      );
+    else void query.whereRaw(`${said} = 'false'`);
   }
 
   private sorted(query: Knex.QueryBuilder, f: ApprovalsQuery) {
@@ -263,13 +555,11 @@ export class ApprovalsService {
 
   private toRequest(actor: string, r: Row): ApprovalRequest {
     const snapshot: Row | null = r.dir_snapshot_json;
-    const suffix = this.externalSuffix;
-    const external =
-      (suffix !== '' && r.user_email.split('@')[0].endsWith(suffix)) ||
-      snapshot?.isExternal === true;
+    const said: boolean | undefined =
+      snapshot?.isExternal ??
+      (this.externalByAddress(r.user_email) ? true : undefined);
     let accountType: 'internal' | 'external' | null = null;
-    if (external) accountType = 'external';
-    else if (snapshot?.isExternal === false) accountType = 'internal';
+    if (said !== undefined) accountType = said ? 'external' : 'internal';
     const answers: Record<string, string> = r.form_answers_json ?? {};
     const questions = this.options.config.policy.questions;
     const asked = new Set(questions.map(q => q.id));

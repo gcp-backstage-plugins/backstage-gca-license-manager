@@ -99,7 +99,7 @@ function liveStartProblem(
         changes.push('set gcaLicenseManager.directory.mode: gcp-core');
       if (simulatedCore)
         changes.push(
-          'set gcpCore.directory.mode: catalog or http and remove any simulated directory override',
+          'set gcpCore.directory.mode: http, ldap or google-workspace (catalog is degraded) and remove any simulated directory override',
         );
     }
   }
@@ -235,6 +235,17 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             'gca-license-manager runs in shadow mode: no write to Google',
           );
         }
+        // docs/DECISIONS.md `directory.sources`: `catalog` is the degraded mode.
+        if (
+          !settings.config.shadowMode &&
+          !extensions.directory &&
+          settings.config.directory.mode === 'gcp-core' &&
+          gcpCore.directory.id === 'catalog'
+        ) {
+          logger.warn(
+            'gcpCore.directory.mode is catalog while gcaLicenseManager.shadowMode is false: the catalog cannot confirm that a person has left (an absent user is only "not found"); use http, ldap or google-workspace',
+          );
+        }
         if (extensions.rules.length > 0) {
           logger.info(
             `custom eligibility rules: ${extensions
@@ -292,6 +303,8 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             httpAuth,
             permissions,
             identity,
+            codeLabel: settings.config.policy.eligibility.codeLabel,
+            shadowMode: settings.config.shadowMode,
           }),
         );
         router.use(

@@ -37,9 +37,11 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     await db.drop();
   });
 
-  async function start(options: Partial<StartOptions> = {}) {
+  async function start(
+    options: Partial<StartOptions> & { directoryId?: string } = {},
+  ) {
     fakeGoogle();
-    const directory = fakeDirectory();
+    const directory = fakeDirectory(options.directoryId);
     const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
     const plugin = await startPlugin(
       { knex: db.knex, ...options },
@@ -134,13 +136,20 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
       previousRejections: 0,
     };
     expect(list.body.items).toEqual([item]);
-    const detail = await plugin.get(`/admin/approvals/${id}`);
-    expect(detail.body).toEqual({ ...item, history: [] });
     expect(plugin.directory.lookups).toHaveLength(lookups);
+    // The detail alone asks the directory, to say whether the account became external.
+    const detail = await plugin.get(`/admin/approvals/${id}`);
+    expect(detail.body).toEqual({
+      ...item,
+      history: [],
+      externalSinceRequest: false,
+    });
+    expect(plugin.directory.lookups).toHaveLength(lookups + 1);
   });
 
   it('shows nothing old once a check finds no account', async () => {
-    const plugin = await start();
+    // Absence in a catalog leaves the escalation open.
+    const plugin = await start({ directoryId: 'catalog' });
     plugin.directory.attributes = { site: 'Site 1', division: 'Division D' };
     plugin.directory.noCode.add(OTHER);
     await plugin.post('/me/requests', OTHER).send(CHECK);
@@ -247,6 +256,49 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
           reason: 'not now',
         },
       }),
+    ]);
+  });
+
+  it('reads a request never checked with the patterns as well as the suffix', async () => {
+    const { get } = await start({
+      policy: {
+        accounts: {
+          externalEmailSuffix: '.ext',
+          externalEmailPatterns: ['*@partner.example.com', '*.x_%*@*'],
+        },
+      },
+    });
+    for (const [user_email, minute] of [
+      ['ann@example.com', 0],
+      ['bob.ext@example.com', 1],
+      ['cat@partner.example.com', 2],
+      ['dan.x_%1@example.com', 3],
+      ['eve.xy@example.com', 4],
+    ] as const)
+      await request({
+        user_email,
+        origin: 'IMPORT',
+        escalated_at: new Date(Date.UTC(2026, 2, 1, 0, minute)),
+      });
+    const listed = async (query: string) => {
+      const res = await get(`/admin/approvals?${query}`);
+      return res.body.items.map(
+        (i: { userEmail: string; directory: { accountType: string } }) => [
+          i.userEmail.split('@')[0],
+          i.directory.accountType,
+        ],
+      );
+    };
+    const external = [
+      ['bob.ext', 'external'],
+      ['cat', 'external'],
+      ['dan.x_%1', 'external'],
+    ];
+    expect(await listed('accountType=external')).toEqual(external);
+    expect(await listed('')).toEqual([
+      ['ann', null],
+      ...external,
+      ['eve.xy', null],
     ]);
   });
 
@@ -415,6 +467,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
       state: 'REJECTED',
       rejections: [expect.objectContaining({ reason: REASON, decidedBy: ME })],
     });
+    await plugin.settled();
     expect(spy.mails()).toEqual([
       expect.objectContaining({
         to: [OTHER],
@@ -448,6 +501,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect(again.body.error.message).toBe(
       `this request was already rejected by ${ME}`,
     );
+    await plugin.settled();
     expect(spy.mails()).toHaveLength(1);
   });
 
@@ -461,6 +515,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     ]);
     expect(answers.map(a => a.status).sort()).toEqual([200, 409]);
     expect(await audit()).toHaveLength(1);
+    await plugin.settled();
     expect(spy.mails()).toHaveLength(1);
     expect(spy.rejected).toHaveLength(1);
   });
@@ -507,20 +562,18 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
   });
 
-  it.each(['EXPIRED', 'ABANDONED'])(
-    'answers 409 once the request is %s',
-    async status => {
-      const plugin = await start();
-      const id = await escalate(plugin);
-      await db.knex('license_requests').where({ id }).update({ status });
-      const res = await reject(plugin, id);
-      expect(res.status).toBe(409);
-      expect(res.body.error.message).toBe(
-        'this request is not waiting for a decision anymore',
-      );
-      expect(await audit()).toEqual([]);
-    },
-  );
+  it.each([
+    ['EXPIRED', 'this request expired without a decision'],
+    ['ABANDONED', 'this request is not waiting for a decision anymore'],
+  ])('answers 409 once the request is %s', async (status, message) => {
+    const plugin = await start();
+    const id = await escalate(plugin);
+    await db.knex('license_requests').where({ id }).update({ status });
+    const res = await reject(plugin, id);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe(message);
+    expect(await audit()).toEqual([]);
+  });
 
   it.each([
     ['no reason', {}],
@@ -549,6 +602,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     await failAuditOf(db.knex, 'request.reject');
     expect((await reject(plugin, id)).status).toBe(500);
     expect((await plugin.get('/admin/approvals')).body.total).toBe(1);
+    await plugin.settled();
     expect(spy.mails()).toEqual([]);
     expect(spy.rejected).toEqual([]);
   });
@@ -571,6 +625,7 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     const plugin = await start({ ...spy.options, shadow: true });
     const id = await escalate(plugin);
     expect((await reject(plugin, id)).status).toBe(200);
+    await plugin.settled();
     expect(spy.mails()).toEqual([]);
     expect(
       await db

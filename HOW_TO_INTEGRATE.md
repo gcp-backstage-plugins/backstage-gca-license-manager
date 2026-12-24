@@ -51,14 +51,14 @@ Rules for the agent, all phases:
 
 Read only. Record a source for each fact (file, command output, or "told by the operator on <date>").
 
-| Item                                            | How to find it                                                                                                                                | Stop and ask if                                                  |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy) | the backend still uses the legacy system                         |
-| Database                                        | `backend.database` in `app-config*.yaml`                                                                                                      | not PostgreSQL                                                   |
-| Directory source                                | the catalog `User` entities and their annotations, or an HTTP directory                                                                       | eligibility attributes (status, code, business unit) are unknown |
-| Billing account and GCA orders                  | `gcloud billing accounts list`; the operator                                                                                                  | several billing accounts hold GCA orders                         |
-| Target groups and projects                      | the IaC of the landing zone                                                                                                                   | no group is bound to `roles/cloudaicompanion.user`               |
-| Mail                                            | the company's SMTP relay or Backstage notifications                                                                                           | none is allowed                                                  |
+| Item                                            | How to find it                                                                                                                                                    | Stop and ask if                                                  |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Backstage release, backend and frontend systems | `backstage.json`, `packages/backend/src/index.ts` (`createBackend`), `packages/app` (`createApp` of `@backstage/frontend-defaults` or legacy)                     | the backend still uses the legacy system                         |
+| Database                                        | `backend.database` in `app-config*.yaml`                                                                                                                          | not PostgreSQL                                                   |
+| Directory source                                | an HTTP directory API, LDAP or Google Workspace; else the catalog `User` entities and their `metadata.labels` (degraded, [Directory sources](#directory-sources)) | eligibility attributes (status, code, business unit) are unknown |
+| Billing account and GCA orders                  | `gcloud billing accounts list`; the operator                                                                                                                      | several billing accounts hold GCA orders                         |
+| Target groups and projects                      | the IaC of the landing zone                                                                                                                                       | no group is bound to `roles/cloudaicompanion.user`               |
+| Mail                                            | the company's SMTP relay or Backstage notifications                                                                                                               | none is allowed                                                  |
 
 ## Phase 2. Configure
 
@@ -73,12 +73,167 @@ is commented in the template.
 
 **Stop and ask the operator if**: an eligibility rule, a duration list or a link is not known.
 
+### Directory sources
+
+Eligibility and the detection of departed people need the enterprise directory, read through gcp-core
+(`gcpCore.directory.mode`). Each source must supply the eligibility code.
+
+| Source             | Departed people                                     | Use it                              |
+| ------------------ | --------------------------------------------------- | ----------------------------------- |
+| `http`             | an inactive status, or an account not found         | your HR or IdP has an API           |
+| `ldap`             | an inactive status, a departed branch, or not found | your directory speaks LDAP          |
+| `google-workspace` | suspended, deleted, or not found                    | your accounts are Google Workspace  |
+| `catalog`          | **none**: it never names an account inactive        | degraded, when nothing else is open |
+
+**`catalog` is a degraded mode.** A user missing from the catalog is only "not found", which does not prove a departure.
+The plugin only flags and an administrator decides: do not expect it to confirm departures or revoke licenses on its
+own. A new request of an absent user is refused (the user can escalate it). A waiting or retried request that has to be
+checked again and whose user is absent is **not** closed: it keeps its place without holding the others back, is checked
+again at each run, and is flagged with the reason `ACCOUNT_NOT_FOUND` (a `queue` run also lists its number under
+`checkFailed`). A kept request holds no seat (a retry takes one again; a buffered one first asks Google whether the
+license was already assigned). Only a waiting request keeps a reserved seat, when Google already licenses the user or
+cannot be asked. It is logged once, when first flagged. **No administrator action reaches a waiting or buffered request
+yet** (#99): today the administrator can only add the missing `User` entity to the catalog, and a later run serves the
+request, if the code is allowed and a seat is free. A live plugin on it starts, with a warning. Automatic revocation of
+leavers needs a real directory, and is not built yet (#44). A directory provider of your own module of the extension
+point is also accepted.
+
+### Setting up a directory source
+
+Set `gcaLicenseManager.directory.mode: gcp-core`, then configure one source in the `gcpCore.directory` block.
+gcp-core's own playbook has the details of each key
+([HOW_TO_INTEGRATE.md](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/HOW_TO_INTEGRATE.md)).
+Whatever the source:
+
+- **Eligibility code**: give the gcp-core attribute the name `eligibilityCode`, as in the examples below, or name yours
+  in `gcaLicenseManager.directory.fieldMapping.eligibilityCode`. Without a code, every request ends in _Directory KO_.
+- **Account status**: the plugin reads what the source says of the account, as `ACTIVE`, `INACTIVE` or unknown (keep
+  `ACTIVE` in `policy.eligibility.allowedAccountStatuses`). An attribute named by `fieldMapping.status` (by default one
+  called `status`) replaces `ACTIVE` and unknown, never `INACTIVE`: an account the source says has left stays inactive.
+  Statuses are compared without case.
+- **Departed or only not allowed**: a person is a departure only when a real directory does not find them or answers
+  `INACTIVE` (the source's own `inactive`; a directory module of your own names it with the status `INACTIVE`). Any
+  other status that `allowedAccountStatuses` does not list (`ON_LEAVE`) only refuses the automatic approval: the person
+  can escalate and an administrator can approve. So list every departure in the source's `inactiveValues`: a status
+  such as `TERMINATED` that the source does not turn into `inactive` can still be approved by an administrator.
+- **One value per attribute**: an LDAP attribute that holds several values (`employeeType` may) reads as missing. With
+  `http` and `google-workspace`, a list is not read, even a list of one item (a Workspace path may pick `primary`).
+- **An account not found is a confirmed leaver** for `http`, `ldap` and `google-workspace`, so the account the backend
+  reads with must see **every** person. Today such an account is refused at request and flagged by
+  `directory-recheck`; automatic revocation is not built yet (#44).
+- **An error is never a departure**: an outage, a refused permission or several entries for one address answer "try
+  again" at request, `ERROR` at re-check, and keep a waiting request in the list.
+
+#### LDAP
+
+Obtain from the directory team:
+
+- the server name, and **LDAPS** (port 636) or **StartTLS** (port 389); a plain connection is refused at start;
+- the certificate of the private CA, if the server's certificate is not signed by a public one;
+- a **read-only** bind account (DN and password) that can search the people, departed ones included. An entry hidden by
+  access control, or a filter on an attribute the server does not know, reads as "not found", not as an error;
+- the search base, the attribute holding the e-mail, and the attributes holding the eligibility code and the status;
+  where departed accounts are moved, if they are.
+
+```yaml
+gcpCore:
+  directory:
+    mode: ldap
+    ldap:
+      url: ldaps://ldap.example.com:636
+      # startTls: true # with an ldap:// URL
+      # ca: { $file: ./ldap-ca.pem }
+      bindDn: cn=backstage-reader,ou=services,dc=example,dc=com
+      bindPassword: ${LDAP_BIND_PASSWORD}
+      baseDn: ou=people,dc=example,dc=com
+      filter: (mail={email}) # the default
+      departed:
+        baseDn: ou=departed,dc=example,dc=com
+      fields:
+        active: <status-attribute> # absent = every entry of baseDn is active
+        activeValues: [active]
+        inactiveValues: [terminated]
+        attributes:
+          eligibilityCode: <code-attribute>
+          employeeType: employeeType # the kind of account, under its own name
+```
+
+#### Google Workspace
+
+Obtain from a Workspace **super administrator**
+([gcp-core's IAM table](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/HEAD/docs/iam-permissions.md)):
+
+- a custom admin role with **Admin API privileges > Users > Read** only, assigned to the backend's **service account
+  itself** on every organizational unit
+  ([Assign specific admin roles](https://knowledge.workspace.google.com/admin/users/assign-specific-admin-roles)).
+  No key file, no domain-wide delegation;
+- the Admin SDK API enabled on the project;
+- the customer id, and **every** domain and domain alias: an address elsewhere is an error, so such a user is never
+  verified;
+- the custom schema and field holding the eligibility code.
+
+```yaml
+gcpCore:
+  directory:
+    mode: google-workspace
+    googleWorkspace:
+      customerId: <workspace-customer-id>
+      domains: [example.com]
+      # serviceAccount: <service-account-email> # only if the runtime's own token cannot carry the directory scope
+      archivedAs: unknown # what an archived, not suspended, user is: inactive | active | unknown
+      fields:
+        attributes:
+          eligibilityCode: customSchemas.<schema-name>.<field-name>
+          employeeType: customSchemas.<schema-name>.<type-field-name> # the kind of account, under its own name
+```
+
+A suspended user is inactive, and so is a user found only among the deleted ones. An address given again to a colleague
+reads as that colleague.
+
+#### HTTP API and catalog
+
+```yaml
+gcpCore:
+  directory:
+    mode: http
+    http:
+      url: https://directory.example.com/api/people/{email}
+      authType: bearer
+      token: ${DIRECTORY_TOKEN}
+      fields:
+        active: employment.status
+        activeValues: [active]
+        inactiveValues: [terminated]
+        attributes:
+          eligibilityCode: job.code
+          employeeType: employment.type
+```
+
+With `mode: catalog`, the attributes are the `metadata.labels` of the `User` entity (label `eligibilityCode`).
+
+#### Test a source before going live
+
+Reading the directory is not a write: in shadow mode the plugin queries the real source.
+
+1. Keep `shadowMode: true`, configure the source, and add your codes ([Eligibility codes](#eligibility-codes)).
+2. With test accounts (or colleagues who agree), check on _My License_: an eligible person is validated and an unknown
+   code is refused with its reason. A suspended or departed person can usually not sign in: check them on licenses they
+   hold, with the `directory-recheck` job, which looks each license up once a month
+   (`SELECT user_email, dir_check_result, ineligible_reason FROM license_assignments WHERE ended_at IS NULL;`).
+3. Read what answered: `SELECT dir_provider, dir_outcome, dir_reason_code FROM license_requests;` shows
+   `gcp-core:ldap`, `gcp-core:google-workspace`... `TECHNICAL_KO` means the source could not answer: the backend log
+   line `enterprise directory unavailable: ...` (`directory re-check: ...` for the job) gives gcp-core's error, which
+   names the configuration key or the failing step. For an error of another provider, it gives the error class only.
+4. Check a known person of **every** branch, organizational unit or domain: one that the reading account cannot see
+   reads as "not found".
+
 ## Phase 3. Grant least-privilege IAM
 
 **Do**: copy [`templates/terraform/`](templates/terraform/) into the company's IaC, fill its variables, open the change
 with the CI job of [`templates/ci/github/`](templates/ci/github/) or [`templates/ci/gitlab/`](templates/ci/gitlab/)
 (plan on review, apply from one protected branch, keyless). What each permission is for:
-[docs/iam-permissions.md](docs/iam-permissions.md).
+[docs/iam-permissions.md](docs/iam-permissions.md). A directory source needs its own rights, granted outside Google
+Cloud IAM ([Setting up a directory source](#setting-up-a-directory-source)).
 
 **Stop and ask the operator if**: the backend identity would need more than the listed permissions, or the group
 owners refuse a MANAGER membership for the backend identity.
@@ -89,8 +244,17 @@ owners refuse a MANAGER membership for the backend identity.
 [`templates/backend-wiring.ts`](templates/backend-wiring.ts); add `@gcp-backstage/backstage-plugin-gca-license-manager` to
 `packages/app` as in [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx): the _My License_ page is served
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
-route you choose in the legacy one). The packages come from
-GitHub ([Install from GitHub](#install-from-github)).
+route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
+permission of one of its views sees an *Administration* link there (today the authorised codes,
+`gca.admin.allowlist.manage`), the others do not, and a direct visit tells them so. The page asks
+`GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
+The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
+style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
+Apps created by `create-app` on this release already do; without it the pages are not usable, not merely plain: their
+fields, tables, lists and confirmation dialog have no layout.
+Checked on Backstage 1.57.4 (new and legacy frontend systems): on an older release, check the links between the
+views, which rely on the app's router being given to Backstage UI.
+The packages come from GitHub ([Install from GitHub](#install-from-github)).
 The backend needs PostgreSQL (it refuses SQLite at start) and runs its migrations on start. Each job
 holds a session-level advisory lock on one pool connection for the whole run (no open transaction, so
 `idle_in_transaction_session_timeout` does not end it): size the pool for it. If that connection is lost during a run
@@ -107,6 +271,38 @@ Yarn clones the repository, installs it and builds each package, once per commit
 `git`, and access to `github.com` from the machines that install; `<sha>`, the full commit of this repository you
 install (a commit of `master`, or the one of the pull request you were asked to try).
 
+**Before you install**, in the adopter's application:
+
+- **Backstage release.** `npx @backstage/create-app@0.9.5` (Backstage 1.58) makes an application that builds as it is.
+  On Backstage 1.57, new (`create-app@0.9.4`) or existing, add one line to the root `resolutions`:
+
+  ```json
+      "@backstage/cli": "0.37.0",
+  ```
+
+  Without it, `yarn build:all` or `yarn start` can stop, with or without this plugin, with `TypeError: Cannot read
+  properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
+  `@backstage/cli-module-*` releases that the 0.36 CLI cannot load. Remove the line when you move to 1.58.
+- **`git`** is needed wherever `yarn install` runs, the image build included: in `packages/backend/Dockerfile` of a new
+  application, add `git ca-certificates` to the `apt-get install` line, else the image build stops (`spawn git ENOENT`).
+- **First install.** Yarn builds each package from its repository and prints nothing meanwhile: allow several minutes.
+- **PostgreSQL** as the database (a new 1.57 application comes with SQLite, which the plugin does not support; a new
+  1.58 one with `embedded-postgres`). In `app-config.yaml`, for your own server:
+
+  ```yaml
+  backend:
+    database:
+      client: pg
+      connection:
+        host: ${POSTGRES_HOST}
+        port: ${POSTGRES_PORT}
+        user: ${POSTGRES_USER}
+        password: ${POSTGRES_PASSWORD}
+  ```
+- **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
+  (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
+  2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
+
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
    gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
@@ -114,9 +310,9 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=1c2392f817414ce90439ce665e1d963b814e9332",
     "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gca-license-manager-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gca-license-manager-common": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-common&commit=<sha>",
@@ -151,8 +347,7 @@ root `package.json` at the new commit, run `yarn install`; database migrations r
 | `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
 | `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
-**To try it without cloud access**: use PostgreSQL (`backend.database.client: pg`; a new application comes with
-SQLite, which the plugin refuses) and copy the `gcaLicenseManager` block of Phase 2 as it is: everything is simulated,
+**To try it without cloud access**: configure PostgreSQL (above) and copy the `gcaLicenseManager` block of Phase 2 as it is: everything is simulated,
 in shadow mode, and no `gcpCore` block is needed. The _My license_ page answers once the signed-in user's `User`
 entity has `spec.profile.email`; with guest sign-in, also set `auth.providers.guest.userEntityRef` to that entity
 (the guest of a new application is `user:default/guest` in `examples/org.yaml`, with no e-mail).
@@ -218,15 +413,129 @@ administrators (`requestFailed`).
 When [Google refuses the plugin](#when-google-refuses-the-plugin), the administrators are e-mailed
 (`adminAccessRefused`) with the refused call and the request it was noticed at.
 
-Nobody waits for these e-mails: they are written in the database, then sent in the background. What cannot be sent is
+Nobody waits for these e-mails, nor for those about a decision on an escalated request (`requestApproved`,
+`requestRejected`, `requestExpired`): they are written in the database, then sent in the background. What cannot be sent is
 tried again after 5 minutes, then twice as long each time (at most a day), for 7 days; retries start after a `queue` or
 `buffer-retry` run, so keep one of them enabled.
+
+### External accounts
+
+An external account (contractor) is never approved automatically: its user can escalate to the administrators. **Stop
+and ask the operator** how the organization marks external accounts, on the address, in the directory, or both. An
+account is external as soon as **one** pattern or **one** rule matches. With nothing set, only a directory flag named
+`isExternal` is read.
+
+> **Before going live: your external people must be in the directory.** With `http`, `ldap`, `google-workspace` or a
+> directory module of your own, external people are looked up like anybody else, at the request, at the escalation and
+> at the approval: one the directory does not find, or names inactive, is **blocked** and no administrator can give
+> them a license. If your contractors are not in the directory, add them there first (or they can get no license).
+> gcp-core's `catalog` mode blocks nobody for being absent. An external person who is present and active is still never
+> approved automatically.
+
+```yaml
+gcaLicenseManager:
+  policy:
+    accounts:
+      externalEmailSuffix: '.ext' # optional: the local part ends with it (name.ext@example.com)
+      externalEmailPatterns:
+        - '*.external@*' # local part ending with .external
+        - '*@*.external.example.com' # any subdomain of external.example.com
+        - '*@partner.example.com' # one domain
+      externalDirectoryRules:
+        - attribute: employeeType
+          values: [contractor, intern] # any of these: external
+          internalValues: [employee] # optional: any other value, or none, goes to an administrator
+        - attribute: affiliation
+          values: [partner]
+```
+
+A rule reads an attribute that the directory source **declares**: gcp-core returns only the attributes of its
+`fields.attributes`, and a rule naming another one gets no value. With the rules above, keep in the block of your source
+([Setting up a directory source](#setting-up-a-directory-source)):
+
+```yaml
+gcpCore:
+  directory:
+    mode: http
+    http:
+      url: https://directory.example.com/api/people/{email}
+      authType: bearer
+      token: ${DIRECTORY_TOKEN}
+      fields:
+        active: employment.status
+        activeValues: [active]
+        inactiveValues: [terminated]
+        attributes:
+          eligibilityCode: job.code
+          employeeType: employment.type # the left-hand name is the rule's `attribute`
+          affiliation: employment.affiliation
+```
+
+With `ldap` the right-hand side is the LDAP attribute (`employeeType: employeeType`), with `google-workspace` the path
+in the user (`customSchemas.<schema-name>.<field-name>`), with `catalog` the labels of the `User` entity are the
+attributes.
+
+**One value per attribute.** gcp-core reads a single value: a **list** in the answer of the HTTP API or of Google
+Workspace, even of one item, and an LDAP attribute with several values, are dropped, and the rule gets no value. Such
+an account is read as internal with a warning, or goes to an administrator with `internalValues`. Have the source give
+one value (the mapped `isExternal` flag is read the same way). A directory module of your own may give a list in
+`rawAttributes`: every value is then looked at.
+
+**Patterns** cover the **whole address**, whatever the case. `*` is any run of characters, `.` and `@` included; every
+other character is itself. An address holds one `@`, so ending a pattern with `@*` keeps it on the local part, and
+starting it with `*@` keeps it on the domain:
+
+| Pattern                    | Matches                                                                                            | Does not match                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `*.ext*`                   | `john.ext@example.com`, **also** `john.extra@example.com` and `john@mail.external-company.example` | `john.text@example.com`          |
+| `*.ext@*`                  | `john.ext@example.com`                                                                             | `john.extra@example.com`         |
+| `*.external*@*`            | `jane.external2@example.com`                                                                       | `jane@mail.external.example.com` |
+| `*@*.external.example.com` | `jane@a.external.example.com`                                                                      | `jane@external.example.com`      |
+| `*.ext`                    | an address whose **domain** ends with `.ext`                                                       | `john.ext@example.com`           |
+
+Only `*` is special. **Regular expressions are not supported**: a pattern written as one (`regex:`, `\`, `(`, `)`,
+`[`, `]`, `{`, `}`, `|`, `,`, a leading `^`, `/`, `.*` or `.+`, a trailing `$` or `/`) stops the start with the
+wildcard form to write instead. So does a pattern that could match no address: neither `*` nor `@`, nothing on one side
+of the `@` (`@partner.example.com`: write `*@partner.example.com`), a domain or a name that starts or ends with a dot
+(`*@.partner.example.com`: write `*@*.partner.example.com`), quotes or `;` around or between patterns. The suffix is
+the same: the end of the part before the `@` only, without `*`, `@`, quotes or spaces inside. A tag in the
+address escapes a pattern that ends on the suffix: `john.ext+x@example.com` does not match `*.ext@*`; add `*.ext+*@*`
+if your mail system allows such tags. Accents match whatever their Unicode composition.
+
+**Directory rules** read the attributes of the account as the directory source returns them (gcp-core's `attributes`;
+a directory module of your own fills `rawAttributes`). The attribute name is exact; values are compared trimmed,
+whatever the case. The mapped `directory.fieldMapping.isExternal` flag keeps working: `true`, `yes` or `1` mean
+external.
+
+**A value nobody declared** (or a missing attribute):
+
+- the rules of an attribute without `internalValues` block nothing: the account is read as internal and the backend
+  logs one warning per value and day (per replica), naming the setting and never the value;
+- with `internalValues` (`docs/DECISIONS.md` › `accounts.internal-values`), the account is not
+  approved automatically (`EXTERNAL_STATUS_UNKNOWN`) and goes to an administrator if its user escalates, with the same
+  kind of warning. The simulated directory returns no attribute, so every simulated account is then unknown;
+  To send an unknown value of the `isExternal` flag to an administrator, add a rule on that attribute with
+  `values` and `internalValues`;
+- a value of the `isExternal` flag other than `true`, `yes`, `1`, `false`, `no` or `0` is warned about the same way.
+
+**What people see**: the requester reads a plain message. Administrators get the setting that matched
+(`policy.accounts.externalDirectoryRules[0] (employeeType)`) in the escalation e-mail and in the reason of the monthly
+directory re-check, never the directory value. The account type of an escalated request (shown and filtered by the
+approvals API) is what its check found; a request that no check judged is read from its address, by the suffix and the patterns.
+
+**After a change of these settings**, requests already waiting are served as they were checked, like a removed
+eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
+removed, and reserved licenses are not re-checked. A request validated but not yet submitted, whose address a pattern
+now covers, cannot be submitted: it has to be validated again. A request that no real directory had checked is checked
+with the current settings.
+
+An invalid pattern or rule, or a misspelt key under `accounts` or in a rule, stops the start and names the key.
 
 ### Eligibility codes
 
 A request is approved automatically only if the directory gives its user a code of the plugin's list of authorised
-codes. Administrators manage that list through the REST API (the admin page is issue #90), which needs the Backstage
-permission `gca.admin.allowlist.manage`.
+codes. Administrators manage that list in the *Administration* of the plugin page (view *Approved codes*) or through
+the REST API; both need the Backstage permission `gca.admin.allowlist.manage`.
 
 **Do**: grant that permission in your permission policy to the group of the license administrators only, then add the
 codes, signed in as one of them:
@@ -244,7 +553,8 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
 - The answer lists the codes `added` and those `existing` already, which are left unchanged. One invalid code rejects
   the whole call (`400`, `error.details.invalid`).
 - `GET` on the same path lists them (`limit`, 50 by default and at most 1000, and `offset`; any other parameter or
-  value answers `400`), with the number of active licenses of each. A code the simulator seeded that does not count is marked `ignored`: add it to make it
+  value answers `400`), with the number of active licenses and of waiting requests of each. A code the simulator
+  seeded that does not count is marked `ignored`: add it to make it
   yours.
 - `POST` on `.../v1/admin/allowlist/remove` with `{"codes": ["<code>", "<code>"]}` (at most 200, compared without case)
   removes codes. The answer lists each as `removed` or `notFound`; an empty or over-long code rejects the whole call
@@ -275,6 +585,16 @@ codes are there.
 A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
 with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
 
+**Who cannot ask**: a person a real directory (HTTP API, LDAP, Google Workspace, or a directory module of your own)
+does not find or names inactive, external people included. The directory is asked again at the escalation:
+`POST .../v1/me/requests/<id>/escalate` answers `409` for such a person, no administrator is told, and _My License_ asks
+them to have their directory record corrected, then check again; it answers `503` while the directory cannot answer,
+with nothing changed. Once live, a check the simulator made cannot be escalated either: the person checks again.
+`GET .../v1/me/status` says it in `request.canEscalate`, and why in `request.escalationBlocked` (`record` or
+`new-check`). Any other refusal can be escalated, a status that is not allowed (`ON_LEAVE`) included. In gcp-core's
+`catalog` mode neither absence nor a status proves a departure. A directory that cannot answer is never read as absent
+or inactive.
+
 - `GET /api/gca-license-manager/v1/admin/approvals` lists the waiting requests, oldest escalation first. Paging:
   `limit` (50 by default, at most 200) and `offset`. Sort: `sort` = `escalatedAt`, `email` or `duration` (the order of
   `policy.durations`), `order` = `asc` or `desc`. Filters: `search` (part of the e-mail), `source` (`portal`,
@@ -282,7 +602,8 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
-- Both show what the directory answered when the request was checked; the directory is not asked again. The account
+- Both show what the directory answered when the request was checked; only the detail asks it again, to say whether
+  the account became external. The account
   values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
   could not answer, the last answer stays. A `null` field was not provided (`accountType` too, when the directory gives
   no external flag and the e-mail has no external suffix). Requests checked before this version have no division, no
@@ -292,11 +613,42 @@ with the permission `gca.admin.approvals.manage` read them through the REST API 
 - Pages are by offset: a request decided between two calls moves the following ones up, so one can be missed. Read
   again from the first page after deciding.
 
+- `POST .../v1/admin/approvals/<id>/approve` approves a waiting request: `{}` keeps the duration asked,
+  `{"duration": "<code>"}` gives another of `policy.durations` (an unknown one answers `400`, as does any key other than these and `acknowledgeExternal`, below).
+  The answer is the request with `outcome`: `ASSIGNED`; `QUEUED` (no seat: waiting list, behind those already
+  waiting); `BUFFERED` (Google did not answer: retried); `FAILED`; or `PROCESSING` (_Approved, being processed_: the
+  decision is recorded and the next `buffer-retry` run grants the license, so keep that job enabled). The requester
+  gets `licenseAssigned` when the license is active at once, else `requestApproved` then `licenseAssigned`. An approved
+  request is not checked against the eligibility rules again.
+- The approval replaces the eligibility check, not the existence of the account: the directory is asked once, for
+  external people too. It answers `409` for an account the directory does not know or names inactive (neither in
+  gcp-core's `catalog` mode, where nothing proves a departure), and `503` while the directory is unavailable: the request
+  keeps waiting, try again later. The audit entry records what was found in `directory`: `active`,
+  `status-not-allowed`, `unknown` (no status) or `absent` (`catalog` only).
+- An account that is external now, by the directory or by your address patterns, and was not when the request was made:
+  each approval of it must say `"acknowledgeExternal": true`, else `409` (`error.details.reason:
+external-since-request`); the audit entry records it. `GET .../v1/admin/approvals/<id>` says so beforehand in
+  `externalSinceRequest` (`true`, `false`, or `null` when the directory cannot answer or the request is not waiting).
+- While [Google refuses the plugin](#when-google-refuses-the-plugin), an approval is recorded and the request joins
+  the waiting list; the answer says so. `buffer-retry` takes up one unprocessed approval per run then, and is reported
+  `FAILED`.
+- Approving also answers `409` when the person already holds a license, and in shadow mode, where nothing can be
+  approved: the request keeps waiting.
 - `POST .../v1/admin/approvals/<id>/reject` with `{"reason": "..."}` (required, at most 1000 characters) rejects a
   waiting request. The requester reads the reason on _My License_ and in the `requestRejected` e-mail. `404` for an
-  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. An administrator may
-  decide on their own request: the audit entry (`request.reject`) records it as such. Rejecting works in shadow mode,
-  where no e-mail is sent.
+  unknown request; `409` when it was decided meanwhile (the message names who) or is closed. Rejecting works in shadow
+  mode, where no e-mail is sent.
+- An administrator may decide on their own request: the audit entry (`request.approve`, `request.reject`) records it
+  as such. One request gets one decision, whoever and whatever comes at the same time.
+- A request nobody decides on for `policy.escalationTimeoutDays` (15; 0 = never) is closed as `EXPIRED` by the
+  `buffer-retry` job: its user reads it on _My License_, gets a `requestExpired` e-mail and may ask again. Keep that
+  job enabled. In shadow mode nothing expires. The days count from the escalation, and never from before the expiry
+  started to run live: after going live, after upgrading to this version, or after setting the delay again from 0, every
+  waiting request has the full delay. Shortening the delay also gives every waiting request the new delay in full,
+  counted from the first run that reads it; lengthening it never shortens anybody's. While replicas with different
+  delays run side by side (a rolling change), the count can restart several times: requests only expire later.
+  Replicas that keep different delays for good would never expire anything: give them all the same. A request checked before going live does not send its alert again: read the
+  waiting list when you go live.
 
 ### Start checks of a live plugin
 
@@ -310,7 +662,7 @@ values, defaults included (also without a `gcpCore` block):
 | `gcpCore.clients.mode` is `simulated`                                                                                       | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google`                                                                                             |
 | `gcpCore.shadowMode` is `true` (its default)                                                                                | `credentials.mode: cloud-identity-groups`: every group write would be refused                                     | `gcpCore.shadowMode: false`                                                                                                |
 | `gcaLicenseManager.directory.mode` is `simulated` (its default)                                                             | every setup without a directory module of your own                                                                | `gcaLicenseManager.directory.mode: gcp-core`                                                                               |
-| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override)                 | every setup without a directory module of your own                                                                | `gcpCore.directory.mode: catalog` or `http`; remove a simulated override                                                   |
+| gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override)                 | every setup without a directory module of your own                                                                | `gcpCore.directory.mode: http`, `ldap` or `google-workspace`; remove a simulated override                                  |
 | gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override)                   | every setup without a notification module of your own                                                             | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override                        |
 
 The eligibility codes added with the simulated directory (`added_by: system:simulator` in
@@ -325,7 +677,9 @@ checked again too). Unless an administrator approved the request:
 - a draft is checked again when its user comes back to submit it;
 - a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
   directory refuses it, it moves to the _Directory KO_ state with the reason, leaves the list and the user is told; if the
-  directory does not answer, it keeps its place and is tried again.
+  directory does not answer, it keeps its place and is tried again. A request kept this way, or for want of a code, holds
+  no reserved seat meanwhile (a retry takes one again); only a waiting one keeps it, when Google already licenses the
+  user or cannot be asked.
 
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new

@@ -59,6 +59,7 @@ describe('evaluateEligibility', () => {
       reasonCode: 'EXTERNAL_ACCOUNT',
       message:
         'External accounts are never approved automatically. You can escalate your request to an administrator.',
+      adminDetail: 'policy.accounts.externalEmailSuffix',
     });
   });
 
@@ -198,5 +199,53 @@ describe('maskEligibilityCode', () => {
     ['abcdef', 'ab••ef'],
   ])('%s → %s', (code, masked) => {
     expect(maskEligibilityCode(code)).toBe(masked);
+  });
+});
+
+describe('evaluateEligibility and external accounts (issue #117)', () => {
+  const rules = {
+    ...policy,
+    externalDirectoryRules: [
+      {
+        attribute: 'employeeType',
+        values: ['contractor'],
+        internalValues: ['employee'],
+      },
+    ],
+  };
+  const of = (employeeType: string, over = {}) =>
+    evaluateEligibility(
+      rules,
+      input({ account: account({ rawAttributes: { employeeType }, ...over }) }),
+    );
+
+  it('refuses an account a rule matches, with a plain message and the setting for administrators', () => {
+    expect(of('Contractor')).toEqual({
+      eligible: false,
+      reasonCode: 'EXTERNAL_ACCOUNT',
+      message:
+        'External accounts are never approved automatically. You can escalate your request to an administrator.',
+      adminDetail: 'policy.accounts.externalDirectoryRules[0] (employeeType)',
+    });
+  });
+
+  it('does not approve an account that could not be confirmed as internal', () => {
+    const d = of('apprentice');
+    expect(d).toMatchObject({
+      eligible: false,
+      reasonCode: 'EXTERNAL_STATUS_UNKNOWN',
+      adminDetail: 'policy.accounts.externalDirectoryRules[0] (employeeType)',
+    });
+    expect(JSON.stringify(d)).not.toContain('apprentice');
+  });
+
+  it('approves a declared internal account', () => {
+    expect(of('employee')).toEqual({ eligible: true });
+  });
+
+  it('reports an inactive account before an unconfirmed one', () => {
+    expect(of('apprentice', { status: 'KO' }).reasonCode).toBe(
+      'ACCOUNT_STATUS',
+    );
   });
 });

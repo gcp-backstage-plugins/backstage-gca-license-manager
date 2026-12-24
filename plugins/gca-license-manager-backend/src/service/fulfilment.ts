@@ -8,6 +8,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
   effectiveAvailableSeats,
+  holdsReservation,
   PRIORITY_BUFFERED,
   PRIORITY_NORMAL,
   queuePositions,
@@ -46,6 +47,8 @@ export interface SubmitOptions {
    * ends it.
    */
   endIfAboutOne?: boolean;
+  /** Claim the request only while it is in one of these statuses. */
+  from?: RequestStatus[];
 }
 
 /** How long a worker's claim on a request lasts (a crashed worker frees it after this). */
@@ -232,7 +235,7 @@ export class FulfilmentService {
    * (queue served) or BUFFERED (retry).
    */
   async submit(requestId: number, opts: SubmitOptions): Promise<FulfilResult> {
-    const req = await this.claim(requestId);
+    const req = await this.claim(requestId, opts.from);
     if (!req) throw new RequestClaimError(requestId);
     try {
       this.checkTarget(req, opts.actor);
@@ -273,10 +276,14 @@ export class FulfilmentService {
    * Claims the request for this worker (review LOT-001 finding 2): one conditional update, before any external call.
    * Ready: DRAFT with a directory OK, approved escalation, QUEUED (queue served) or BUFFERED (retry).
    */
-  private async claim(requestId: number): Promise<RequestRow | undefined> {
+  private async claim(
+    requestId: number,
+    from: RequestStatus[] = FULFILLABLE,
+  ): Promise<RequestRow | undefined> {
     const now = this.now();
     const rows: RequestRow[] = await this.knex('license_requests')
       .where({ id: requestId })
+      .whereIn('status', from)
       .where(q =>
         q
           .where(w => w.where({ status: 'DRAFT', dir_outcome: 'OK' }))
@@ -317,6 +324,8 @@ export class FulfilmentService {
     // A seat reserved in the pool of a previous order says nothing about this one.
     if (req.reserved_order && req.reserved_order !== current.id)
       req.reserved_at = null;
+    // Nor does one older than the stale delay (`holdsReservation`): the seat may be taken since, so it is asked again.
+    if (req.reserved_at && !this.stillReserved(req)) req.reserved_at = null;
 
     let alreadyLicensed = false;
     try {
@@ -488,6 +497,18 @@ export class FulfilmentService {
     });
   }
 
+  private stillReserved(req: RequestRow): boolean {
+    return holdsReservation(
+      {
+        requestId: Number(req.id),
+        status: req.status,
+        reservedAt: new Date(req.reserved_at!),
+        licenseAt: null,
+      },
+      this.now(),
+    );
+  }
+
   /**
    * Idempotent retry (spec §4.5): a retry first asks Google whether the earlier, timed-out assignment succeeded. The
    * oracle reads its cached pool snapshot on every attempt (internal/service/fulfil.go:83-88); here a first attempt
@@ -499,12 +520,61 @@ export class FulfilmentService {
   ): Promise<boolean> {
     if (this.options.isLicensed)
       return this.options.isLicensed(subscriptionId, req.user_email);
-    if (req.status !== 'BUFFERED') return false;
+    // An approval that reserved a seat and stopped there may have reached Google too, however long ago and on whatever
+    // order: `reserved_order` says so also once the reservation holds nothing.
+    const interrupted = req.status === 'PENDING_ADMIN' && !!req.reserved_order;
+    if (req.status !== 'BUFFERED' && !interrupted) return false;
+    return this.googleLicenses(subscriptionId, req.user_email);
+  }
+
+  private async googleLicenses(
+    subscriptionId: string,
+    email: string,
+  ): Promise<boolean> {
     const users = await this.options.procurement.enumerateLicensedUsers(
       subscriptionId,
       'JOB',
     );
-    return users.some(u => u.email === req.user_email);
+    return users.some(u => u.email === email);
+  }
+
+  /**
+   * A request that a re-check keeps holds no seat: a retry takes one again. A buffered retry asks Google first
+   * (`isLicensed`) and records an assignment already made; a waiting one does not, so it keeps its seat when Google
+   * licenses the user or cannot answer.
+   */
+  async releaseReservation(requestId: number): Promise<void> {
+    const req = await this.knex('license_requests')
+      .where({ id: requestId })
+      .whereNotNull('reserved_at')
+      .whereNull('license_at')
+      .first('status', 'user_email');
+    if (!req) return;
+    const current = await this.knex('subscriptions')
+      .where({ is_current: true })
+      .first('id');
+    if (current && req.status !== 'BUFFERED') {
+      try {
+        if (await this.googleLicenses(current.id, req.user_email)) return;
+      } catch (e) {
+        this.options.logger.warn(
+          `request ${requestId} keeps its seat, licensed users not read: ${errorText(
+            e,
+          )}`,
+        );
+        return;
+      }
+    }
+    const now = this.now();
+    await inPool(this.knex, trx =>
+      trx('license_requests')
+        .where({ id: requestId, status: req.status })
+        .whereNull('license_at')
+        .where(q =>
+          q.whereNull('processing_until').orWhere('processing_until', '<', now),
+        )
+        .update({ reserved_at: null, updated_at: now }),
+    );
   }
 
   /** Guarded transition: only from a fulfillable status, else the transaction rolls back. */
