@@ -232,6 +232,8 @@ export interface ApprovalResult extends ApprovalDetail {
   outcome: 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED' | 'PROCESSING';
   message: string;
   queuePosition?: number;
+  /** Google refused the access of the license manager: the request is kept until that is repaired. */
+  refusedByGoogle?: boolean;
 }
 
 /** `POST /v1/admin/approvals/:id/reject`: the requester reads the reason (spec §5.1). */

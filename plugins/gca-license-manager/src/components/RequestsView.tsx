@@ -258,7 +258,7 @@ function RequestCard(props: {
           <Facts
             rows={[
               ['Reason', or(r.escalation.reason)],
-              ['What the directory said', or(r.directory.reason)],
+              ['What the requester was told', or(r.directory.reason)],
               ['Directory check', directoryOutcome(r)],
               ['Duration asked', durationLabel(props.durations, r.duration)],
               ['Escalated on', or(day(r.escalatedAt))],
@@ -310,25 +310,32 @@ export function RequestsView(props: {
       return next;
     });
 
-  // Back from a request: the list is read again, and the card left takes the focus, or the position in the list.
+  // Back from a request: the list is read again, then the card left takes the focus, or the list if it is gone.
   const left = useRef<number>();
-  const position = useRef<HTMLParagraphElement>(null);
+  const [returned, setReturned] = useState<number>();
+  const position = useRef<HTMLDivElement>(null);
   const paged = useRef(false);
   useEffect(() => {
-    if (openId !== undefined) left.current = openId;
-    else if (left.current !== undefined) reload();
+    if (openId !== undefined) {
+      left.current = openId;
+      setReturned(undefined);
+    } else if (left.current !== undefined) {
+      const id = left.current;
+      left.current = undefined;
+      reload().then(() => setReturned(id));
+    }
   }, [openId, reload]);
   useEffect(() => {
-    if (openId !== undefined || !data) return;
-    if (left.current !== undefined) {
-      const card = document.getElementById(`gca-open-${left.current}`);
-      (card ?? position.current)?.focus();
-      left.current = undefined;
-    } else if (paged.current && data.items.length) {
-      paged.current = false;
-      position.current?.focus();
-    }
-  }, [data, openId]);
+    if (returned === undefined || !data) return;
+    const card = document.getElementById(`gca-open-${returned}`);
+    (card ?? position.current)?.focus();
+    setReturned(undefined);
+  }, [returned, data]);
+  useEffect(() => {
+    if (!paged.current || !data?.items.length) return;
+    paged.current = false;
+    position.current?.querySelector('p')?.focus();
+  }, [data]);
   // The last requests of the last page were decided: show the page before.
   useEffect(() => {
     if (data && data.offset > 0 && data.items.length === 0)
@@ -352,33 +359,31 @@ export function RequestsView(props: {
     );
   } else if (data.total === 0) {
     list = (
-      <EmptyState
-        title={
-          filtered
-            ? 'No waiting request matches these filters'
-            : 'No request is waiting'
-        }
-        description={
-          filtered
-            ? 'Clear the filters to see every waiting request.'
-            : 'A request appears here when someone refused by the directory check asks for an exception.'
-        }
-      />
+      <div ref={position} tabIndex={-1}>
+        <EmptyState
+          title={
+            filtered
+              ? 'No waiting request matches these filters'
+              : 'No request is waiting'
+          }
+          description={
+            filtered
+              ? 'Clear the filters to see every waiting request.'
+              : 'A request appears here when someone refused by the directory check asks for an exception.'
+          }
+        />
+      </div>
     );
   } else {
     list = (
       <Flex direction="column" gap="3">
-        <Text
-          as="p"
-          color="secondary"
-          ref={position}
-          tabIndex={-1}
-          aria-live="polite"
-        >
-          {`Requests ${data.offset + 1} to ${
-            data.offset + data.items.length
-          } of ${data.total}`}
-        </Text>
+        <div ref={position} tabIndex={-1}>
+          <Text as="p" color="secondary" aria-live="polite" tabIndex={-1}>
+            {`Requests ${data.offset + 1} to ${
+              data.offset + data.items.length
+            } of ${data.total}`}
+          </Text>
+        </div>
         <ul
           style={{
             listStyle: 'none',

@@ -203,6 +203,33 @@ describe('the escalated requests view: the list', () => {
     expect(api.listApprovals).toHaveBeenCalledTimes(1);
   });
 
+  // Seen in the browser: after a decision the card left is gone, and the focus fell on the page.
+  it.each([
+    [[approval({ id: 8, userEmail: 'jane.doe@example.com' })], 'Requests 1'],
+    [[], 'No request is waiting'],
+  ])(
+    'keeps the focus on the list without the card left',
+    async (rest, words) => {
+      let reads = 0;
+      await render(
+        adminApi({
+          listApprovals: jest.fn(async () =>
+            approvalsPage(++reads === 1 ? [PENDING] : rest),
+          ),
+        }),
+      );
+      fireEvent.click(
+        await findButton('Open the request of john.doe@example.com'),
+      );
+      fireEvent.click(await findButton('Back to the requests'));
+      await waitFor(() => expect(reads).toBe(2));
+      await waitFor(() => {
+        expect(document.activeElement).not.toBe(document.body);
+        expect(document.activeElement).toHaveTextContent(words);
+      });
+    },
+  );
+
   it('opens a request from its card, and comes back', async () => {
     const api = adminApi();
     await render(api);
@@ -336,6 +363,8 @@ describe('the escalated requests view: one request', () => {
     expect(
       screen.getByText(/Shadow mode is on: no request can be approved/),
     ).toBeInTheDocument();
+    // Nothing about seats where nothing can be approved.
+    expect(document.body).not.toHaveTextContent('Seat availability');
   });
 
   it('shows the error code of a read and retries', async () => {
@@ -412,6 +441,24 @@ describe('the escalated requests view: approving', () => {
     expect(notice).toHaveTextContent(title);
     expect(notice).toHaveTextContent(detail);
     expect(notice).not.toHaveTextContent('License given');
+  });
+
+  it('says Google refused, not that the pool is full', async () => {
+    await open(
+      adminApi({
+        approveRequest: jest.fn(async () => ({
+          ...approval(),
+          outcome: 'QUEUED' as const,
+          refusedByGoogle: true,
+          queuePosition: 1,
+          message: 'Approved, but Google refused the access.',
+        })),
+      }),
+    );
+    fireEvent.click(await openApprove());
+    const notice = await screen.findByLabelText('Outcome of the decision');
+    expect(notice).toHaveTextContent('Google refused the license manager');
+    expect(notice).not.toHaveTextContent('waiting for a seat');
   });
 
   it('asks the explicit confirmation of an account that became external, and only then', async () => {

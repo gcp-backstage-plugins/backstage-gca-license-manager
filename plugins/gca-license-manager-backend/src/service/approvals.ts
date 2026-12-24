@@ -64,7 +64,10 @@ const REFUSED_MESSAGE =
 
 /** What the processing of an approval gave; `refusedBy` and `busy` stop the run that resumes several. */
 interface Processed {
-  answer: Pick<ApprovalResult, 'outcome' | 'message' | 'queuePosition'>;
+  answer: Pick<
+    ApprovalResult,
+    'outcome' | 'message' | 'queuePosition' | 'refusedByGoogle'
+  >;
   refusedBy?: string;
   busy?: boolean;
 }
@@ -364,6 +367,7 @@ export class ApprovalsService {
         ...(res.queuePosition !== undefined
           ? { queuePosition: res.queuePosition }
           : {}),
+        ...(res.refusal ? { refusedByGoogle: true } : {}),
       },
       refusedBy: res.refusal?.cause,
     };

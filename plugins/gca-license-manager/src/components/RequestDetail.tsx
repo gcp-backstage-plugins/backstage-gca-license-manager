@@ -85,6 +85,13 @@ function outcomeNotice(result: ApprovalResult): Notice {
       title: 'Approved, but no license could be given.',
       description: result.message,
     };
+  if (result.refusedByGoogle)
+    return {
+      kind: 'danger',
+      title:
+        'Approved, but Google refused the license manager: no license yet.',
+      description: result.message,
+    };
   const position =
     result.queuePosition === undefined
       ? ''
@@ -168,7 +175,9 @@ function RequestFacts(props: {
             ],
           ]}
         />
-        {waiting ? <Text as="p">{props.seats}</Text> : null}
+        {waiting && !props.shadowMode ? (
+          <Text as="p">{props.seats}</Text>
+        ) : null}
       </Part>
       <Part title="Why they ask">
         <Facts
@@ -185,8 +194,8 @@ function RequestFacts(props: {
         <Facts
           rows={[
             ['Result', directoryOutcome(r)],
-            ['Rule that matched', or(d.reason)],
-            ['Rule code', or(d.reasonCode)],
+            ['Rule that matched', or(d.reasonCode)],
+            ['What the requester was told', or(d.reason)],
             ['Checked on', or(day(d.checkedAt))],
             ['Account values answered on', or(day(d.answeredAt))],
             ['Account status', or(d.status)],
