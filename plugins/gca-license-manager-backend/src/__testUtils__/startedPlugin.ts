@@ -8,6 +8,7 @@ import {
   startTestBackend,
 } from '@backstage/backend-test-utils';
 import {
+  BackendFeature,
   coreServices,
   createBackendModule,
   createServiceFactory,
@@ -127,6 +128,8 @@ export function fakeDirectory(id = 'hr-system') {
     attributes: {} as Record<string, string>,
     /** The eligibility code of every account that has one. */
     code: 'ENG1',
+    /** Further directory attributes per e-mail. */
+    attributesOf: new Map<string, Record<string, string>>(),
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
@@ -138,6 +141,7 @@ export function fakeDirectory(id = 'hr-system') {
     let activity: 'active' | 'inactive' | 'unknown' = 'active';
     if (state.inactive.has(email)) activity = 'inactive';
     if (state.noStatus.has(email)) activity = 'unknown';
+    Object.assign(attributes, state.attributesOf.get(email));
     return { email, activity, attributes };
   });
   return { state, provider };
@@ -168,14 +172,19 @@ export interface StartOptions {
   notifications?: GcaNotificationProvider;
   /** Further `gcaLicenseManager` keys (`roles`, `notifications`...). */
   config?: Record<string, unknown>;
+  /** Further backend features, such as a logger to read. */
+  features?: BackendFeature[];
   /** Further catalog entities. */
   entities?: Array<Record<string, any>>;
+  /** `gcpCore.directory`: gcp-core's own source then answers, instead of the fake provider. */
+  coreDirectory?: Record<string, any>;
 }
 
 export async function startPlugin(
   opts: StartOptions,
   fakes: {
-    directory: ReturnType<typeof fakeDirectory>;
+    /** Unused with `coreDirectory`. */
+    directory?: ReturnType<typeof fakeDirectory>;
     groups: ReturnType<typeof createSimulatedCloudIdentityGroupsClient>;
   },
 ) {
@@ -193,6 +202,7 @@ export async function startPlugin(
   const backend = await startTestBackend({
     features: [
       gcaLicenseManagerPlugin,
+      ...(opts.features ?? []),
       createBackendModule({
         pluginId: 'gca-license-manager',
         moduleId: 'test-rules',
@@ -230,7 +240,9 @@ export async function startPlugin(
       gcpCoreServiceFactory({
         overrides: {
           auth,
-          directory: fakes.directory.provider,
+          ...(opts.coreDirectory
+            ? {}
+            : { directory: fakes.directory!.provider }),
           clients: { cloudIdentityGroups: fakes.groups },
         },
       }),
@@ -268,6 +280,7 @@ export async function startPlugin(
           gcpCore: {
             shadowMode: Boolean(opts.shadow),
             clients: { mode: 'google' },
+            ...(opts.coreDirectory ? { directory: opts.coreDirectory } : {}),
           },
           gcaLicenseManager: {
             shadowMode: Boolean(opts.shadow),

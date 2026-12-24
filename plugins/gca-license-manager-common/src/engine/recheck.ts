@@ -138,7 +138,9 @@ export function recheckOutcome(input: RecheckInput): RecheckOutcome {
     return {
       result: 'INELIGIBLE',
       driftFields,
-      ineligibleReason: input.eligibility.message ?? '',
+      ineligibleReason: input.eligibility.adminDetail
+        ? `${input.eligibility.message} (${input.eligibility.adminDetail})`
+        : input.eligibility.message ?? '',
     };
   }
   return { result: driftFields.length > 0 ? 'CHANGED' : 'OK', driftFields };

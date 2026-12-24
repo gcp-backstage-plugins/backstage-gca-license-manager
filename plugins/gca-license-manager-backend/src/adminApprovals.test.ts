@@ -259,6 +259,49 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     ]);
   });
 
+  it('reads a request never checked with the patterns as well as the suffix', async () => {
+    const { get } = await start({
+      policy: {
+        accounts: {
+          externalEmailSuffix: '.ext',
+          externalEmailPatterns: ['*@partner.example.com', '*.x_%*@*'],
+        },
+      },
+    });
+    for (const [user_email, minute] of [
+      ['ann@example.com', 0],
+      ['bob.ext@example.com', 1],
+      ['cat@partner.example.com', 2],
+      ['dan.x_%1@example.com', 3],
+      ['eve.xy@example.com', 4],
+    ] as const)
+      await request({
+        user_email,
+        origin: 'IMPORT',
+        escalated_at: new Date(Date.UTC(2026, 2, 1, 0, minute)),
+      });
+    const listed = async (query: string) => {
+      const res = await get(`/admin/approvals?${query}`);
+      return res.body.items.map(
+        (i: { userEmail: string; directory: { accountType: string } }) => [
+          i.userEmail.split('@')[0],
+          i.directory.accountType,
+        ],
+      );
+    };
+    const external = [
+      ['bob.ext', 'external'],
+      ['cat', 'external'],
+      ['dan.x_%1', 'external'],
+    ];
+    expect(await listed('accountType=external')).toEqual(external);
+    expect(await listed('')).toEqual([
+      ['ann', null],
+      ...external,
+      ['eve.xy', null],
+    ]);
+  });
+
   it('filters, sorts and pages the waiting requests', async () => {
     const { get } = await start({
       policy: { accounts: { externalEmailSuffix: '.ext' } },

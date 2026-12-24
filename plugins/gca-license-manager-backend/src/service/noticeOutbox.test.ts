@@ -54,7 +54,7 @@ describeWithDatabase('NoticeOutbox (PostgreSQL 16)', () => {
       },
       sendWaitMs: over.sendWaitMs,
       events,
-      externalEmailSuffix: '',
+      externalAccounts: {},
       retentionDays: 90,
       logger: mockServices.logger.mock(),
     });
