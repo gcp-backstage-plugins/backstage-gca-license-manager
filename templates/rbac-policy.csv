@@ -18,7 +18,7 @@ p, role:default/gca-license-admin, gca.admin.notifications.read, read, allow
 p, role:default/gca-license-admin, gca.admin.audit.read, read, allow
 p, role:default/gca-license-admin, gca.observability.read, read, allow
 
-# FinOps reader: reporting, read only.
+# FinOps reader: reporting, read only. Does not open My License: add the user role to the people who use a license.
 p, role:default/gca-finops-reader, gca.observability.read, read, allow
 
 # Platform operator. Has the administrator's role too (second binding below), as in spec section 3.4.

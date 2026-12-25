@@ -246,7 +246,8 @@ owners refuse a MANAGER membership for the backend identity.
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
 route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
 permission of one of its views sees an *Administration* link there (today the authorised codes,
-`gca.admin.allowlist.manage`), the others do not, and a direct visit tells them so. The page asks
+`gca.admin.allowlist.manage`, and the escalated requests, `gca.admin.approvals.manage`), the others do not, and a direct
+visit tells them so. The page asks
 `GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
 The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
 style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
@@ -272,7 +273,7 @@ permissions (no resource type, no conditional rule), registered through the
 | --- | --- | --- | --- |
 | `gca.license.self.read` | `read` | user | The _My License_ page: own status, license and history |
 | `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
-| `gca.admin.approvals.manage` | `update` | license administrator | Escalated requests: read, approve, reject (REST); the _Shadow mode_ badge |
+| `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
 | `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
 | `gca.admin.queue.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
@@ -285,9 +286,13 @@ permissions (no resource type, no conditional rule), registered through the
 | `gca.superadmin.links.manage` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
 | `gca.superadmin.import.execute` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
 
+A permission that opens nothing yet is listed so that the policy is complete: granting it now means that an upgrade can
+open a new view or action to the people who hold it. Leave the line out if you prefer to grant it when it arrives.
+
 **What each role sees.** A _user_ has the _My License_ page only. A _license administrator_ also has the
 _Administration_ link on that page. A _FinOps reader_ is a read-only role made of one existing permission: no screen or
-data is behind it yet, so today they see what a user sees. A _platform operator_ is also a license administrator, and
+data is behind it yet, and it does not open _My License_: a person who also uses a license needs the user role too. A
+_platform operator_ is also a license administrator, and
 runs jobs through the REST API.
 
 **Do** (only if your permission policy comes from the
