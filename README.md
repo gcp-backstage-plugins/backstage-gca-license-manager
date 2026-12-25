@@ -44,7 +44,7 @@ source of truth for seats, PostgreSQL for intent, dates and history. Status: **p
 come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
 
 ```text
-c4b86484a61c3da436256b642843bec8791055fa
+7e1ef4c3d4fc93a62ac0fe8846afe62fd84edd6a
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
@@ -53,16 +53,15 @@ switch it off.
 
 ## What's new
 
+- **2026-12-25**: a holder missing from one of several target groups is put back, one the monthly re-check did not
+  confirm only after a new directory answer, and administrators get a new e-mail about those left out: read before you
+  upgrade ([#160](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/160)).
+- **2026-12-25**: search the escalated requests by e-mail, with a count of those waiting ([#161](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/161)).
+- **2026-12-25**: how to go back to an older commit ([#158](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/158)).
 - **2026-12-25**: a directory refusal no longer closes a waiting request before Google was asked about its license
   ([#148](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/148), [#151](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/151)).
 - **2026-12-25**: CSV export on the four administration views, with a comma or semicolon separator
   ([#149](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/149), [#152](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/152)).
-- **2026-12-25**: administrators act on the waiting list and on delayed requests
-  ([#142](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/142)).
-- **2026-12-25**: a reference permission policy, and a navigation entry when the plugin is discovered
-  ([#139](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/139), [#141](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/141)).
-- **2026-12-24**: a renewal applies the checks of a request: read what to tell your administrators before you upgrade
-  ([#137](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/137)).
 
 All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 

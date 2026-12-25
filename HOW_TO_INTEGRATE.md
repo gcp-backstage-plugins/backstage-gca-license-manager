@@ -440,12 +440,36 @@ UPDATE license_assignments SET ended_at = now(), end_reason = 'ADMIN_REMOVAL', e
 It must answer `UPDATE 1`; `UPDATE 0` means a wrong `<id>`, and nothing changed. This step writes no row in the audit
 log: keep your own note of it.
 
+A version older than `7e1ef4c` does not follow the monthly re-check either: it gives the group access back to a holder
+this version left out who is in none of the target groups. List them too before the blocks:
+
+```sql
+SELECT a.id, a.user_email, EXISTS (SELECT 1 FROM gca_audit_log l WHERE l.action = 'license.access.left_out'
+    AND l.details_json->>'assignmentId' = a.id::text) AS refused
+  FROM license_assignments a
+  WHERE a.ended_at IS NULL AND NOT a.access_withheld
+    AND (a.dir_check_result = 'INELIGIBLE' OR a.ineligible_reason IS NOT NULL);
+```
+
+`refused` is true for those the directory refused (the `license.access.left_out` rows of the audit log), false for
+those it did not answer about or was not asked about. For each who should not have the access, unassign the license in
+Google, then end its record, with the same answer expected and the same note to keep:
+
+```sql
+UPDATE license_assignments SET ended_at = now(), end_reason = 'ADMIN_REMOVAL', ended_by = '<your-email>'
+  WHERE id = <id> AND ended_at IS NULL AND (dir_check_result = 'INELIGIBLE' OR ineligible_reason IS NOT NULL);
+```
+
 What is lost by going back:
 
 - what the dropped columns held;
 - an escalated renewal that waits becomes an ordinary request, which can only be rejected while the person holds a
   license;
-- the cancellation e-mails still waiting: the older version does not send them.
+- the cancellation e-mails still waiting: the older version does not send them;
+- with a version older than `7e1ef4c`, what the monthly re-check keeps from the target groups (above);
+- with a version older than `7e1ef4c`, the `adminAccessLeftOut` e-mails still waiting: it does not send them.
+  Upgrading again sends one only within seven days of when it was written, and its holders are not announced a second
+  time.
 
 Run the block of each migration the older version does not have, newest first, with `psql -v ON_ERROR_STOP=1`. Each
 block is one transaction: if a statement is refused (the role must own the tables), nothing of the block is done. Fix
