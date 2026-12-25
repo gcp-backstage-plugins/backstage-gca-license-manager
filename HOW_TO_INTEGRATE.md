@@ -419,7 +419,9 @@ corrupt`). Do this first, while the current version still runs:
   ```
 
 Then stop every replica and back up the database of this plugin (by default Backstage's
-`backstage_plugin_gca-license-manager`). Before the blocks below, list the licenses held without the group access:
+`backstage_plugin_gca-license-manager`). Run the query above again: a job may have held a request while you removed it.
+If somebody who should not have the access is still there, start the current version again and remove the request.
+Before the blocks below, list the licenses held without the group access:
 
 ```sql
 SELECT id, user_email FROM license_assignments WHERE access_withheld AND ended_at IS NULL;
@@ -430,8 +432,12 @@ withholding. For each of these people who should not have the access, remove the
 then end its record (`<id>` from the query above, `<your-email>` yours):
 
 ```sql
-UPDATE license_assignments SET ended_at = now(), end_reason = 'ADMIN_REMOVAL', ended_by = '<your-email>' WHERE id = <id>;
+UPDATE license_assignments SET ended_at = now(), end_reason = 'ADMIN_REMOVAL', ended_by = '<your-email>'
+  WHERE id = <id> AND access_withheld AND ended_at IS NULL;
 ```
+
+It must answer `UPDATE 1`; `UPDATE 0` means a wrong `<id>`, and nothing changed. This step writes no row in the audit
+log: keep your own note of it.
 
 What is lost by going back:
 
