@@ -60,8 +60,8 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
 - `gca.admin.queue.manage` now opens two views and their routes: check who holds it (#142).
 - Stop the earlier replicas before an order changes. After a rolling update, check the audit rows with
   `accessWithheld` ([The waiting list](HOW_TO_INTEGRATE.md#the-waiting-list)) (#142, #148, #151).
-- New e-mail to the administrators, `adminAccessLeftOut`, **on by default**, once per license left out. To switch it
-  off: `gcaLicenseManager.notifications.events.adminAccessLeftOut: false` (#160).
+- New e-mail to the administrators, `adminAccessLeftOut`, **on by default**, once per license of a holder the
+  directory refuses (those it does not answer about are left out without an e-mail). To switch it off: `gcaLicenseManager.notifications.events.adminAccessLeftOut: false` (#160).
 - With several target groups, the first live runs may add memberships, at most
   `credentials.reconcileMaxChangesPerRun` people a run; a holder in a group only through a nested group gets a direct
   membership too (#160).
