@@ -1335,6 +1335,19 @@ describe('the escalated requests view: a card', () => {
 
 describe('the escalated requests view: what the last review left', () => {
   it('reads the request again when a cancelled dialog had found it changed', async () => {
+    // Whether a dialog was open each time the page moved the focus to the heading of the request.
+    const moved: boolean[] = [];
+    const focus = HTMLElement.prototype.focus;
+    jest
+      .spyOn(HTMLElement.prototype, 'focus')
+      .mockImplementation(function spy(
+        this: HTMLElement,
+        options?: FocusOptions,
+      ) {
+        if (this.tagName === 'H2')
+          moved.push(!!document.querySelector('[role="alertdialog"]'));
+        focus.call(this, options);
+      });
     let reads = 0;
     await open(
       adminApi({
@@ -1351,6 +1364,9 @@ describe('the escalated requests view: what the last review left', () => {
     fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
     expect(await screen.findByText('Changed since')).toBeInTheDocument();
     expect(reads).toBe(3);
+    // Once at the load, once after the cancellation: never under an open dialog.
+    expect(moved).toEqual([false, false]);
+    jest.restoreAllMocks();
   });
 
   it('promises no extension of a license renewed since it was asked', async () => {
@@ -1388,7 +1404,9 @@ describe('the escalated requests view: what the last review left', () => {
     );
     const confirm = await openApprove();
     const cancel = within(dialog()).getByRole('button', { name: 'Cancel' });
-    expect(cancel).toHaveFocus();
+    // react-aria waits for a frame before it focuses a dialog opened by a click without a pointer, as jsdom's are:
+    // on a loaded machine the page's focus, on the heading, is still there when the dialog is ready.
+    await waitFor(() => expect(cancel).toHaveFocus());
     fireEvent.click(confirm);
     expect(cancel).toBeDisabled();
     fireEvent.keyDown(dialog(), { key: 'Escape' });

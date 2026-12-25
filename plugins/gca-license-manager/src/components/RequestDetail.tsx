@@ -334,11 +334,13 @@ export function RequestDetail(props: {
     if (notice || refusal) noticeRef.current?.focus();
   }, [notice, refusal]);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const cancelled = useRef(false);
+  // Where the focus goes once a cancelled dialog is gone: never moved while one is open.
+  const cancelled = useRef<'trigger' | 'heading'>();
   useEffect(() => {
-    if (deciding || !cancelled.current) return;
-    cancelled.current = false;
-    trigger.current?.focus();
+    const to = cancelled.current;
+    if (deciding || !to) return;
+    cancelled.current = undefined;
+    (to === 'heading' ? heading : trigger).current?.focus();
   }, [deciding]);
 
   const start = (kind: 'approve' | 'reject', button: EventTarget) => {
@@ -367,11 +369,10 @@ export function RequestDetail(props: {
         request: data,
         onCancel: (changed: boolean) => {
           setDeciding(undefined);
-          // The dialog read a newer request than the page shows: the page reads it too.
-          if (changed) {
-            readNow();
-            heading.current?.focus();
-          } else cancelled.current = true;
+          // The dialog read a newer request than the page shows: the page reads it too, and the button that opened
+          // the dialog is gone meanwhile.
+          cancelled.current = changed ? 'heading' : 'trigger';
+          if (changed) readNow();
         },
         onChanged: () =>
           done({
