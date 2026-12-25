@@ -127,6 +127,14 @@ describeWithDatabase('administrators CSV exports (PostgreSQL 16)', () => {
         escalated_at: new Date(at),
         decision: 'REJECTED',
       });
+      // Approved and still being processed: not waiting for a decision anymore.
+      await db.knex('license_requests').insert({
+        user_email: 'approved@example.com',
+        status: 'PENDING_ADMIN',
+        duration_code: '1M',
+        escalated_at: new Date(at),
+        decision: 'APPROVED',
+      });
     }
 
     it('gives every waiting request, safe against formulas, and is audited', async () => {
@@ -143,6 +151,7 @@ describeWithDatabase('administrators CSV exports (PostgreSQL 16)', () => {
       expect(rows[0]).toContain('p00@example.com,2030-01-01T00:00:00.000Z,');
       expect(rows[0]).toContain(",'=1+1,");
       expect(res.text).not.toContain('done@example.com');
+      expect(res.text).not.toContain('approved@example.com');
       expect(await audits('request.export')).toEqual([
         expect.objectContaining({
           actor: ME,

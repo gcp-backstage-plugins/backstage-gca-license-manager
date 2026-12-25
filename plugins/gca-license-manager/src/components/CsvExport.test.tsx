@@ -68,6 +68,38 @@ describe('the CSV export of the administration tables', () => {
     expect(window.localStorage.getItem(CSV_DELIMITER_KEY)).toBe(';');
   });
 
+  it('keeps the choice when the browser refuses its storage', async () => {
+    const refuse = () => {
+      throw new Error('refused');
+    };
+    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse);
+    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse);
+    const api = adminApi();
+    await renderInTestApp(
+      <TestApiProvider
+        apis={[
+          [gcaLicenseManagerApiRef, api],
+          [fetchApiRef, { fetch: fetch as any }],
+        ]}
+      >
+        <WaitingView shadowMode={false} closeEmail />
+      </TestApiProvider>,
+    );
+    await choose(/Semicolon/);
+    // The control is drawn anew once the address of the new filters is known.
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Waiting for/ }),
+    );
+    fireEvent.click(await screen.findByRole('option', { name: /seat/i }));
+    await waitFor(() =>
+      expect(api.waitingExportUrl).toHaveBeenLastCalledWith({
+        waitingFor: 'seat',
+      }),
+    );
+    expect(await separator()).toHaveTextContent('Semicolon');
+    jest.restoreAllMocks();
+  });
+
   it('ignores a stored value that is not a separator', async () => {
     window.localStorage.setItem(CSV_DELIMITER_KEY, '|');
     await render(table);

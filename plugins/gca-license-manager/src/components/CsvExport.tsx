@@ -18,8 +18,11 @@ const LABELS: Record<Delimiter, string> = {
 const isDelimiter = (value: unknown): value is Delimiter =>
   CSV_DELIMITERS.includes(value as Delimiter);
 
-/** A browser may refuse its storage: the choice then lasts as long as the view. */
+/** A choice the browser refused to store: kept for as long as the page. */
+let unstored: Delimiter | undefined;
+
 function remembered(): Delimiter {
+  if (unstored) return unstored;
   try {
     const value = window.localStorage.getItem(CSV_DELIMITER_KEY);
     return isDelimiter(value) ? value : ',';
@@ -47,8 +50,9 @@ export function CsvExport(props: {
     setDelimiter(value);
     try {
       window.localStorage.setItem(CSV_DELIMITER_KEY, value);
+      unstored = undefined;
     } catch {
-      // Not remembered.
+      unstored = value;
     }
   };
   return (

@@ -74,6 +74,24 @@ describe('the authorised codes view', () => {
     expect(row('eng1')).not.toHaveTextContent('Not counted');
   });
 
+  it('keeps the export button while a page loads (#149)', async () => {
+    let pages = 0;
+    await render(
+      adminApi({
+        listCodes: jest.fn(() => {
+          if (pages++ > 0) return new Promise<never>(() => {});
+          return Promise.resolve(codesPage([code('eng1')], { total: 60 }));
+        }),
+      }),
+    );
+    const button = await screen.findByRole('button', { name: 'Export CSV' });
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(
+      await screen.findByText(/Loading the codes|Reading the codes again/),
+    ).toBeInTheDocument();
+    expect(button).toBeInTheDocument();
+  });
+
   it('says it is loading', async () => {
     await render(
       adminApi({ listCodes: jest.fn(() => new Promise<never>(() => {})) }),
