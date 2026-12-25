@@ -14,6 +14,7 @@ function app(result: AuthorizeResult) {
   const router = createAdminRouter({
     allowlist: { list } as any,
     waiting: {} as any,
+    delayed: {} as any,
     approvals: {} as any,
     httpAuth: mockServices.httpAuth(),
     permissions: mockServices.permissions.mock({

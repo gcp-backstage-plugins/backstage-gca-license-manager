@@ -352,3 +352,78 @@ export interface CloseResult {
   outcome: 'CLOSED' | 'LICENSED' | 'UNRECORDED';
   message: string;
 }
+
+export const BUFFER_STAGES = ['CREDENTIALS', 'LICENSE'] as const;
+
+const bufferFilters = {
+  state: z.enum(['PENDING', 'ABANDONED']).optional(),
+  stage: z.enum(BUFFER_STAGES).optional(),
+};
+
+/** `GET /v1/admin/buffer`. */
+export const bufferQuerySchema = z.strictObject({
+  ...pageQueryShape(ENTRIES_PAGE_MAX),
+  ...bufferFilters,
+});
+export type BufferQuery = z.infer<typeof bufferQuerySchema>;
+
+/** `GET /v1/admin/buffer.csv`: every matching row. */
+export const bufferExportSchema = z.strictObject(bufferFilters);
+export type BufferExportQuery = z.infer<typeof bufferExportSchema>;
+
+/** What a delayed request waits for: the next run of `buffer-retry`, unless something stops it. */
+export type DelayedFor =
+  | 'next-retry'
+  | 'google-refused'
+  | 'not-in-catalog'
+  | 'no-code'
+  | 'shadow-mode';
+
+/** A delayed request, or one that was abandoned, as `GET /v1/admin/buffer` gives it. */
+export interface DelayedEntry {
+  /** Id of the entry, which the actions take. */
+  id: number;
+  requestId: number;
+  userEmail: string;
+  own: boolean;
+  state: 'PENDING' | 'ABANDONED';
+  /** The step that did not get through. */
+  stage: string;
+  attempts: number;
+  /** The request fails at this many attempts (`policy.bufferMaxAttempts`). */
+  maxAttempts: number;
+  lastError: string | null;
+  createdAt: string;
+  lastAttemptAt: string | null;
+  /** When an abandoned entry was closed. */
+  resolvedAt: string | null;
+  /** `null` once abandoned. */
+  waitingFor: DelayedFor | null;
+  /** What the request is now. */
+  requestStatus: RequestStatus;
+  closedBy: string | null;
+  closeReason: string | null;
+}
+
+export interface DelayedPage {
+  items: DelayedEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/**
+ * What a retry gave. `REFUSED`: the check now refuses the request, which is closed. `KEPT`: it could not be checked,
+ * nothing was tried.
+ */
+export interface RetryResult {
+  outcome:
+    | 'ASSIGNED'
+    | 'QUEUED'
+    | 'BUFFERED'
+    | 'FAILED'
+    | 'REFUSED'
+    | 'KEPT';
+  message: string;
+  refusedByGoogle?: boolean;
+}

@@ -4,6 +4,8 @@ import type {
   AllowedCodesPage,
   ApprovalDetail,
   ApprovalsPage,
+  DelayedEntry,
+  DelayedPage,
   MeStatus,
   WaitingEntry,
   WaitingPage,
@@ -130,6 +132,35 @@ export const waitingPage = (items: WaitingEntry[]): WaitingPage => ({
   offset: 0,
 });
 
+export const delayedEntry = (
+  overrides: Partial<DelayedEntry> = {},
+): DelayedEntry => ({
+  id: 5,
+  requestId: 50,
+  userEmail: 'john.doe@example.com',
+  own: false,
+  state: 'PENDING',
+  stage: 'LICENSE',
+  attempts: 2,
+  maxAttempts: 30,
+  lastError: 'timed out',
+  createdAt: '2030-03-02T09:00:00.000Z',
+  lastAttemptAt: '2030-03-02T10:00:00.000Z',
+  resolvedAt: null,
+  waitingFor: 'next-retry',
+  requestStatus: 'BUFFERED',
+  closedBy: null,
+  closeReason: null,
+  ...overrides,
+});
+
+export const delayedPage = (items: DelayedEntry[]): DelayedPage => ({
+  items,
+  total: items.length,
+  limit: 20,
+  offset: 0,
+});
+
 /** The seat counters, as the administrator's own status gives them. */
 export const poolStatus = (pool: MeStatus['pool']) => ({ pool } as MeStatus);
 
@@ -159,6 +190,16 @@ export function adminApi(
       message: 'Removed from the waiting list.',
     })),
     waitingExportUrl: jest.fn(async () => 'http://backend/queue.csv'),
+    listDelayed: jest.fn(async () => delayedPage([delayedEntry()])),
+    retryDelayed: jest.fn(async () => ({
+      outcome: 'ASSIGNED' as const,
+      message: 'The license is assigned.',
+    })),
+    abandonDelayed: jest.fn(async () => ({
+      outcome: 'CLOSED' as const,
+      message: 'The delayed request is closed.',
+    })),
+    delayedExportUrl: jest.fn(async () => 'http://backend/buffer.csv'),
     ...more,
   } as any;
 }

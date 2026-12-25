@@ -6,6 +6,7 @@ import { gcaPermissions } from '@gcp-backstage/backstage-plugin-gca-license-mana
 import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { ReactNode } from 'react';
 import { CodesView } from './CodesView';
+import { DelayedView } from './DelayedView';
 import { RequestsView } from './RequestsView';
 import { WaitingView } from './WaitingView';
 
@@ -43,6 +44,12 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     label: 'Waiting list',
     permission: gcaPermissions.queueManage.name,
     render: c => <WaitingView shadowMode={c.shadowMode} />,
+  },
+  {
+    id: 'delayed',
+    label: 'Delayed requests',
+    permission: gcaPermissions.queueManage.name,
+    render: c => <DelayedView shadowMode={c.shadowMode} />,
   },
 ];
 

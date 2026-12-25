@@ -11,6 +11,7 @@ export {
 } from './api';
 export type {
   ApprovalsListQuery,
+  BufferListQuery,
   GcaLicenseManagerApi,
   QueueListQuery,
 } from './api';

@@ -93,7 +93,7 @@ again at each run, and is flagged with the reason `ACCOUNT_NOT_FOUND` (a `queue`
 `checkFailed`). A kept request holds no seat (a retry takes one again; a buffered one first asks Google whether the
 license was already assigned). Only a waiting request keeps a reserved seat, when Google already licenses the user or
 cannot be asked. It is logged once, when first flagged. An administrator can
-[remove such a waiting request](#the-waiting-list); else, add the missing `User` entity to the catalog, and a later run
+[remove such a waiting request](#the-waiting-list) or [abandon a delayed one](#delayed-requests); else, add the missing `User` entity to the catalog, and a later run
 serves the request, if the code is allowed and a seat is free. A live plugin on it starts, with a warning. Automatic revocation of
 leavers needs a real directory, and is not built yet (#44). A directory provider of your own module of the extension
 point is also accepted.
@@ -727,6 +727,25 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
 - A request that had a seat once is looked up at Google first. When Google licenses its user, nothing is closed: the
   license is recorded (`outcome: LICENSED`).
 - Shadow mode: removals work, nothing is written at Google and nothing is e-mailed.
+
+### Delayed requests
+
+The administration page has a _Delayed requests_ view for `gca.admin.queue.manage`: the recovery buffer.
+
+- `GET /api/gca-license-manager/v1/admin/buffer` lists the delayed requests in the order they are retried, then the
+  abandoned ones, the latest first: `stage`, `attempts` and `maxAttempts` (`policy.bufferMaxAttempts`), `lastError`,
+  dates, and `waitingFor` (`next-retry`, `google-refused`, `not-in-catalog`, `no-code`, `shadow-mode`). Filters:
+  `state` (`PENDING`, `ABANDONED`) and `stage` (`CREDENTIALS`, `LICENSE`). `GET .../v1/admin/buffer.csv` gives every
+  matching row.
+- `POST .../v1/admin/buffer/<id>/retry` does at once what a `buffer-retry` run does for this entry: a new check when
+  one is needed (`outcome: REFUSED` closes the request, `KEPT` tries nothing), then the fulfilment, which first asks
+  Google whether the earlier call had succeeded. It counts as an attempt. Refused in shadow mode (`409`).
+- `POST .../v1/admin/buffer/<id>/abandon` with `{"reason": "..."}` closes the request: the seat is given back, the
+  group access of a plain member without a license is taken back, the requester reads the reason on _My License_ and in
+  the `requestCancelled` e-mail. When Google already licenses the user, nothing is closed and the license is recorded
+  (`outcome: LICENSED`). Works in shadow mode, where nothing is written at Google or e-mailed.
+- Both answer `404` for an unknown entry, `409` for one closed or being processed, `503` or `423` when nothing could be
+  done now.
 
 ### Start checks of a live plugin
 

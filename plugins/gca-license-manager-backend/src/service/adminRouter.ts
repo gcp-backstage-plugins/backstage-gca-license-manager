@@ -19,6 +19,8 @@ import {
   allowlistQuerySchema,
   approvalsQuerySchema,
   approveBodySchema,
+  bufferExportSchema,
+  bufferQuerySchema,
   closeBodySchema,
   gcaLicenseManagerPermissions,
   gcaPermissions,
@@ -33,6 +35,7 @@ import type { NextFunction, Request, Response } from 'express';
 import Router from 'express-promise-router';
 import type { AllowlistService } from './allowlist';
 import type { ApprovalsService } from './approvals';
+import type { DelayedService } from './delayed';
 import { fail, handle, jsonBody, parse, requestId } from './http';
 import type { WaitingService } from './waiting';
 
@@ -58,6 +61,7 @@ export function createAdminRouter(opts: {
   allowlist: AllowlistService;
   approvals: ApprovalsService;
   waiting: WaitingService;
+  delayed: DelayedService;
   httpAuth: HttpAuthService;
   permissions: PermissionsService;
   identity: UserIdentityResolver;
@@ -202,6 +206,39 @@ export function createAdminRouter(opts: {
     ...jsonBody,
     handle((req, res) =>
       opts.waiting.remove(
+        res.locals.actor,
+        requestId(req.params.id),
+        parse(closeBodySchema, req.body),
+      ),
+    ),
+  );
+  router.get(
+    '/v1/admin/buffer',
+    queue,
+    handle((req, res) =>
+      opts.delayed.list(res.locals.actor, parse(bufferQuerySchema, req.query)),
+    ),
+  );
+  router.get(
+    '/v1/admin/buffer.csv',
+    queue,
+    csv('gca-delayed-requests.csv', (req, actor) =>
+      opts.delayed.csv(actor, parse(bufferExportSchema, req.query)),
+    ),
+  );
+  router.post(
+    '/v1/admin/buffer/:id/retry',
+    queue,
+    handle((req, res) =>
+      opts.delayed.retry(res.locals.actor, requestId(req.params.id)),
+    ),
+  );
+  router.post(
+    '/v1/admin/buffer/:id/abandon',
+    queue,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.delayed.abandon(
         res.locals.actor,
         requestId(req.params.id),
         parse(closeBodySchema, req.body),

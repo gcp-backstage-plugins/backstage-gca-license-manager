@@ -18,8 +18,11 @@ import {
   ApprovalsPage,
   ApprovalsQuery,
   ApproveBody,
+  BufferExportQuery,
+  BufferQuery,
   CloseBody,
   CloseResult,
+  DelayedPage,
   DirectoryCheckBody,
   EscalateBody,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
@@ -30,6 +33,7 @@ import {
   RemoveCodesResult,
   RenewBody,
   RequestResult,
+  RetryResult,
   WaitingPage,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 
@@ -47,6 +51,10 @@ export type ApprovalsListQuery = Partial<
 /** @public */
 export type QueueListQuery = QueueExportQuery &
   Pick<QueueQuery, 'limit' | 'offset'>;
+
+/** @public */
+export type BufferListQuery = BufferExportQuery &
+  Pick<BufferQuery, 'limit' | 'offset'>;
 
 /** @public */
 export interface GcaLicenseManagerApi {
@@ -79,6 +87,13 @@ export interface GcaLicenseManagerApi {
   removeWaiting(id: number, body: CloseBody): Promise<CloseResult>;
   /** Where the CSV file of the waiting list is, for a download with the user's credentials. */
   waitingExportUrl(filters: QueueExportQuery): Promise<string>;
+  /** A page of the delayed requests, then of the abandoned ones. */
+  listDelayed(query: BufferListQuery): Promise<DelayedPage>;
+  /** Retries one delayed request now. */
+  retryDelayed(id: number): Promise<RetryResult>;
+  /** Abandons a delayed request; its user reads the reason. */
+  abandonDelayed(id: number, body: CloseBody): Promise<CloseResult>;
+  delayedExportUrl(filters: BufferExportQuery): Promise<string>;
 }
 
 /** @public */
@@ -202,6 +217,22 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
 
   async waitingExportUrl(filters: QueueExportQuery): Promise<string> {
     return `${await this.baseUrl()}/v1/admin/queue.csv${search(filters)}`;
+  }
+
+  listDelayed(query: BufferListQuery): Promise<DelayedPage> {
+    return this.call(`/v1/admin/buffer${search(query)}`);
+  }
+
+  retryDelayed(id: number): Promise<RetryResult> {
+    return this.call(`/v1/admin/buffer/${id}/retry`, { method: 'POST' });
+  }
+
+  abandonDelayed(id: number, body: CloseBody): Promise<CloseResult> {
+    return this.post(`/v1/admin/buffer/${id}/abandon`, body);
+  }
+
+  async delayedExportUrl(filters: BufferExportQuery): Promise<string> {
+    return `${await this.baseUrl()}/v1/admin/buffer.csv${search(filters)}`;
   }
 
   private baseUrl() {

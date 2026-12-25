@@ -843,14 +843,21 @@ export class RequestService {
    * done again. Refused: the request is closed with its reason, leaves the list and the user is told. Otherwise the
    * request and its place are kept, also when the check itself fails, but no seat stays reserved for it.
    */
-  async recheckRequest(id: number): Promise<Recheck> {
-    const res = await this.checkAgain(id);
+  async recheckRequest(
+    id: number,
+    /** Written with the closing of a refused request, when someone asked for this check. */
+    refusalAudit?: Parameters<AuditLog['append']>[0],
+  ): Promise<Recheck> {
+    const res = await this.checkAgain(id, refusalAudit);
     if (res.result === 'unchecked' || res.result === 'no-code')
       await this.options.fulfilment.releaseReservation(id);
     return res;
   }
 
-  private async checkAgain(id: number): Promise<Recheck> {
+  private async checkAgain(
+    id: number,
+    refusalAudit?: Parameters<AuditLog['append']>[0],
+  ): Promise<Recheck> {
     const kept = (result: Recheck['result'], answered = false): Recheck => ({
       result,
       answered,
@@ -931,6 +938,7 @@ export class RequestService {
       await trx('buffer_entries')
         .where({ request_id: id, status: 'PENDING' })
         .update({ status: 'ABANDONED', resolved_at: now });
+      if (refusalAudit) await auditIn(trx).append(refusalAudit);
       return true;
     });
     // Changed by someone else meanwhile: left for the next run.

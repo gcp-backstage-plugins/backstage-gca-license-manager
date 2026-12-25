@@ -1,6 +1,7 @@
 /** The words of the waiting list and of the delayed requests. */
 import type {
   CloseResult,
+  DelayedFor,
   EntrySource,
   PriorityClass,
   WaitingFor,
@@ -35,3 +36,16 @@ export const closeNotice = (result: CloseResult) => ({
     result.outcome === 'CLOSED' ? ('success' as const) : ('info' as const),
   title: result.message,
 });
+
+export const DELAYED_WORDS: Record<DelayedFor, string> = {
+  'next-retry': 'The next automatic retry',
+  'google-refused': 'Google refused the license manager',
+  'not-in-catalog': 'Not found in the catalog',
+  'no-code': 'No eligibility code is allowed yet',
+  'shadow-mode': 'Shadow mode: nothing is retried',
+};
+
+export const STAGE_WORDS: Record<string, string> = {
+  CREDENTIALS: 'Project access',
+  LICENSE: 'License assignment',
+};
