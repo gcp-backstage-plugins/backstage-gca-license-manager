@@ -115,6 +115,7 @@ describeWithDatabase('RequestService (PostgreSQL 16 + simulators)', () => {
       directorySource: opts.directorySource ?? 'module:simulated',
       rules: [],
       hooks: [{ id: 'test', ...hooks }],
+      credentials: createSimulatedCredentials(),
       notifier: new Notifier({
         knex: db.knex,
         send: sendThroughGcpCore(outbox),

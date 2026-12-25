@@ -34,10 +34,14 @@ import {
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
+  GcaCredentialsProvider,
   GcaDirectoryProvider,
   GcaEligibilityRule,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
-import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  GcpCoreError,
+  isGcpCoreError,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import type { AccessHealth } from './accessHealth';
@@ -59,12 +63,14 @@ import {
   lookupWithTimeout,
 } from './directory';
 import {
+  CLAIM_TTL_MS,
+  WithheldBecause,
   FulfilmentService,
   FulfilResult,
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
-import { closeUnlessLicensed } from './closing';
+import { closeUnlessLicensed, ClosingResult, Withheld } from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, PoolLockTimeoutError } from './pool';
@@ -99,12 +105,29 @@ const CHECK_AGAIN =
 export interface Recheck {
   /**
    * `ready`: serve it. `refused`: closed. `unchecked`: the check failed, the request is kept. `no-code`: kept, no
-   * eligibility code is allowed yet. `busy`: changed by another worker.
+   * eligibility code is allowed yet. `busy`: changed by another worker. Of a refused request, asked about at Google
+   * first: `licensed`, its license was given and is now recorded; `unrecorded`, given and not recorded, `unasked`,
+   * Google cannot say: both keep the request.
    */
-  result: 'ready' | 'refused' | 'unchecked' | 'no-code' | 'busy';
+  result:
+    | 'ready'
+    | 'refused'
+    | 'unchecked'
+    | 'no-code'
+    | 'busy'
+    | 'licensed'
+    | 'unrecorded'
+    | 'unasked';
+  /** With `licensed`. */
+  recorded?: { withheld?: Withheld };
+  /** With `unrecorded`. */
+  why?: string;
   /** A directory lookup was answered during this check. */
   answered: boolean;
 }
+
+/** Actor of a license recorded when a job's check refused its request. */
+export const DIRECTORY_CHECK_ACTOR = 'system:directory-check';
 
 /** A directory validation older than this must be done again (oracle: internal/service/request.go:336-338). */
 export const DIRECTORY_CHECK_VALIDITY_MS = 60 * 60 * 1000;
@@ -137,6 +160,8 @@ export interface RequestServiceOptions {
   hooks: GcaApprovalHook[];
   notifier: Notifier;
   adminAlerts?: Pick<NoticeOutbox, 'escalated' | 'kick'>;
+  /** Read to say whether a person not confirmed already holds the access. */
+  credentials: Pick<GcaCredentialsProvider, 'id' | 'listPrincipals'>;
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
@@ -157,6 +182,19 @@ interface Assessment {
   unknownStatus?: boolean;
   /** The recognition of an external account, when the check reached a verdict. */
   external?: ExternalRecognition;
+}
+
+/** What a person who leaves the list is told when the closing did not give them the access. */
+function toldWithheld({ why, held }: Withheld): string {
+  if (held === 'unmanaged')
+    return ' Your eligibility could not be confirmed. Contact an administrator.';
+  if (held === 'yes')
+    return ' Your eligibility could not be confirmed: the project access you already have is unchanged. Contact an administrator.';
+  if (why === 'unanswered')
+    return ' Your access to the projects is not given yet: your eligibility could not be checked. It is checked again automatically.';
+  if (held === 'unknown')
+    return ' Your eligibility could not be confirmed, so this did not give you access to the projects. Contact an administrator.';
+  return ' Your access to the projects was not given: your eligibility could not be confirmed. Contact an administrator.';
 }
 
 export function stepRequest(r: Row): StepRequest {
@@ -915,46 +953,112 @@ export class RequestService {
         answered,
       );
     }
-    const changed = await inPool(this.knex, async trx => {
-      const n = await trx('license_requests')
+    if (refused) return this.closeRefused(r, checked, refusalAudit);
+    const changed = await inPool(this.knex, trx =>
+      trx('license_requests')
         .where({ id, status: r.status })
         .where(q =>
           q.whereNull('processing_until').orWhere('processing_until', '<', now),
         )
-        .update({
-          ...this.checkColumns(checked, now),
-          updated_at: now,
-          ...(refused
-            ? {
+        .update({ ...this.checkColumns(checked, now), updated_at: now }),
+    );
+    // Changed by someone else meanwhile: left for the next run.
+    return kept(changed === 1 ? 'ready' : 'busy', answered);
+  }
+
+  /**
+   * A waiting or delayed request the directory now refuses is closed, unless Google already licenses its user: the
+   * license is then recorded without the access (the shared rule of `closing.ts`, issue #145).
+   */
+  private async closeRefused(
+    r: Row,
+    checked: Assessment,
+    refusalAudit?: Parameters<AuditLog['append']>[0],
+  ): Promise<Recheck> {
+    const id = Number(r.id);
+    const email: string = r.user_email;
+    const kept = (
+      result: Recheck['result'],
+      more: Partial<Recheck> = {},
+    ): Recheck => ({ result, answered: true, ...more });
+    const now = this.now();
+    let done: ClosingResult;
+    try {
+      done = await closeUnlessLicensed(
+        {
+          knex: this.knex,
+          shadowMode: false,
+          fulfilment: this.options.fulfilment,
+          // Just answered: not asked twice.
+          requests: { accessAnswer: async () => 'refused' },
+          credentials: this.options.credentials,
+          logger: this.options.logger,
+          now: this.options.now,
+        },
+        {
+          requestId: id,
+          status: r.status as 'QUEUED' | 'BUFFERED',
+          email,
+          api: refusalAudit ? 'ADMIN' : 'JOB',
+          audit: {
+            ...(refusalAudit ?? {
+              actor: DIRECTORY_CHECK_ACTOR,
+              action: 'request.record',
+              target: email,
+              dryRun: false,
+            }),
+            details: {
+              ...((refusalAudit?.details as Record<string, unknown>) ?? {
+                requestId: id,
+              }),
+              ...(refusalAudit ? { outcome: 'recorded' } : {}),
+              licensedAtGoogle: true,
+            },
+          },
+          shadowRefusal: 'shadow mode records nothing',
+          busy: async () => {
+            throw new RequestClaimError(id);
+          },
+          close: async (trx, at) => {
+            await trx('license_requests')
+              .where({ id })
+              .update({
+                ...this.checkColumns(checked, at),
                 status: 'DIRECTORY_KO',
                 reserved_at: null,
                 credentials_at: null,
-              }
-            : {}),
-        });
-      if (n !== 1 || !refused) return n === 1;
-      await trx('queue_entries')
-        .where({ request_id: id, status: 'WAITING' })
-        .update({ status: 'CANCELLED', left_at: now });
-      await trx('buffer_entries')
-        .where({ request_id: id, status: 'PENDING' })
-        .update({ status: 'ABANDONED', resolved_at: now });
-      if (refusalAudit) await auditIn(trx).append(refusalAudit);
-      return true;
-    });
-    // Changed by someone else meanwhile: left for the next run.
-    if (!changed) return kept('busy', answered);
-    if (!refused) return kept('ready', answered);
+                processing_until: null,
+                updated_at: at,
+              });
+            await trx('queue_entries')
+              .where({ request_id: id, status: 'WAITING' })
+              .update({ status: 'CANCELLED', left_at: at });
+            await trx('buffer_entries')
+              .where({ request_id: id, status: 'PENDING' })
+              .update({ status: 'ABANDONED', resolved_at: at });
+            if (refusalAudit) await auditIn(trx).append(refusalAudit);
+          },
+        },
+      );
+    } catch (e) {
+      if (e instanceof RequestClaimError) return kept('busy');
+      if (!isGcpCoreError(e)) throw e;
+      if (e.code === 'UPSTREAM_UNAVAILABLE') return kept('unasked');
+      if (e.code === 'CONFLICT' || e.code === 'LOCKED') return kept('busy');
+      throw e;
+    }
+    if (done.kind === 'unrecorded')
+      return kept('unrecorded', { why: done.why });
+    if (done.kind === 'recorded') {
+      await this.afterFulfilment(email, done.result, {});
+      return kept('licensed', { recorded: { withheld: done.withheld } });
+    }
     await this.options.notifier.notify(
       'requestRejected',
-      {
-        email: r.user_email,
-        at: now,
-        reason: checked.decision.message,
-      },
+      { email, at: now, reason: checked.decision.message },
       id,
     );
-    return kept('refused', answered);
+    return kept('refused');
   }
 
   /** Whether the directory answers a lookup, whatever it says of the account. */
@@ -1190,9 +1294,12 @@ export class RequestService {
   /**
    * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
    * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
-   * writes nothing; a directory that cannot answer confirms nothing.
+   * writes nothing. `unanswered`: the check could not be made (no answer from the directory, a rule that threw, no
+   * eligibility code allowed yet) and may be made again; every other doubt is `refused`.
    */
-  async accessConfirmed(requestId: number): Promise<boolean> {
+  async accessAnswer(
+    requestId: number,
+  ): Promise<'confirmed' | WithheldBecause> {
     const r: Row = await this.knex('license_requests')
       .where({ id: requestId })
       .first();
@@ -1202,22 +1309,36 @@ export class RequestService {
         r.form_answers_json ?? {},
         r.origin === 'MIGRATION' || r.training_ack,
       );
-      if (r.decision !== 'APPROVED') return checked.outcome === 'OK';
-      return (
+      const silent =
+        checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus;
+      const confirmed =
+        r.decision === 'APPROVED'
+          ? !!checked.account &&
+            !departure(
+              checked.account,
+              this.directorySource,
+              this.policy.eligibility.allowedAccountStatuses,
+            )
+          : checked.outcome === 'OK';
+      if (confirmed) return 'confirmed';
+      if (silent) return 'unanswered';
+      // With no code allowed yet, a person the directory has and does not name inactive has not been judged.
+      const unjudged =
         !!checked.account &&
         !departure(
           checked.account,
           this.directorySource,
           this.policy.eligibility.allowedAccountStatuses,
-        )
-      );
+        ) &&
+        !(await this.allowedCodes().first());
+      return unjudged ? 'unanswered' : 'refused';
     } catch (e) {
       this.options.logger.warn(
         `request ${requestId}: the access is not confirmed, the check threw ${
           (e as Error)?.name
         }`,
       );
-      return false;
+      return 'unanswered';
     }
   }
 
@@ -1259,6 +1380,29 @@ export class RequestService {
    * administrators alerted by the notifier (decision notifications.unreachable-confirmation).
    */
   async sendAssigned(requestId: number): Promise<boolean> {
+    // One worker at a time: a second one would send the e-mail again while this one is still sending it.
+    const now = this.now();
+    const claimedUntil = new Date(now.getTime() + CLAIM_TTL_MS);
+    const claimed = await this.knex('license_requests')
+      .where({ id: requestId })
+      .whereNull('email_at')
+      .where(q =>
+        q
+          .whereNull('email_claimed_until')
+          .orWhere('email_claimed_until', '<', now),
+      )
+      .update({ email_claimed_until: claimedUntil });
+    if (!claimed) return false;
+    try {
+      return await this.confirm(requestId);
+    } finally {
+      await this.knex('license_requests')
+        .where({ id: requestId, email_claimed_until: claimedUntil })
+        .update({ email_claimed_until: null });
+    }
+  }
+
+  private async confirm(requestId: number): Promise<boolean> {
     const req = await this.knex('license_requests')
       .where({ id: requestId })
       .first();
@@ -1508,6 +1652,7 @@ export class RequestService {
         shadowMode: this.options.config.shadowMode,
         fulfilment: this.options.fulfilment,
         requests: this,
+        credentials: this.options.credentials,
         logger: this.options.logger,
         now: this.options.now,
       },
@@ -1566,11 +1711,7 @@ export class RequestService {
         done.result.accessPending
           ? ' Your access to the projects could not be given yet: it follows.'
           : ''
-      }${
-        done.accessWithheld
-          ? ' Your access to the projects was not given: your eligibility could not be confirmed. Contact an administrator.'
-          : ''
-      }`,
+      }${done.withheld ? toldWithheld(done.withheld) : ''}`,
     };
   }
 
