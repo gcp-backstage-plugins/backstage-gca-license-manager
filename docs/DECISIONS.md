@@ -71,9 +71,10 @@ Not asked to the operator.
 - `renewal.waiting`: while an escalated renewal waits, the holder cannot renew again, even if eligible meanwhile (#95).
 - `admin-close.shadow-mode`: as for a rejection, a waiting request can be removed and a delayed one abandoned in shadow
   mode, with nothing written at Google and no e-mail; nothing is retried there (#98, #99).
-- `admin-close.already-licensed`: when Google already licenses the person, a removal or an abandon closes nothing and records the license instead, even when the group access cannot be given
+- `admin-close.already-licensed`: when Google already licenses the person, a removal, an abandon or the person's own
+  leaving of the waiting list closes nothing and records the license instead, even when the group access cannot be given
   at once; no license is unassigned by these actions. A retry that would end a request whose person Google licenses
-  records the license too (#98, #99).
+  records the license too (#98, #99, #143).
 - `admin-close.remove-route`: a waiting request is removed with `POST /v1/admin/queue/:id/remove` and the reason in the
   body, not with `DELETE /admin/queue/:id` of the spec's route table, as the codes are removed: a body on `DELETE` has
   no defined meaning and may be dropped on the way (#98).

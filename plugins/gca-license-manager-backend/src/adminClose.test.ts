@@ -1,5 +1,5 @@
-// Closing a waiting or delayed request while things happen meanwhile, through the
-// started plugin, live (issues #98, #99). ME administers, OTHER asks.
+// Closing a waiting or delayed request while things happen meanwhile, and leaving the waiting list, through the
+// started plugin, live (issues #98, #99, #143). ME administers, OTHER asks.
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { failAuditOf } from './__testUtils__/auditFailure';
 import {
@@ -53,6 +53,7 @@ describeWithDatabase('closing a request that waits (PostgreSQL 16)', () => {
     plugin.post(`/admin/buffer/${id}/abandon`).send({ reason: REASON });
   const retry = (plugin: Plugin, id: number) =>
     plugin.post(`/admin/buffer/${id}/retry`);
+  const leave = (plugin: Plugin) => plugin.del('/me/queue', OTHER);
   /** Sends the request now: supertest waits for `then`. */
   const sent = <T>(test: PromiseLike<T>) => Promise.resolve(test.then(r => r));
   const members = async (plugin: Plugin) =>
@@ -317,6 +318,98 @@ describeWithDatabase('closing a request that waits (PostgreSQL 16)', () => {
         expect((await queueEntry(entryId)).status).toBe('WAITING');
       },
     );
+  });
+
+  describe('leaving the waiting list (#143)', () => {
+    it('records a license Google already gave, and says so', async () => {
+      const plugin = await start();
+      const { entryId, requestId } = await plugin.queue();
+      plugin.google.licensed.add(OTHER);
+      const res = await leave(plugin);
+      expect(res.status).toBe(200);
+      expect(res.body.outcome).toBe('ASSIGNED');
+      expect(res.body.message).toMatch(/already/);
+      expect((await plugin.request(requestId)).status).toBe('ASSIGNED');
+      expect((await queueEntry(entryId)).status).toBe('SERVED');
+      expect(await licenses()).toMatchObject([{ user_email: OTHER }]);
+      expect(await plugin.audits('queue.leave')).toMatchObject([
+        { actor: OTHER, target: OTHER },
+      ]);
+    });
+
+    it('changes nothing while Google cannot say, and says to try again', async () => {
+      const plugin = await start();
+      const { requestId } = await plugin.queue();
+      plugin.google.down = true;
+      const res = await leave(plugin);
+      expect(res.status).toBe(503);
+      expect(res.body.error.message).toMatch(/try again/);
+      expect(await plugin.request(requestId)).toMatchObject({
+        status: 'QUEUED',
+        processing_until: null,
+      });
+    });
+
+    it('leaves when Google gave nothing', async () => {
+      const plugin = await start();
+      const { entryId, requestId } = await plugin.queue();
+      const res = await leave(plugin);
+      expect(res.body.outcome).toBe('LEFT_QUEUE');
+      expect(await plugin.request(requestId)).toMatchObject({
+        status: 'ABANDONED',
+        closed_by: null,
+        processing_until: null,
+      });
+      expect((await queueEntry(entryId)).status).toBe('LEFT');
+    });
+
+    it('asks again after an order switch', async () => {
+      const plugin = await start();
+      await plugin.queue();
+      plugin.google.licensed.add(OTHER);
+      const google = holdAnswer(ENUMERATE);
+      newOrderUsers([]);
+      const answer = sent(leave(plugin));
+      await google.arrived;
+      await switchOrder(db.knex);
+      google.release();
+      expect((await answer).body.outcome).toBe('LEFT_QUEUE');
+      expect(await licenses()).toEqual([]);
+    });
+
+    it('waits for no job or administrator that holds the request', async () => {
+      const plugin = await start();
+      const { entryId, requestId } = await plugin.queue();
+      const google = holdAnswer(ENUMERATE);
+      const answer = sent(remove(plugin, entryId));
+      await google.arrived;
+      const res = await leave(plugin);
+      google.release();
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toMatch(/being processed/);
+      expect((await answer).body.outcome).toBe('CLOSED');
+      expect((await plugin.request(requestId)).closed_by).toBe(ME);
+    });
+
+    it('rolls a removal back when the person left meanwhile', async () => {
+      const plugin = await start();
+      const { entryId, requestId } = await plugin.queue();
+      const google = holdAnswer(ENUMERATE);
+      const answer = sent(remove(plugin, entryId));
+      await google.arrived;
+      // The claim ran out: the person can leave.
+      await db
+        .knex('license_requests')
+        .where({ id: requestId })
+        .update({ processing_until: new Date(Date.now() - 1000) });
+      expect((await leave(plugin)).body.outcome).toBe('LEFT_QUEUE');
+      google.release();
+      expect((await answer).status).toBe(409);
+      expect((await plugin.request(requestId)).closed_by).toBeNull();
+      expect((await queueEntry(entryId)).status).toBe('LEFT');
+      expect(await plugin.audits('queue.remove')).toEqual([]);
+      expect(await plugin.mails('requestCancelled')).toEqual([]);
+    });
   });
 
   describe('what a closing keeps', () => {

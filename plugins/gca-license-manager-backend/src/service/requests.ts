@@ -64,9 +64,10 @@ import {
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
+import { closeUnlessLicensed } from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
-import { inPool, lockPool, PoolLockTimeoutError } from './pool';
+import { inPool, PoolLockTimeoutError } from './pool';
 import { countingCodes } from './allowlist';
 import { renewalVars } from './renewal';
 import { auditIn } from './writes';
@@ -1449,33 +1450,84 @@ export class RequestService {
     };
   }
 
-  /** oracle: internal/service/request.go:345-363 */
+  /**
+   * oracle: internal/service/request.go:345-363. Google is asked first (issue #143): a license it already gave is
+   * recorded and said, and while it cannot answer nothing changes (`closing.ts`).
+   */
   async leaveQueue(email: string): Promise<RequestResult> {
-    const now = this.now();
-    return this.knex.transaction(async trx => {
-      await lockPool(trx);
-      const req = await trx('license_requests')
+    const waiting = () =>
+      this.knex('license_requests')
         .where({ user_email: email, status: 'QUEUED' })
-        .forUpdate()
-        .first();
-      if (!req) throw conflict('You are not in the waiting list.');
-      await trx('queue_entries')
-        .where({ request_id: req.id, status: 'WAITING' })
-        .update({ status: 'LEFT', left_at: now });
-      await trx('license_requests')
-        .where({ id: req.id, status: 'QUEUED' })
-        .update({
-          status: 'ABANDONED',
-          completed_at: now,
-          failure_reason: 'Left the waiting list',
-          updated_at: now,
-        });
+        .first('id');
+    const notWaiting = () => conflict('You are not in the waiting list.');
+    const req = await waiting();
+    if (!req) throw notWaiting();
+    const requestId = Number(req.id);
+    const done = await closeUnlessLicensed(
+      {
+        knex: this.knex,
+        shadowMode: this.options.config.shadowMode,
+        fulfilment: this.options.fulfilment,
+        logger: this.options.logger,
+        now: this.options.now,
+      },
+      {
+        requestId,
+        status: 'QUEUED',
+        email,
+        api: 'UX',
+        audit: {
+          actor: email,
+          action: 'queue.leave',
+          target: email,
+          dryRun: false,
+          details: { requestId, licensedAtGoogle: true },
+        },
+        shadowRefusal:
+          'Google already licenses you, and shadow mode records nothing: your request is kept. Contact an administrator.',
+        busy: async () => {
+          if (!(await waiting())) throw notWaiting();
+          throw conflict(
+            'your request is being processed right now: nothing was changed, try again in a moment',
+          );
+        },
+        close: async (trx, now) => {
+          await trx('queue_entries')
+            .where({ request_id: requestId, status: 'WAITING' })
+            .update({ status: 'LEFT', left_at: now });
+          await trx('license_requests').where({ id: requestId }).update({
+            status: 'ABANDONED',
+            completed_at: now,
+            failure_reason: 'Left the waiting list',
+            processing_until: null,
+            updated_at: now,
+          });
+        },
+      },
+    );
+    if (done.kind === 'closed')
       return {
-        requestId: Number(req.id),
-        outcome: 'LEFT_QUEUE' as const,
+        requestId,
+        outcome: 'LEFT_QUEUE',
         message: 'You left the waiting list.',
       };
-    });
+    if (done.kind === 'unrecorded')
+      return {
+        requestId,
+        outcome: 'QUEUED',
+        message:
+          'Google has already given you this license and it could not be recorded: your request is kept. Contact an administrator.',
+      };
+    await this.afterFulfilment(email, done.result, {});
+    return {
+      requestId,
+      outcome: 'ASSIGNED',
+      message: `Google had already given you this license: it is now recorded, and you hold it.${
+        done.result.accessPending
+          ? ' Your access to the projects could not be given yet: it follows.'
+          : ''
+      }`,
+    };
   }
 
   private async hook(
