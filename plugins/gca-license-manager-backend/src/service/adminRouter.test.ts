@@ -25,6 +25,7 @@ function app(result: AuthorizeResult) {
     codeLabel: 'Eligibility code',
     shadowMode: false,
     rejectionEmail: true,
+    closeEmail: true,
     durations: [],
   });
   return { a: express().use(router).use(mockErrorHandler()), list };

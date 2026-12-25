@@ -1,11 +1,9 @@
 /**
  * An administrator closes a request that waits, in the waiting list or in the recovery buffer (issues #98 and #99).
  *
- * One decision whatever happens at the same time: the request is claimed first, as a job claims it, so that no run
- * gives it a seat meanwhile and a second administrator finds it taken; the closing is then one conditional update
- * under the pool lock, with its audit row and its e-mail. A request that reached Google's license pool is looked up
- * there before: when Google licenses its user, the license is recorded and nothing is closed, so that nobody is left
- * with a license the database does not know. The group access of the closed request is taken back after.
+ * The closing is the one of `closing.ts`: one decision whatever happens at the same time, and a license Google
+ * already gave is recorded instead. Here it goes with its audit row and its e-mail; the group access of the closed
+ * request is taken back after.
  *
  * Shadow mode, as for a rejection (docs/DECISIONS.md › approvals.shadow-mode): closing works, nothing is written at
  * Google and nothing is e-mailed.
@@ -19,11 +17,10 @@ import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
-import type { ProcurementClient } from '../procurement/client';
-import { CLAIM_TTL_MS, FulfilmentService } from './fulfilment';
+import { closeUnlessLicensed } from './closing';
+import type { FulfilmentService } from './fulfilment';
 import { logged } from './logged';
 import type { NoticeOutbox } from './noticeOutbox';
-import { inPool, PoolLockTimeoutError } from './pool';
 import type { RequestService } from './requests';
 import { auditIn, guardedShadowWrite } from './writes';
 
@@ -66,7 +63,6 @@ export interface EntryDeps {
   config: GcaConfig;
   fulfilment: FulfilmentService;
   requests: Pick<RequestService, 'afterFulfilment' | 'recheckRequest'>;
-  procurement: ProcurementClient;
   credentials: GcaCredentialsProvider;
   audit: AuditLog;
   notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
@@ -84,6 +80,9 @@ export async function openEntry(knex: Knex, kind: EntryKind, id: number) {
   return entry as { id: string; request_id: string; user_email: string };
 }
 
+const ACCESS_PENDING =
+  ' The project access could not be given yet: the next subscription refresh gives it.';
+
 export async function closeEntry(
   deps: EntryDeps,
   kind: EntryKind,
@@ -92,94 +91,82 @@ export async function closeEntry(
   reason: string,
 ): Promise<CloseResult> {
   const { knex, config } = deps;
-  const now = deps.now ?? (() => new Date());
   const list = ENTRIES[kind];
   const entry = await openEntry(knex, kind, id);
   const requestId = Number(entry.request_id);
+  const email = entry.user_email;
+  const details = {
+    requestId,
+    entryId: id,
+    ownRequest: email === actor,
+  };
   const audit = {
     actor,
     action: list.action,
-    target: entry.user_email,
+    target: email,
     reason,
     dryRun: false,
-    details: {
-      requestId,
-      entryId: id,
-      ownRequest: entry.user_email === actor,
-    },
+    details,
   };
 
-  const claimedUntil = new Date(now().getTime() + CLAIM_TTL_MS);
-  const [request] = await knex('license_requests')
-    .where({ id: requestId, status: list.requestStatus })
-    .where(q =>
-      q.whereNull('processing_until').orWhere('processing_until', '<', now()),
-    )
-    .update({ processing_until: claimedUntil })
-    .returning(['user_email', 'reserved_order']);
-  if (!request) {
-    await openEntry(knex, kind, id);
-    throw conflict(BEING_PROCESSED);
-  }
-  const release = () =>
-    knex('license_requests')
-      .where({ id: requestId, processing_until: claimedUntil })
-      .update({ processing_until: null });
-
-  try {
-    // Only a request that had a seat once, or was delayed, may have reached Google's pool.
-    if (
-      (kind === 'buffer' || request.reserved_order) &&
-      (await licensedAtGoogle(deps, request.user_email))
-    ) {
-      if (config.shadowMode)
-        throw conflict(
-          'Google already licenses this person, and shadow mode records nothing: the request is kept',
+  const done = await closeUnlessLicensed(
+    { ...deps, shadowMode: config.shadowMode },
+    {
+      requestId,
+      status: list.requestStatus,
+      email,
+      api: 'ADMIN',
+      audit: { ...audit, details: { ...details, licensedAtGoogle: true } },
+      shadowRefusal:
+        'Google already licenses this person, and shadow mode records nothing: the request is kept',
+      busy: async () => {
+        await openEntry(knex, kind, id);
+        throw conflict(BEING_PROCESSED);
+      },
+      close: async (trx, at) => {
+        await trx('license_requests')
+          .where({ id: requestId })
+          .update({
+            status: 'ABANDONED',
+            completed_at: at,
+            failure_reason: `Closed by an administrator: ${reason}`,
+            closed_by: actor,
+            close_reason: reason,
+            reserved_at: null,
+            credentials_at: null,
+            processing_until: null,
+            updated_at: at,
+          });
+        await trx(list.table)
+          .where({ id, status: list.open })
+          .update({ status: list.closed, [list.closedAt]: at });
+        await auditIn(trx).append(audit);
+        await deps.notices.toRequester(
+          trx,
+          'requestCancelled',
+          requestId,
+          email,
+          { at, actor, reason, delayed: kind === 'buffer' },
         );
-      await release();
-      return await record(deps, kind, requestId, request.user_email, audit);
-    }
+      },
+    },
+  );
 
-    const at = now();
-    await inPool(knex, async trx => {
-      const n = await trx('license_requests')
-        .where({ id: requestId, status: list.requestStatus })
-        .update({
-          status: 'ABANDONED',
-          completed_at: at,
-          failure_reason: `Closed by an administrator: ${reason}`,
-          closed_by: actor,
-          close_reason: reason,
-          reserved_at: null,
-          credentials_at: null,
-          processing_until: null,
-          updated_at: at,
-        });
-      const m = await trx(list.table)
-        .where({ id, status: list.open })
-        .update({ status: list.closed, [list.closedAt]: at });
-      // The person left, or an order switch closed it, meanwhile: rolled back.
-      if (n !== 1 || m !== 1) throw conflict('this request is not waiting anymore');
-      await auditIn(trx).append(audit);
-      await deps.notices.toRequester(
-        trx,
-        'requestCancelled',
-        requestId,
-        request.user_email,
-        { at, actor, reason, delayed: kind === 'buffer' },
-      );
-    }).catch(e => {
-      if (!(e instanceof PoolLockTimeoutError)) throw e;
-      throw new GcpCoreError(
-        'LOCKED',
-        'Many requests are being processed: nothing was changed, try again in a minute.',
-      );
-    });
-  } catch (e) {
-    await release();
-    throw e;
+  if (done.kind === 'unrecorded')
+    return {
+      outcome: 'UNRECORDED',
+      message: `Google has already given this license and it could not be recorded: ${done.why}. The request is kept and nothing was closed.`,
+    };
+  if (done.kind === 'recorded') {
+    await deps.requests.afterFulfilment(email, done.result, {});
+    return {
+      outcome: 'LICENSED',
+      message: `Google had already given this license: it is now recorded, and nothing was closed.${
+        done.result.accessPending ? ACCESS_PENDING : ''
+      }`,
+    };
   }
-  await takeBackAccess(deps, request.user_email, actor);
+  await takeBackAccess(deps, email, actor);
   void deps.notices.kick();
   return {
     outcome: 'CLOSED',
@@ -187,67 +174,6 @@ export async function closeEntry(
       kind === 'queue'
         ? 'Removed from the waiting list.'
         : 'The delayed request is closed.',
-  };
-}
-
-async function licensedAtGoogle(
-  deps: EntryDeps,
-  email: string,
-): Promise<boolean> {
-  const current = await deps
-    .knex('subscriptions')
-    .where({ is_current: true })
-    .first('id');
-  if (!current) return false;
-  try {
-    const users = await deps.procurement.enumerateLicensedUsers(
-      current.id,
-      'ADMIN',
-    );
-    return users.some(u => u.email === email);
-  } catch (e) {
-    deps.logger.warn(`licensed users not read: ${logged(e)}`);
-    throw new GcpCoreError(
-      'UPSTREAM_UNAVAILABLE',
-      'Google cannot say whether it already gave this license: nothing was changed, try again later',
-    );
-  }
-}
-
-/** Google already gave the license: the request is completed instead of closed. */
-async function record(
-  deps: EntryDeps,
-  kind: EntryKind,
-  requestId: number,
-  email: string,
-  claimAudit: Parameters<AuditLog['append']>[0],
-): Promise<CloseResult> {
-  let res;
-  try {
-    res = await deps.fulfilment.submit(requestId, {
-      from: [ENTRIES[kind].requestStatus],
-      knownLicensed: true,
-      claimAudit: {
-        ...claimAudit,
-        details: { ...claimAudit.details, licensedAtGoogle: true },
-      },
-    });
-  } catch (e) {
-    if ((e as Error).name === 'RequestClaimError')
-      throw conflict(BEING_PROCESSED);
-    throw e;
-  }
-  await deps.requests.afterFulfilment(email, res, {});
-  if (res.outcome === 'ASSIGNED')
-    return {
-      outcome: 'LICENSED',
-      message:
-        'Google had already given this license: it is now recorded, and nothing was closed.',
-    };
-  return {
-    outcome: 'UNRECORDED',
-    message:
-      'Google has already given this license and it could not be recorded yet: the request is kept and nothing was closed.',
   };
 }
 

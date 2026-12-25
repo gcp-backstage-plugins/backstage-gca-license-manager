@@ -208,11 +208,7 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
   }
 
   removeWaiting(id: number, body: CloseBody): Promise<CloseResult> {
-    return this.call(`/v1/admin/queue/${id}`, {
-      method: 'DELETE',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    return this.post(`/v1/admin/queue/${id}/remove`, body);
   }
 
   async waitingExportUrl(filters: QueueExportQuery): Promise<string> {

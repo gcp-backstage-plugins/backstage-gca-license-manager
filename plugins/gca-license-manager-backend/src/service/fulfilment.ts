@@ -49,8 +49,15 @@ export interface SubmitOptions {
   endIfAboutOne?: boolean;
   /** Claim the request only while it is in one of these statuses. */
   from?: RequestStatus[];
-  /** Google already licenses the user (read just before): the license is only recorded, whatever the last check. */
-  knownLicensed?: boolean;
+  /**
+   * Google already licenses the user, on this order (read just before): the license is only recorded, whatever the
+   * last check and whether the access can be given. Another order current by then: `OrderChangedError`.
+   */
+  knownLicensed?: string;
+  /** The claim the caller already holds on the request: kept for it when the order changed. */
+  held?: Date;
+  /** Written with the record of the license, in its transaction. */
+  recordAudit?: Parameters<AuditLog['append']>[0];
   /** Written with the claim, in one transaction: the decision of whoever asked for this run. */
   claimAudit?: Parameters<AuditLog['append']>[0];
 }
@@ -81,6 +88,16 @@ export class RequestClaimError extends Error {
   }
 }
 
+/** Another order is current than the one Google was asked about: it is to be asked again. */
+export class OrderChangedError extends Error {}
+
+/** A license Google gave cannot be recorded: the duration of the request has no number of days anymore. */
+export class UnknownDurationError extends Error {
+  constructor(readonly duration: string) {
+    super(`unknown duration ${duration}`);
+  }
+}
+
 export type FulfilOutcome = 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED';
 export type BufferStage = 'CREDENTIALS' | 'LICENSE';
 
@@ -89,6 +106,8 @@ export interface FulfilResult {
   requestId: number;
   message: string;
   assignmentId?: number;
+  /** Recorded as Google gave it, without the access: `subscription-refresh` gives it. */
+  accessPending?: boolean;
   queuePosition?: number;
   queueTotal?: number;
   bufferStage?: BufferStage;
@@ -184,6 +203,22 @@ export class FulfilmentService {
     this.now = options.now ?? (() => new Date());
   }
 
+  /** The current order, and whether Google licenses this user on it. */
+  async licensedNow(
+    email: string,
+    api: 'ADMIN' | 'UX',
+  ): Promise<{ order: string | undefined; licensed: boolean }> {
+    const current = await this.knex('subscriptions')
+      .where({ is_current: true })
+      .first('id');
+    if (!current) return { order: undefined, licensed: false };
+    const users = await this.options.procurement.enumerateLicensedUsers(
+      current.id,
+      api,
+    );
+    return { order: current.id, licensed: users.some(u => u.email === email) };
+  }
+
   /** One Google read: the pool counters and the effective availability (for *My License*). */
   async poolSnapshot(
     subscriptionId: string,
@@ -239,16 +274,13 @@ export class FulfilmentService {
    * (queue served) or BUFFERED (retry).
    */
   async submit(requestId: number, opts: SubmitOptions): Promise<FulfilResult> {
-    const req = await this.claim(requestId, opts.from, opts.claimAudit);
+    const req = await this.claim(requestId, opts);
     if (!req) throw new RequestClaimError(requestId);
+    let keepClaim = false;
     try {
       this.checkTarget(req, opts.actor);
       // The last barrier of every path that assigns: the callers check again before they get here.
-      if (
-        !this.options.shadowMode &&
-        !opts.knownLicensed &&
-        needsNewCheck(req)
-      )
+      if (!this.options.shadowMode && !opts.knownLicensed && needsNewCheck(req))
         throw new UncheckedRequestError(requestId);
       for (let i = 0; i < ORDER_ATTEMPTS; i++) {
         const result = await this.fulfil(req, opts);
@@ -259,10 +291,14 @@ export class FulfilmentService {
         this.firstPendingStage(req),
         new Error('the current order kept changing'),
       );
+    } catch (e) {
+      keepClaim = e instanceof OrderChangedError && !!opts.held;
+      throw e;
     } finally {
-      await this.knex('license_requests')
-        .where({ id: requestId })
-        .update({ processing_until: null });
+      if (!keepClaim)
+        await this.knex('license_requests')
+          .where({ id: requestId })
+          .update({ processing_until: null });
     }
   }
 
@@ -286,12 +322,12 @@ export class FulfilmentService {
    */
   private async claim(
     requestId: number,
-    from: RequestStatus[] = FULFILLABLE,
-    audit?: SubmitOptions['claimAudit'],
+    opts: SubmitOptions,
   ): Promise<RequestRow | undefined> {
-    if (!audit) return this.claimIn(this.knex, requestId, from);
+    const audit = opts.claimAudit;
+    if (!audit) return this.claimIn(this.knex, requestId, opts);
     return this.knex.transaction(async trx => {
-      const row = await this.claimIn(trx, requestId, from);
+      const row = await this.claimIn(trx, requestId, opts);
       if (row) await auditIn(trx).append(audit);
       return row;
     });
@@ -300,7 +336,7 @@ export class FulfilmentService {
   private async claimIn(
     db: Knex,
     requestId: number,
-    from: RequestStatus[],
+    { from = FULFILLABLE, held }: SubmitOptions,
   ): Promise<RequestRow | undefined> {
     const now = this.now();
     const rows: RequestRow[] = await db('license_requests')
@@ -315,10 +351,14 @@ export class FulfilmentService {
           .orWhereIn('status', ['QUEUED', 'BUFFERED']),
       )
       .where(q =>
-        q.whereNull('processing_until').orWhere('processing_until', '<', now),
+        held
+          ? q.where({ processing_until: held })
+          : q
+              .whereNull('processing_until')
+              .orWhere('processing_until', '<', now),
       )
       .update({
-        processing_until: new Date(now.getTime() + CLAIM_TTL_MS),
+        processing_until: held ?? new Date(now.getTime() + CLAIM_TTL_MS),
       })
       .returning('*');
     return rows[0];
@@ -331,17 +371,24 @@ export class FulfilmentService {
     const id = Number(req.id);
     const email = req.user_email;
     const priority = opts.priority ?? PRIORITY_NORMAL;
+    const known = opts.knownLicensed;
     // Review LOT-001 finding 3: an unknown duration fails before any seat or write.
-    if (!this.options.durations.some(d => d.code === req.duration_code))
+    if (!this.options.durations.some(d => d.code === req.duration_code)) {
+      // Never a request ended while Google licenses its user.
+      if (known) throw new UnknownDurationError(req.duration_code);
       return this.fail(
         req,
         this.firstPendingStage(req),
         new Error(`unknown duration ${req.duration_code}`),
       );
+    }
 
     const current = await this.knex('subscriptions')
-      .where({ is_current: true, state: 'ACTIVE' })
+      .where(
+        known ? { is_current: true } : { is_current: true, state: 'ACTIVE' },
+      )
       .first();
+    if (known && current?.id !== known) throw new OrderChangedError();
     if (!current) return this.toQueue(req, priority);
     // A seat reserved in the pool of a previous order says nothing about this one.
     if (req.reserved_order && req.reserved_order !== current.id)
@@ -351,8 +398,7 @@ export class FulfilmentService {
 
     let alreadyLicensed = false;
     try {
-      alreadyLicensed =
-        opts.knownLicensed || (await this.isLicensed(req, current.id));
+      alreadyLicensed = !!known || (await this.isLicensed(req, current.id));
     } catch (err) {
       // A refusal from an order replaced meanwhile says nothing about the new one.
       if (!isRetryable(err) && (await this.switchedFrom(current.id)))
@@ -420,9 +466,49 @@ export class FulfilmentService {
       // A refusal from an order replaced meanwhile says nothing about the new one.
       if (!isRetryable(err) && (await this.switchedFrom(current.id)))
         return ORDER_SWITCHED;
+      // Google licenses the user: the request never ends without its record.
+      if (alreadyLicensed && (known || (await this.wouldEnd(req, err, opts))))
+        return this.recordWithoutAccess(req, current.id, err, opts);
       return this.failed(req, stage, err, opts);
     }
-    return this.persist(req, current.id, provesAccess, opts.actor);
+    return this.persist(req, current.id, provesAccess, opts);
+  }
+
+  /** Whether `failed` would end the request, or only count towards it (a waiting one it would move). */
+  private async wouldEnd(
+    req: RequestRow,
+    err: unknown,
+    opts: SubmitOptions,
+  ): Promise<boolean> {
+    const refusal = accessRefusal(err);
+    if (refusal) return !refusal.certain && !!opts.endIfAboutOne;
+    if (!isRetryable(err)) return true;
+    if (req.status !== 'BUFFERED') return false;
+    const entry = await this.knex('buffer_entries')
+      .where({ request_id: req.id, status: 'PENDING' })
+      .first('attempts');
+    return (entry?.attempts ?? 0) + 1 >= this.options.bufferMaxAttempts;
+  }
+
+  /**
+   * The license Google gave is recorded although the access could not be given: `subscription-refresh` gives it to the
+   * holders who miss it.
+   */
+  private async recordWithoutAccess(
+    req: RequestRow,
+    subscriptionId: string,
+    err: unknown,
+    opts: SubmitOptions,
+  ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
+    this.options.logger.warn(
+      `request ${req.id} recorded without its access: ${errorText(err)}`,
+    );
+    const refusal = accessRefusal(err);
+    if (refusal) await this.recordRefusal(refusal, Number(req.id));
+    const result = await this.persist(req, subscriptionId, false, opts);
+    return result === ORDER_SWITCHED
+      ? result
+      : { ...result, accessPending: true };
   }
 
   /** Where a failed call leaves the request: kept, buffered for a retry, or ended. */
@@ -694,7 +780,7 @@ export class FulfilmentService {
     req: RequestRow,
     subscriptionId: string,
     provesAccess: boolean,
-    actor?: string,
+    { actor, recordAudit }: SubmitOptions,
   ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
     const id = Number(req.id);
     const now = this.now();
@@ -761,6 +847,7 @@ export class FulfilmentService {
             .whereNotNull('write_refused_at')
             .update({ write_refused_at: null });
       }
+      if (recordAudit) await auditIn(trx).append(recordAudit);
       return aid;
     });
     if (assignmentId === undefined) return ORDER_SWITCHED;

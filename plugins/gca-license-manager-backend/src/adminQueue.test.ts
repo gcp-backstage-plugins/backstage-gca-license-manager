@@ -44,9 +44,7 @@ describeWithDatabase('waiting list administration (PostgreSQL 16)', () => {
   const list = (plugin: Plugin, query = '') =>
     plugin.get(`/admin/queue${query}`);
   const remove = (plugin: Plugin, id: number, body: object = {}) =>
-    plugin
-      .del(`/admin/queue/${id}`)
-      .send({ reason: REASON, ...body });
+    plugin.post(`/admin/queue/${id}/remove`).send({ reason: REASON, ...body });
   const at = (day: number) => new Date(Date.UTC(2030, 0, day));
   const members = async (plugin: Plugin) =>
     (await plugin.groups.listMembers(GROUP)).map(m => m.email);
@@ -336,4 +334,18 @@ describeWithDatabase('waiting list administration (PostgreSQL 16)', () => {
     const again = await plugin.post('/me/requests', OTHER).send(CHECK);
     expect(again.body.outcome).toBe('DRAFT');
   });
+
+  it.each([true, false])(
+    'tells the page whether a removal is e-mailed (%s)',
+    async on => {
+      const plugin = await start({
+        config: {
+          roles: { adminGroups: ['gca-admins@example.com'] },
+          notifications: { events: { requestCancelled: on } },
+        },
+      });
+      const res = await plugin.get('/admin/capabilities');
+      expect(res.body.closeEmail).toBe(on);
+    },
+  );
 });

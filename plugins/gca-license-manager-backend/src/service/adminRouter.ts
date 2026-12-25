@@ -68,6 +68,7 @@ export function createAdminRouter(opts: {
   codeLabel: string;
   shadowMode: boolean;
   rejectionEmail: boolean;
+  closeEmail: boolean;
   durations: AdminCapabilities['durations'];
 }) {
   const router = Router();
@@ -112,6 +113,7 @@ export function createAdminRouter(opts: {
         codeLabel: opts.codeLabel,
         shadowMode: permissions.length > 0 && opts.shadowMode,
         rejectionEmail: permissions.length > 0 && opts.rejectionEmail,
+        closeEmail: permissions.length > 0 && opts.closeEmail,
         durations: permissions.length > 0 ? opts.durations : [],
       };
     }),
@@ -200,8 +202,8 @@ export function createAdminRouter(opts: {
       opts.waiting.csv(actor, parse(queueExportSchema, req.query)),
     ),
   );
-  router.delete(
-    '/v1/admin/queue/:id',
+  router.post(
+    '/v1/admin/queue/:id/remove',
     queue,
     ...jsonBody,
     handle((req, res) =>

@@ -22,6 +22,7 @@ export const capabilities = (
   codeLabel: 'Job code',
   shadowMode: false,
   rejectionEmail: true,
+  closeEmail: true,
   durations: [
     { code: '1M', label: '1 month' },
     { code: '3M', label: '3 months' },

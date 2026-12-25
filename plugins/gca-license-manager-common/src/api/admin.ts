@@ -105,6 +105,8 @@ export interface AdminCapabilities {
   shadowMode: boolean;
   /** `notifications.events.requestRejected`: whether a rejection is told by e-mail too. `false` for the others. */
   rejectionEmail: boolean;
+  /** Whether a removal or an abandon is e-mailed (`requestCancelled`); never in shadow mode. */
+  closeEmail: boolean;
   /** `policy.durations`, in their order: what an approval may give. Empty for the others. */
   durations: { code: string; label: string }[];
 }
@@ -417,13 +419,7 @@ export interface DelayedPage {
  * nothing was tried.
  */
 export interface RetryResult {
-  outcome:
-    | 'ASSIGNED'
-    | 'QUEUED'
-    | 'BUFFERED'
-    | 'FAILED'
-    | 'REFUSED'
-    | 'KEPT';
+  outcome: 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED' | 'REFUSED' | 'KEPT';
   message: string;
   refusedByGoogle?: boolean;
 }

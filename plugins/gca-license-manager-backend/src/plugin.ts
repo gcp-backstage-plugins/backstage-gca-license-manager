@@ -315,6 +315,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             shadowMode: settings.config.shadowMode,
             rejectionEmail:
               settings.config.notifications.events.requestRejected,
+            closeEmail: settings.config.notifications.events.requestCancelled,
             durations: settings.config.policy.durations.map(
               ({ code, label }) => ({ code, label }),
             ),

@@ -272,7 +272,6 @@ export function createGcaServices(opts: {
     config,
     fulfilment,
     requests,
-    procurement,
     credentials,
     audit,
     notices: adminAlerts,
