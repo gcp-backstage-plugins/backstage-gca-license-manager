@@ -44,7 +44,7 @@ import { externalAccountPolicy } from './externalAccounts';
 import type { FulfilmentService } from './fulfilment';
 import { inPool, PoolLockTimeoutError } from './pool';
 import { logged } from './logged';
-import { renewalVars, renewedLicense } from './renewal';
+import { renewalVars, renewedLicense, requeueEndedRenewals } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
 import { outOfTime, ServingRun, servingRun } from './servingRun';
@@ -159,7 +159,7 @@ export class ApprovalsService {
     private readonly options: {
       knex: Knex;
       config: GcaConfig;
-      notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
+      notices: Pick<NoticeOutbox, 'toRequester' | 'escalated' | 'kick'>;
       fulfilment: Pick<FulfilmentService, 'submit'>;
       requests: Pick<RequestService, 'afterFulfilment' | 'recheckRequest'>;
       directory: GcaDirectoryProvider;
@@ -350,6 +350,30 @@ export class ApprovalsService {
       throw conflict(
         'this person already holds a license: reject the request instead',
       );
+    // Its license ended: never served as a new request from here (decision renewal.ended-license).
+    if (waiting.renewal_of && !renewed) {
+      await requeueEndedRenewals({
+        knex,
+        notices: this.options.notices,
+        decisionDays: config.shadowMode
+          ? 0
+          : config.policy.escalationTimeoutDays,
+        now: this.options.now,
+      }).catch(e => {
+        if (!(e instanceof PoolLockTimeoutError)) throw e;
+        throw new GcpCoreError(
+          'LOCKED',
+          'Many requests are being processed: nothing was decided, approve again in a minute.',
+        );
+      });
+      const now = await knex(TABLE).where({ id }).first('status');
+      throw conflict(
+        now?.status === 'ABANDONED'
+          ? 'the license of this renewal was removed: the request is closed'
+          : 'the license of this renewal has ended: decide the request that replaced it',
+        { reason: 'license-ended' },
+      );
+    }
     const { directory, external } = await this.accountStillThere(waiting);
     const becameExternal = external && !this.externalAtRequest(waiting);
     // Every administrator confirms it for themselves (decision approvals.external-since-request).
@@ -438,7 +462,7 @@ export class ApprovalsService {
         .whereNull('ended_at')
         .forUpdate()
         .first('expires_at');
-      // Ended since it was read: nothing is decided, the next approval assigns a new one.
+      // Ended since it was read: nothing is decided, a new request replaces this one.
       if (!license)
         throw conflict('the license of this renewal just ended: try again', {
           reason: 'license-ended',
@@ -447,7 +471,7 @@ export class ApprovalsService {
       // The purge removes it at its next run: an extension now would be announced, then lost.
       if (from <= (this.options.now?.() ?? new Date()))
         throw conflict(
-          'the license of this renewal has expired: once it is removed, approving assigns a new one',
+          'the license of this renewal has expired: once it is removed, a new request replaces this one',
           { reason: 'license-expired' },
         );
       // Renewed by someone else meanwhile (a replica of the previous version checks nothing).
@@ -692,7 +716,10 @@ export class ApprovalsService {
         r.decision_by
       }`;
     else if (r.status === 'EXPIRED')
-      why = 'this request expired without a decision';
+      why =
+        r.renewal_of && !(await renewedLicense(this.options.knex, r))
+          ? 'the license of this renewal ended before a decision: it was replaced by a new request'
+          : 'this request expired without a decision';
     return new GcpCoreError('CONFLICT', why);
   }
 
@@ -832,6 +859,9 @@ export class ApprovalsService {
       source: r.origin === 'IMPORT' ? 'imported' : 'portal',
       duration: r.duration_code,
       renewal: r.renewal_of ? renewalOf(r) : null,
+      ...(r.license_ended_at
+        ? { licenseEndedAt: iso(r.license_ended_at)! }
+        : {}),
       escalatedAt: iso(r.escalated_at),
       expiresAt:
         r.status === 'PENDING_ADMIN' && !r.decision

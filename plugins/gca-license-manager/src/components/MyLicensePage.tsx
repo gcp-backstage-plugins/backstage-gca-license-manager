@@ -656,6 +656,13 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
     case 'PENDING_ADMIN':
       return (
         <FrameSection title="Waiting for an administrator">
+          {s.licenseEndedAt ? (
+            <Text as="p">
+              {`Your license ended on ${day(
+                s.licenseEndedAt,
+              )}, before an administrator answered your renewal. Your request keeps a place in the waiting list as of that day; an administrator has to agree before a license can be given.`}
+            </Text>
+          ) : null}
           {s.request ? (
             <Facts
               rows={[

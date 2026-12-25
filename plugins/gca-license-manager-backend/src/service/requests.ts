@@ -385,6 +385,8 @@ export class RequestService {
     if (shown) out.request = this.requestView(shown);
     // The person is told to see an administrator, not why.
     if (!active && shown?.held_at) out.held = true;
+    if (!active && shown?.license_ended_at)
+      out.licenseEndedAt = new Date(shown.license_ended_at).toISOString();
 
     if (active) {
       const req = active.request_id
@@ -1081,7 +1083,7 @@ export class RequestService {
       close: async (trx, at) => {
         const row = await trx('license_requests')
           .where({ id })
-          .first('held_at', 'status', 'decided_at');
+          .first('held_at', 'status', 'decided_at', 'license_ended_at');
         first = !row.held_at;
         const approved = row.status === 'PENDING_ADMIN';
         await trx('license_requests')
@@ -1099,7 +1101,7 @@ export class RequestService {
               request_id: id,
               user_email: email,
               priority: PRIORITY_NORMAL,
-              enqueued_at: row.decided_at ?? at,
+              enqueued_at: row.license_ended_at ?? row.decided_at ?? at,
             })
             .onConflict()
             .ignore();

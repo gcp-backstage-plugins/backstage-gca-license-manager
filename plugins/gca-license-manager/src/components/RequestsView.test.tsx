@@ -1087,17 +1087,34 @@ describe('the escalated requests view: a renewal', () => {
     expectNoSeat();
   });
 
-  it('says that the license ended meanwhile: an approval gives a new one', async () => {
+  it('says that the license ended meanwhile: this one cannot be approved', async () => {
     await open(renewalApi(renewal(null)));
     expect(
       await screen.findByText(
-        /the license it asked to extend has ended meanwhile: approving gives a new license/,
+        /the license it asked to extend has ended meanwhile: approving this one is refused/,
       ),
     ).toBeInTheDocument();
     await openApprove();
     expect(dialog()).toHaveTextContent('has ended meanwhile');
-    // A new license takes a seat, or a place.
-    expect(dialog()).toHaveTextContent('waiting list');
+    expect(dialog()).toHaveTextContent('approving this one is refused');
+    expect(dialog()).not.toHaveTextContent('The person gets a license');
+  });
+
+  it('says that the request replaced a renewal whose license ended', async () => {
+    await open(
+      renewalApi({
+        ...renewal(null),
+        renewal: null,
+        licenseEndedAt: '2030-03-01T08:00:00.000Z',
+      }),
+    );
+    expect(
+      await screen.findByText(
+        /license ended on 2030-03-01 while the renewal waited/,
+      ),
+    ).toBeInTheDocument();
+    await openApprove();
+    expect(dialog()).toHaveTextContent('waiting list as of that day');
   });
 
   it('says that an expired license not yet removed cannot be extended', async () => {

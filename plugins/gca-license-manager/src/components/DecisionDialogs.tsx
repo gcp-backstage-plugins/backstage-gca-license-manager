@@ -84,7 +84,10 @@ function approvalEffect(request: ApprovalDetail, seats: string): string {
   // An expired license, or one that has ended: said as on the page.
   if (end) return renewalNote(request)!;
   const gets = `The person gets a license, or a place in the waiting list when no seat can be given. ${seats}`;
-  return request.renewal ? `${renewalNote(request)} ${gets}` : gets;
+  // Its license has ended: the server refuses, and another request replaces it.
+  if (request.renewal) return renewalNote(request)!;
+  const note = renewalNote(request);
+  return note ? `${note} ${gets}` : gets;
 }
 
 /** Reads the request again and runs the decision once. */

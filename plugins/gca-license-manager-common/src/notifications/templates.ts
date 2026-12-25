@@ -38,6 +38,10 @@ export interface NotificationVars {
   /** The administrator who approved, reserved or removed (assigned-by on every path). */
   actor?: string;
   reason?: string;
+  /** A waiting renewal was closed at the end of its license: the day it ended. */
+  licenseEndedAt?: Date;
+  /** The request that replaced it: until when an administrator can agree. */
+  decideBy?: Date;
   expiresAt?: Date;
   durationLabel?: string;
   unusedDays?: number;
@@ -274,6 +278,37 @@ function requestFailed(v: NotificationVars): [string, string[]] {
   ];
 }
 
+/** The end of a license whose renewal no administrator had answered: the one e-mail about it. */
+function ended(event: GcaEvent, v: NotificationVars): [string, string[]] {
+  const lines = [
+    `Your license ended on ${day(
+      v.licenseEndedAt,
+    )}, before an administrator answered your renewal.`,
+  ];
+  if (event === 'removedAdmin')
+    return [
+      'Your Gemini Code Assist license was removed',
+      [
+        `Your license was removed by ${v.actor ?? 'an administrator'}.`,
+        'Your renewal request is closed.',
+      ],
+    ];
+  if (event === 'removedUnused')
+    lines.push('It was removed because it was not used.');
+  lines.push(
+    v.decideBy
+      ? `An administrator has to agree before ${day(
+          v.decideBy,
+        )}, or the request expires.`
+      : 'An administrator has to agree before a license can be given to you.',
+    'If they agree, your place in the waiting list dates from the day your license ended.',
+  );
+  return [
+    'Your Gemini Code Assist license ended while your renewal waited',
+    lines,
+  ];
+}
+
 function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
   switch (event) {
     case 'requestEscalated':
@@ -437,8 +472,9 @@ export function renderNotification(
   vars: NotificationVars,
   links: { userGuide: string; adminGuide?: string },
 ): { subject: string; text: string } {
-  const [subject, lines] =
-    (vars.renewal && renewal(event, vars)) || body(event, vars);
+  const [subject, lines] = vars.licenseEndedAt
+    ? ended(event, vars)
+    : (vars.renewal && renewal(event, vars)) || body(event, vars);
   if (vars.lastAlert)
     lines.push(
       GROUPED_EVENTS.includes(event)

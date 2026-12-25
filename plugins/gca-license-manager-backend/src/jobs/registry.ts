@@ -13,6 +13,7 @@ import { createDirectoryRecheckJob } from './directoryRecheck';
 import { createEscalationStep } from './escalations';
 import { createHousekeepingJob } from './housekeeping';
 import { createPurgeJob } from './purge';
+import { replacedRenewals, requeueEndedRenewals } from '../service/renewal';
 import { accessRefusedError, createQueueJob } from './queue';
 import { servingRun } from '../service/servingRun';
 import { JobFailure, JobFn, JobRunner, JobSummary } from './runner';
@@ -121,6 +122,20 @@ export function registerGcaJobs(opts: {
       knex,
       procurement: services.procurement,
       removal: services.removal,
+      replaceRenewals: async emails => {
+        await requeueEndedRenewals({
+          knex,
+          notices: services.adminAlerts,
+          decisionDays: config.shadowMode
+            ? 0
+            : config.policy.escalationTimeoutDays,
+          logger,
+        }).catch(e =>
+          // The removal notices still go out; the next buffer-retry run tries again.
+          logger.error(`ended renewals not replaced: ${(e as Error).message}`),
+        );
+        return replacedRenewals(knex, emails);
+      },
       unusedDays: config.policy.unusedDays,
       reclaimMaxShare: config.policy.reclaimMaxShare,
       // Shadow mode comes from the removal service (review LOT-002 finding 4): no second setting to wire.

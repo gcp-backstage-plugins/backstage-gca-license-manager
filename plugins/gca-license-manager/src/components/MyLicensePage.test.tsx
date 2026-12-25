@@ -1458,3 +1458,22 @@ describe('MyLicensePage, a request that needs an administrator', () => {
     },
   );
 });
+
+describe('MyLicensePage, a license that ended while its renewal waited', () => {
+  it('says that a place is kept and that an administrator has to agree', async () => {
+    await render(
+      api(
+        status({
+          state: 'PENDING_ADMIN',
+          licenseEndedAt: '2030-03-01T08:00:00.000Z',
+        }),
+      ),
+    );
+    expect(document.body).toHaveTextContent(
+      'Your license ended on 2030-03-01, before an administrator answered your renewal.',
+    );
+    expect(document.body).toHaveTextContent(
+      'a place in the waiting list as of that day',
+    );
+  });
+});

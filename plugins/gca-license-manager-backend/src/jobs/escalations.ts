@@ -17,7 +17,7 @@ import { DAY_MS } from '@gcp-backstage/backstage-plugin-gca-license-manager-comm
 import { Knex } from 'knex';
 import type { ApprovalsService } from '../service/approvals';
 import type { NoticeOutbox } from '../service/noticeOutbox';
-import { renewalVars } from '../service/renewal';
+import { renewalVars, requeueEndedRenewals } from '../service/renewal';
 import { auditIn } from '../service/writes';
 
 /** Actor of what this step does on its own. */
@@ -27,7 +27,7 @@ const BATCH = 500;
 
 export interface EscalationStepOptions {
   knex: Knex;
-  notices: Pick<NoticeOutbox, 'toRequester'>;
+  notices: Pick<NoticeOutbox, 'toRequester' | 'escalated' | 'kick'>;
   approvals: Pick<ApprovalsService, 'resume'>;
   logger: LoggerService;
   shadowMode: boolean;
@@ -90,6 +90,11 @@ export function createEscalationStep(opts: EscalationStepOptions) {
 
   /** `refusedBy`: the resumption met a refusal of the plugin's own access. */
   return async (run?: ServingRun) => {
+    // First: a renewal whose license ended is not expired as a renewal.
+    const replaced = await requeueEndedRenewals({
+      ...opts,
+      decisionDays: opts.shadowMode ? 0 : opts.timeoutDays,
+    });
     const { resumed, refusedBy } = await opts.approvals.resume(run);
     const at = now();
     const before = await cutoff(at);
@@ -113,6 +118,9 @@ export function createEscalationStep(opts: EscalationStepOptions) {
         }
       }
     }
-    return { summary: { resumed, expired }, refusedBy };
+    return {
+      summary: { resumed, expired, ...(replaced > 0 ? { replaced } : {}) },
+      refusedBy,
+    };
   };
 }

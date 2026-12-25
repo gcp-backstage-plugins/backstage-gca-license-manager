@@ -156,6 +156,8 @@ export function createPurgeJob(opts: {
   knex: Knex;
   procurement: ProcurementClient;
   removal: LicenseRemoval;
+  /** Replaces the waiting renewals of the licenses just ended; says whose (decision renewal.ended-license). */
+  replaceRenewals?: (emails: string[]) => Promise<Set<string>>;
   unusedDays: number;
   /** Share of the active licenses one run may reclaim for inactivity (`policy.reclaimMaxShare`). */
   reclaimMaxShare?: number;
@@ -402,7 +404,12 @@ export function createPurgeJob(opts: {
       failed += r.failed.length;
       shadowSkipped += r.shadowSkipped.length;
       // A removal skipped by shadow mode is still told: the notifier journals it SHADOW_SKIPPED.
+      const replaced =
+        (await opts.replaceRenewals?.(r.removed.map(l => l.userEmail))) ??
+        new Set<string>();
       for (const l of [...r.removed, ...r.shadowSkipped]) {
+        // Told by the e-mail about their renewal, which says why it matters.
+        if (replaced.has(l.userEmail)) continue;
         const status = await opts.notices?.notifier.notify(
           REMOVAL_EVENTS[reason],
           {

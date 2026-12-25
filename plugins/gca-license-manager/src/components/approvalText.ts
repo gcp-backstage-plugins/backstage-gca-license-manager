@@ -59,6 +59,10 @@ const ranOut = (end: string) => Date.parse(end) <= Date.now();
 
 /** What the page of a request says when it is a renewal. */
 export function renewalNote(r: ApprovalRequest): string | undefined {
+  if (r.licenseEndedAt)
+    return `The license ended on ${day(
+      r.licenseEndedAt,
+    )} while the renewal waited: this request keeps a place in the waiting list as of that day, and is given nothing without an approval.`;
   if (!r.renewal) return undefined;
   const end = renewedUntil(r);
   if (!isWaiting(r))
@@ -66,7 +70,7 @@ export function renewalNote(r: ApprovalRequest): string | undefined {
       ? `This was a renewal: the license now ends on ${day(end)}.`
       : 'This was a renewal of a license that has ended.';
   if (!end)
-    return 'This is a renewal, and the license it asked to extend has ended meanwhile: approving gives a new license.';
+    return 'This is a renewal, and the license it asked to extend has ended meanwhile: approving this one is refused.';
   if (r.renewal.renewedSince && !ranOut(end))
     return `This is a renewal, and the license was renewed since this was asked for: it runs out on ${day(
       end,
