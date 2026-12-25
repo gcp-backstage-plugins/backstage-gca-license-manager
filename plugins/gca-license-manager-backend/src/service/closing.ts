@@ -11,6 +11,7 @@
  * The closing also checks that the claim is still this one: it lasts `CLAIM_TTL_MS`.
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
+import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
@@ -21,6 +22,7 @@ import {
   OrderChangedError,
   RequestClaimError,
   UnknownDurationError,
+  WithheldBecause,
 } from './fulfilment';
 import type { RequestService } from './requests';
 import { logged } from './logged';
@@ -44,7 +46,8 @@ export interface ClosingDeps {
   knex: Knex;
   shadowMode: boolean;
   fulfilment: Pick<FulfilmentService, 'submit' | 'licensedNow'>;
-  requests: Pick<RequestService, 'accessConfirmed'>;
+  requests: Pick<RequestService, 'accessAnswer'>;
+  credentials: Pick<GcaCredentialsProvider, 'id' | 'listPrincipals'>;
   logger: LoggerService;
   now?: () => Date;
 }
@@ -66,10 +69,16 @@ export interface Closing {
   close: (trx: Knex.Transaction, at: Date) => Promise<void>;
 }
 
+export interface Withheld {
+  why: WithheldBecause;
+  /** Whether the person is in the access groups already; `unmanaged`: the plugin manages none. */
+  held: 'yes' | 'no' | 'unknown' | 'unmanaged';
+}
+
 export type ClosingResult =
   | { kind: 'closed' }
-  /** `accessWithheld`: the directory does not confirm the person, who was not given the access. */
-  | { kind: 'recorded'; result: FulfilResult; accessWithheld: boolean }
+  /** `withheld`: the directory does not confirm the person, who was not given the access. */
+  | { kind: 'recorded'; result: FulfilResult; withheld?: Withheld }
   /** Google gave the license and it is not recorded: the request is kept. */
   | { kind: 'unrecorded'; why: string };
 
@@ -132,23 +141,31 @@ async function record(
 ): Promise<ClosingResult | undefined> {
   try {
     // Google's license says nothing of who the person is today.
-    const accessWithheld = !(await deps.requests.accessConfirmed(
-      closing.requestId,
-    ));
+    const answer = await deps.requests.accessAnswer(closing.requestId);
+    const withheld =
+      answer === 'confirmed'
+        ? undefined
+        : { why: answer, held: await holds(deps, closing.email) };
     const result = await deps.fulfilment.submit(closing.requestId, {
       from: [closing.status],
       knownLicensed: order,
       held: claimedUntil,
-      withholdAccess: accessWithheld,
+      withholdAccess: withheld?.why,
       recordAudit: {
         ...closing.audit,
         details: {
           ...(closing.audit.details as Record<string, unknown>),
-          ...(accessWithheld ? { accessWithheld } : {}),
+          ...(withheld
+            ? {
+                accessWithheld: true,
+                directory: withheld.why,
+                accessAlreadyHeld: withheld.held,
+              }
+            : {}),
         },
       },
     });
-    return { kind: 'recorded', result, accessWithheld };
+    return { kind: 'recorded', result, withheld };
   } catch (e) {
     if (e instanceof OrderChangedError) return undefined;
     if (e instanceof RequestClaimError) throw lost();
@@ -165,6 +182,20 @@ async function record(
           ? `the duration asked, ${e.duration}, is not offered anymore (policy.durations)`
           : 'the record failed',
     };
+  }
+}
+
+async function holds(
+  deps: ClosingDeps,
+  email: string,
+): Promise<Withheld['held']> {
+  if (deps.credentials.id === 'none') return 'unmanaged';
+  try {
+    const principals = await deps.credentials.listPrincipals();
+    return principals.some(p => p.email === email) ? 'yes' : 'no';
+  } catch (e) {
+    deps.logger.warn(`access groups not read: ${logged(e)}`);
+    return 'unknown';
   }
 }
 

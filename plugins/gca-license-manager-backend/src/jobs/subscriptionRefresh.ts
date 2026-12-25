@@ -13,7 +13,10 @@
  *    old order still seats stays there, as a DB_ONLY deviation; one it no longer seats is requeued as at a switch.
  * 4. Reconciles the current pool with the database: deviations, last usage, pool counters, daily snapshot, and the
  *    target credentials groups (engine `reconcile`). A holder of an active license, whatever its order, is never
- *    removed from a group.
+ *    removed from a group. Before that, the licenses recorded without their access because the directory did not
+ *    answer are asked about again (issue #147): a confirmed holder is given the access, one the directory answers
+ *    against stays without it and is not asked again. At most `ACCESS_ASK_BOUND` lookups per run, the least recently
+ *    asked first, and none after `ACCESS_SILENCE_LIMIT` lookups in a row without an answer.
  *
  * Shadow mode (fork-lessons-brief §2, §9): the records follow the switch with their dates, nobody is assigned,
  * requeued, notified or added to / removed from a group; each skipped write is audited `shadow_skip`.
@@ -54,6 +57,8 @@ import { APPROVAL_SOURCE, recordedSource } from '../service/checkSource';
 import type { JobFn } from './runner';
 
 export const REFRESH_ACTOR = 'system:subscription-refresh';
+export const ACCESS_ASK_BOUND = 20;
+export const ACCESS_SILENCE_LIMIT = 5;
 
 type AuditEntry = Parameters<AuditLog['append']>[0];
 
@@ -101,6 +106,10 @@ export interface SubscriptionRefreshOptions {
   /** `credentials.reconcileMaxChangesPerRun`. */
   maxCredentialChanges: number;
   now?: () => Date;
+  /** Asks the directory about the person of a request (`RequestService.accessAnswer`). */
+  askAccess?: (
+    requestId: number,
+  ) => Promise<'confirmed' | 'refused' | 'unanswered'>;
   /** Called at the end of every successful run: the queue is served with the new counters. */
   onRefreshed?: () => void;
 }
@@ -699,10 +708,61 @@ export function createSubscriptionRefreshJob(
     }
   }
 
+  /** The withheld licenses the directory did not answer about (live only: shadow mode gives nobody anything). */
+  async function askWithheld(at: Date) {
+    const ask = opts.askAccess;
+    if (!ask || opts.shadowMode) return {};
+    const due: Array<{
+      id: string;
+      user_email: string;
+      request_id: string | null;
+    }> = await knex('license_assignments')
+      .whereNull('ended_at')
+      .where({ access_withheld: true, access_unanswered: true })
+      .whereNotNull('request_id')
+      .orderByRaw('access_asked_at nulls first, id')
+      .limit(ACCESS_ASK_BOUND)
+      .select('id', 'user_email', 'request_id');
+    if (due.length === 0) return {};
+    let confirmed = 0;
+    let silent = 0;
+    for (const a of due) {
+      const answer = await ask(Number(a.request_id));
+      silent = answer === 'unanswered' ? silent + 1 : 0;
+      const given = await knex.transaction(async trx => {
+        // Renewed or ended meanwhile: nothing left to decide.
+        const n = await trx('license_assignments')
+          .where({ id: a.id, access_withheld: true })
+          .whereNull('ended_at')
+          .update({
+            access_asked_at: at,
+            access_unanswered: answer === 'unanswered',
+            access_withheld: answer !== 'confirmed',
+          });
+        if (n !== 1 || answer !== 'confirmed') return false;
+        await auditIn(trx).append({
+          actor: REFRESH_ACTOR,
+          action: 'license.access.confirmed',
+          target: a.user_email,
+          dryRun: false,
+          details: {
+            assignmentId: Number(a.id),
+            requestId: Number(a.request_id),
+          },
+        });
+        return true;
+      });
+      if (given) confirmed++;
+      if (silent >= ACCESS_SILENCE_LIMIT) break;
+    }
+    return { accessConfirmed: confirmed };
+  }
+
   /** Step 3 (oracle: subscription.go:327-406). */
   async function reconcile(current: string, at: Date) {
     const pool = await procurement.getLicensePool(current, 'JOB');
     const users = await procurement.enumerateLicensedUsers(current, 'JOB');
+    const asked = await askWithheld(at);
     // Every active license, whatever its order: a holder never loses the group for being on the wrong one, and one
     // the current pool does not have is a DB_ONLY deviation.
     const active: Array<{
@@ -816,6 +876,7 @@ export function createSubscriptionRefreshJob(
         selfHealed,
       },
       credentials,
+      ...asked,
     };
   }
 

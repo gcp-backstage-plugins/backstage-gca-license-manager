@@ -34,6 +34,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
+  GcaCredentialsProvider,
   GcaDirectoryProvider,
   GcaEligibilityRule,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
@@ -59,12 +60,14 @@ import {
   lookupWithTimeout,
 } from './directory';
 import {
+  CLAIM_TTL_MS,
+  WithheldBecause,
   FulfilmentService,
   FulfilResult,
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
-import { closeUnlessLicensed } from './closing';
+import { closeUnlessLicensed, Withheld } from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, PoolLockTimeoutError } from './pool';
@@ -137,6 +140,8 @@ export interface RequestServiceOptions {
   hooks: GcaApprovalHook[];
   notifier: Notifier;
   adminAlerts?: Pick<NoticeOutbox, 'escalated' | 'kick'>;
+  /** Read to say whether a person not confirmed already holds the access. */
+  credentials: Pick<GcaCredentialsProvider, 'id' | 'listPrincipals'>;
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
@@ -157,6 +162,17 @@ interface Assessment {
   unknownStatus?: boolean;
   /** The recognition of an external account, when the check reached a verdict. */
   external?: ExternalRecognition;
+}
+
+/** What a person who leaves the list is told when the closing did not give them the access. */
+function toldWithheld({ why, held }: Withheld): string {
+  if (held === 'yes')
+    return ' Your eligibility could not be confirmed: the project access you already have is unchanged. Contact an administrator.';
+  if (why === 'unanswered')
+    return ' Your access to the projects is not given yet: your eligibility could not be checked. It is checked again automatically.';
+  if (held === 'unknown')
+    return ' Your eligibility could not be confirmed, so this did not give you access to the projects. Contact an administrator.';
+  return ' Your access to the projects was not given: your eligibility could not be confirmed. Contact an administrator.';
 }
 
 export function stepRequest(r: Row): StepRequest {
@@ -1190,9 +1206,11 @@ export class RequestService {
   /**
    * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
    * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
-   * writes nothing; a directory that cannot answer confirms nothing.
+   * writes nothing. `unanswered`: the lookup got no answer, it may be asked again; every other doubt is `refused`.
    */
-  async accessConfirmed(requestId: number): Promise<boolean> {
+  async accessAnswer(
+    requestId: number,
+  ): Promise<'confirmed' | WithheldBecause> {
     const r: Row = await this.knex('license_requests')
       .where({ id: requestId })
       .first();
@@ -1202,22 +1220,26 @@ export class RequestService {
         r.form_answers_json ?? {},
         r.origin === 'MIGRATION' || r.training_ack,
       );
-      if (r.decision !== 'APPROVED') return checked.outcome === 'OK';
-      return (
-        !!checked.account &&
-        !departure(
-          checked.account,
-          this.directorySource,
-          this.policy.eligibility.allowedAccountStatuses,
-        )
-      );
+      const silent =
+        checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus;
+      const confirmed =
+        r.decision === 'APPROVED'
+          ? !!checked.account &&
+            !departure(
+              checked.account,
+              this.directorySource,
+              this.policy.eligibility.allowedAccountStatuses,
+            )
+          : checked.outcome === 'OK';
+      if (confirmed) return 'confirmed';
+      return silent ? 'unanswered' : 'refused';
     } catch (e) {
       this.options.logger.warn(
         `request ${requestId}: the access is not confirmed, the check threw ${
           (e as Error)?.name
         }`,
       );
-      return false;
+      return 'refused';
     }
   }
 
@@ -1259,6 +1281,29 @@ export class RequestService {
    * administrators alerted by the notifier (decision notifications.unreachable-confirmation).
    */
   async sendAssigned(requestId: number): Promise<boolean> {
+    // One worker at a time: a second one would send the e-mail again while this one is still sending it.
+    const now = this.now();
+    const claimedUntil = new Date(now.getTime() + CLAIM_TTL_MS);
+    const claimed = await this.knex('license_requests')
+      .where({ id: requestId })
+      .whereNull('email_at')
+      .where(q =>
+        q
+          .whereNull('email_claimed_until')
+          .orWhere('email_claimed_until', '<', now),
+      )
+      .update({ email_claimed_until: claimedUntil });
+    if (!claimed) return false;
+    try {
+      return await this.confirm(requestId);
+    } finally {
+      await this.knex('license_requests')
+        .where({ id: requestId, email_claimed_until: claimedUntil })
+        .update({ email_claimed_until: null });
+    }
+  }
+
+  private async confirm(requestId: number): Promise<boolean> {
     const req = await this.knex('license_requests')
       .where({ id: requestId })
       .first();
@@ -1508,6 +1553,7 @@ export class RequestService {
         shadowMode: this.options.config.shadowMode,
         fulfilment: this.options.fulfilment,
         requests: this,
+        credentials: this.options.credentials,
         logger: this.options.logger,
         now: this.options.now,
       },
@@ -1567,9 +1613,7 @@ export class RequestService {
           ? ' Your access to the projects could not be given yet: it follows.'
           : ''
       }${
-        done.accessWithheld
-          ? ' Your access to the projects was not given: your eligibility could not be confirmed. Contact an administrator.'
-          : ''
+        done.withheld ? toldWithheld(done.withheld) : ''
       }`,
     };
   }

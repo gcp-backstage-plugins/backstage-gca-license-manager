@@ -55,7 +55,7 @@ export interface SubmitOptions {
    */
   knownLicensed?: string;
   /** With `knownLicensed`: the directory does not confirm the person, who is not given the access. */
-  withholdAccess?: boolean;
+  withholdAccess?: WithheldBecause;
   /** The claim the caller already holds on the request: kept for it when the order changed. */
   held?: Date;
   /** Written with the record of the license, in its transaction. */
@@ -63,6 +63,9 @@ export interface SubmitOptions {
   /** Written with the claim, in one transaction: the decision of whoever asked for this run. */
   claimAudit?: Parameters<AuditLog['append']>[0];
 }
+
+/** Why a directory did not confirm a person: it answered and did not, or it did not answer. */
+export type WithheldBecause = 'refused' | 'unanswered';
 
 /** How long a worker's claim on a request lasts (a crashed worker frees it after this). */
 export const CLAIM_TTL_MS = 2 * 60 * 1000;
@@ -883,6 +886,7 @@ export class FulfilmentService {
           source: req.origin === 'ADMIN' || approved ? 'ADMIN' : 'AUTO',
           assigned_by: assignedBy,
           access_withheld: !!withholdAccess,
+          access_unanswered: withholdAccess === 'unanswered',
           duration_code: req.duration_code,
           assigned_at: now,
           expires_at: new Date(now.getTime() + days * 24 * 60 * 60 * 1000),

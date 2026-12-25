@@ -86,8 +86,8 @@ describeWithDatabase(
             access_withheld: true,
           });
           expect(await members(plugin)).not.toContain(OTHER);
-          // Nor later, by the reconciliation that gives holders their access.
-          plugin.directory.down = false;
+          // Nor later, by the reconciliation that gives holders their access. A directory that did not answer is
+          // asked again (below): here it still does not.
           await refresh(plugin);
           expect(await members(plugin)).not.toContain(OTHER);
           const [audit] = await plugin.audits(
@@ -162,5 +162,139 @@ describeWithDatabase(
         expect(await members(plugin)).toContain(OTHER);
       },
     );
+
+    describe.each(['Remove', 'Abandon', 'leaving'] as const)(
+      '%s, of a person who already holds the access',
+      how => {
+        it('says that they hold it and keep it', async () => {
+          const plugin = await start();
+          const at = await plugin[how === 'Abandon' ? 'buffer' : 'queue']();
+          await plugin.groups.addMember(GROUP, OTHER);
+          plugin.google.licensed.add(OTHER);
+          plugin.directory.noCode.add(OTHER);
+          const res = await close(plugin, how, at.entryId);
+          expect(res.body.message).toMatch(/already (hold|have)/);
+          expect(res.body.message).not.toMatch(/was not given/);
+          expect(await members(plugin)).toContain(OTHER);
+        });
+      },
+    );
+
+    it('says so when the groups cannot be read', async () => {
+      const plugin = await start();
+      const { entryId } = await licensedUnknown(plugin, 'queue');
+      plugin.directory.noCode.add(OTHER);
+      jest
+        .spyOn(plugin.groups, 'listMembers')
+        .mockRejectedValue(new Error('groups HTTP 503'));
+      const res = await close(plugin, 'Remove', entryId);
+      expect(res.body.outcome).toBe('LICENSED');
+      expect(res.body.message).toMatch(/could not be read/);
+    });
+
+    describe('when the directory did not answer', () => {
+      async function closedWhileDown() {
+        const plugin = await start();
+        const { entryId } = await licensedUnknown(plugin, 'queue');
+        plugin.directory.down = true;
+        const res = await close(plugin, 'Remove', entryId);
+        expect(res.body.message).toMatch(/subscription refresh asks again/);
+        return plugin;
+      }
+
+      it('asks again at the refresh and gives the access once confirmed', async () => {
+        const plugin = await closedWhileDown();
+        await refresh(plugin);
+        expect(await license()).toMatchObject({ access_withheld: true });
+        plugin.directory.down = false;
+        await refresh(plugin);
+        expect(await license()).toMatchObject({ access_withheld: false });
+        expect(await members(plugin)).toContain(OTHER);
+        expect(await plugin.audits('license.access.confirmed')).toHaveLength(1);
+      });
+
+      it.each([
+        ['refuses', (p: Plugin) => p.directory.noCode.add(OTHER)],
+        ['does not know', (p: Plugin) => p.directory.gone.add(OTHER)],
+        ['names inactive', (p: Plugin) => p.directory.inactive.add(OTHER)],
+      ])(
+        'asks no more once the directory answers and %s the person',
+        async (_, answer) => {
+          const plugin = await closedWhileDown();
+          plugin.directory.down = false;
+          answer(plugin);
+          await refresh(plugin);
+          expect(await license()).toMatchObject({ access_withheld: true });
+          plugin.directory.noCode.clear();
+          plugin.directory.gone.clear();
+          plugin.directory.inactive.clear();
+          plugin.directory.lookups.length = 0;
+          await refresh(plugin);
+          expect(plugin.directory.lookups).not.toContain(OTHER);
+          expect(await members(plugin)).not.toContain(OTHER);
+        },
+      );
+    });
+
+    it.each([
+      ['does not know', (p: Plugin) => p.directory.gone.add(OTHER)],
+      ['gives no status for', (p: Plugin) => p.directory.noStatus.add(OTHER)],
+    ])(
+      'does not ask again about a person the directory %s at the closing',
+      async (_, answer) => {
+        const plugin = await start();
+        const { entryId } = await licensedUnknown(plugin, 'queue');
+        answer(plugin);
+        await close(plugin, 'Remove', entryId);
+        plugin.directory.gone.clear();
+        plugin.directory.noStatus.clear();
+        await refresh(plugin);
+        expect(await license()).toMatchObject({ access_withheld: true });
+        expect(await members(plugin)).not.toContain(OTHER);
+      },
+    );
+
+    it('asks about 20 people per run at most, and stops after 5 with no answer', async () => {
+      const plugin = await start();
+      await plugin.run('subscription-refresh');
+      const order = plugin.order();
+      const emails = Array.from({ length: 25 }, (_, i) => `p${i}@example.com`);
+      for (const email of emails) {
+        const [{ id }] = await db
+          .knex('license_requests')
+          .insert({
+            user_email: email,
+            status: 'ASSIGNED',
+            duration_code: '1M',
+            dir_outcome: 'OK',
+          })
+          .returning('id');
+        await db.knex('license_assignments').insert({
+          user_email: email,
+          subscription_id: order,
+          request_id: id,
+          source: 'AUTO',
+          duration_code: '1M',
+          assigned_at: new Date(),
+          expires_at: new Date(Date.now() + 30 * DAY),
+          access_withheld: true,
+          access_unanswered: true,
+        });
+        plugin.google.licensed.add(email);
+      }
+      plugin.google.seats = 30;
+      const asked = () =>
+        plugin.directory.lookups.filter(e => emails.includes(e));
+      plugin.directory.down = true;
+      await plugin.run('subscription-refresh');
+      expect(asked()).toHaveLength(5);
+      // The others at the next run, not the same ones.
+      await plugin.run('subscription-refresh');
+      expect(new Set(asked()).size).toBe(10);
+      plugin.directory.down = false;
+      plugin.directory.lookups.length = 0;
+      await plugin.run('subscription-refresh');
+      expect(asked()).toHaveLength(20);
+    });
   },
 );

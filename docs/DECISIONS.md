@@ -77,9 +77,13 @@ Not asked to the operator.
   records the license too (#98, #99, #143).
 - `admin-close.access-withheld`: when a removal, an abandon or a person's own leaving records a license found at Google
   and the directory, asked at that moment, does not confirm the person (unknown, refused by a check, or not answering),
-  the group access is not given, by these actions nor by `subscription-refresh`; access already held is left. The
-  administrator is told in the answer, and the audit row says it. After an approved escalation, an account the directory
-  still knows as not inactive is confirmed. An accepted or approved renewal ends the withholding (#98, #143).
+  the group access is not given by these actions; access already held is left. The administrator is told in the answer,
+  with whether the person already holds the access, and the audit row says it. After an approved escalation, an account
+  the directory still knows as not inactive is confirmed. An accepted or approved renewal ends the withholding (#98,
+  #143).
+- `admin-close.access-asked-again`: when the directory did not answer, `subscription-refresh` asks again, 20 people a
+  run at most, and gives the access once the person is confirmed; when it answered (unknown, inactive, no status, or
+  refused by a check), the access stays withheld until a renewal or an administrator's decision (#147).
 - `admin-close.remove-route`: a waiting request is removed with `POST /v1/admin/queue/:id/remove` and the reason in the
   body, not with `DELETE /admin/queue/:id` of the spec's route table, as the codes are removed: a body on `DELETE` has
   no defined meaning and may be dropped on the way (#98).
