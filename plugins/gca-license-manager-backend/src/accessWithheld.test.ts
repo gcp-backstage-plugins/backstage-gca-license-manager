@@ -388,6 +388,36 @@ describeWithDatabase(
       expect(await license()).toMatchObject({ access_unanswered: false });
     });
 
+    it('keeps no answer of the directory when Google cannot be read after it', async () => {
+      const plugin = await unanswered();
+      plugin.google.enumerateDown = true;
+      await refresh(plugin);
+      expect(await license()).toMatchObject({
+        access_withheld: true,
+        access_unanswered: true,
+        access_asked_at: null,
+      });
+      expect(await plugin.audits('license.access.confirmed')).toEqual([]);
+      // By the run that reads Google, the directory answers otherwise.
+      plugin.google.enumerateDown = false;
+      plugin.directory.inactive.add(OTHER);
+      await refresh(plugin);
+      expect(await license()).toMatchObject({ access_withheld: true });
+      expect(await members(plugin)).not.toContain(OTHER);
+    });
+
+    it('does not ask again about a person named inactive while no code is allowed', async () => {
+      const plugin = await start();
+      const { entryId } = await licensedUnknown(plugin, 'queue');
+      await db.knex('allowed_eligibility_codes').del();
+      plugin.directory.inactive.add(OTHER);
+      await close(plugin, 'Remove', entryId);
+      expect(await license()).toMatchObject({
+        access_withheld: true,
+        access_unanswered: false,
+      });
+    });
+
     it('asks again when an eligibility rule throws at the closing', async () => {
       let broken = false;
       const plugin = await startWithWaiting(db.knex, {

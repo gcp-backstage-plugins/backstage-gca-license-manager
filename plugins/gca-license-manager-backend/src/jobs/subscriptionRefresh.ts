@@ -120,6 +120,14 @@ interface Requeued {
   renewalClosed: boolean;
 }
 
+/** What the directory answered about the holder of a license. */
+interface Asked {
+  assignmentId: number;
+  requestId: number;
+  email: string;
+  answer: 'confirmed' | 'refused' | 'unanswered';
+}
+
 interface StoredSubscription {
   id: string;
   state: 'ACTIVE' | 'INACTIVE' | 'CANCELLED';
@@ -717,9 +725,9 @@ export function createSubscriptionRefreshJob(
   }
 
   /** The withheld licenses the directory did not answer about (live only: shadow mode gives nobody anything). */
-  async function askWithheld(at: Date) {
+  async function askWithheld(): Promise<Asked[]> {
     const ask = opts.askAccess;
-    if (!ask || opts.shadowMode) return {};
+    if (!ask || opts.shadowMode) return [];
     const due: Array<{
       id: string;
       user_email: string;
@@ -731,47 +739,62 @@ export function createSubscriptionRefreshJob(
       .orderByRaw('access_asked_at nulls first, id')
       .limit(ACCESS_ASK_BOUND)
       .select('id', 'user_email', 'request_id');
-    if (due.length === 0) return {};
-    let confirmed = 0;
+    const asked: Asked[] = [];
     let silent = 0;
     for (const a of due) {
       const answer = await ask(Number(a.request_id));
+      asked.push({
+        assignmentId: Number(a.id),
+        requestId: Number(a.request_id),
+        email: a.user_email,
+        answer,
+      });
       silent = answer === 'unanswered' ? silent + 1 : 0;
+      if (silent >= ACCESS_SILENCE_LIMIT) break;
+    }
+    return asked;
+  }
+
+  /** Stores what the directory answered; how many were confirmed. */
+  async function storeAnswers(asked: Asked[], at: Date) {
+    let confirmed = 0;
+    for (const a of asked) {
       const given = await knex.transaction(async trx => {
         // Renewed or ended meanwhile: nothing left to decide.
         const n = await trx('license_assignments')
-          .where({ id: a.id, access_withheld: true })
+          .where({ id: a.assignmentId, access_withheld: true })
           .whereNull('ended_at')
           .update({
             access_asked_at: at,
-            access_unanswered: answer === 'unanswered',
-            access_withheld: answer !== 'confirmed',
+            access_unanswered: a.answer === 'unanswered',
+            access_withheld: a.answer !== 'confirmed',
           });
-        if (n !== 1 || answer !== 'confirmed') return false;
+        if (n !== 1 || a.answer !== 'confirmed') return false;
         await auditIn(trx).append({
           actor: REFRESH_ACTOR,
           action: 'license.access.confirmed',
-          target: a.user_email,
+          target: a.email,
           dryRun: false,
           details: {
-            assignmentId: Number(a.id),
-            requestId: Number(a.request_id),
+            assignmentId: a.assignmentId,
+            requestId: a.requestId,
           },
         });
         return true;
       });
       if (given) confirmed++;
-      if (silent >= ACCESS_SILENCE_LIMIT) break;
     }
-    return { accessConfirmed: confirmed };
+    return asked.length === 0 ? {} : { accessConfirmed: confirmed };
   }
 
   /** Step 3 (oracle: subscription.go:327-406). */
   async function reconcile(current: string, at: Date) {
     // Asked before Google is read: a license given while the directory answers would else read as missing there.
-    const asked = await askWithheld(at);
+    // Stored once Google has been read: a failed read leaves no answer behind.
+    const answers = await askWithheld();
     const pool = await procurement.getLicensePool(current, 'JOB');
     const users = await procurement.enumerateLicensedUsers(current, 'JOB');
+    const asked = await storeAnswers(answers, at);
     // Every active license, whatever its order: a holder never loses the group for being on the wrong one, and one
     // the current pool does not have is a DB_ONLY deviation.
     const active: Array<{
