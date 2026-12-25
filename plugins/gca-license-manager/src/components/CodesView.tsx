@@ -30,7 +30,6 @@ import {
   CODE_DESCRIPTION_MAX,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import {
-  CsvExportButton,
   EmptyState,
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
@@ -48,6 +47,7 @@ import {
 } from './format';
 import { LoadError } from './LoadError';
 import { useAlertDialog } from './useAlertDialog';
+import { CsvExport } from './CsvExport';
 import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
 
@@ -485,7 +485,7 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
             Authorized codes
           </Text>
           {csvUrl ? (
-            <CsvExportButton url={csvUrl} filename="gca-approved-codes.csv" />
+            <CsvExport url={csvUrl} filename="gca-approved-codes.csv" />
           ) : null}
         </Flex>
         <Text as="p" id="gca-codes-keys" variant="body-small" color="secondary">

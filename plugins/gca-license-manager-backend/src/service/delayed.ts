@@ -32,7 +32,7 @@ import {
   UnknownDurationError,
 } from './fulfilment';
 import { PoolLockTimeoutError } from './pool';
-import { auditIn } from './writes';
+import { auditExport, auditIn } from './writes';
 import { blockers } from './waiting';
 
 type Row = Record<string, any>;
@@ -75,20 +75,33 @@ export class DelayedService {
   }
 
   async csv(actor: string, query: BufferExportQuery): Promise<string> {
-    const rows = await this.read(actor, this.ordered(this.entries(query)));
-    return toCsv(rows, [
-      { header: 'User', key: e => e.userEmail },
-      { header: 'State', key: e => e.state },
-      { header: 'Stage', key: e => e.stage },
-      { header: 'Attempts', key: e => e.attempts },
-      { header: 'Maximum', key: e => e.maxAttempts },
-      { header: 'Last error', key: e => e.lastError ?? '' },
-      { header: 'Delayed since', key: e => e.createdAt },
-      { header: 'Closed on', key: e => e.resolvedAt ?? '' },
-      { header: 'Waiting for', key: e => e.waitingFor ?? '' },
-      { header: 'Closed by', key: e => e.closedBy ?? '' },
-      { header: 'Reason', key: e => e.closeReason ?? '' },
-    ]);
+    const { delimiter, ...filters } = query;
+    const rows = await this.read(actor, this.ordered(this.entries(filters)));
+    const file = toCsv(
+      rows,
+      [
+        { header: 'User', key: e => e.userEmail },
+        { header: 'State', key: e => e.state },
+        { header: 'Stage', key: e => e.stage },
+        { header: 'Attempts', key: e => e.attempts },
+        { header: 'Maximum', key: e => e.maxAttempts },
+        { header: 'Last error', key: e => e.lastError ?? '' },
+        { header: 'Delayed since', key: e => e.createdAt },
+        { header: 'Closed on', key: e => e.resolvedAt ?? '' },
+        { header: 'Waiting for', key: e => e.waitingFor ?? '' },
+        { header: 'Closed by', key: e => e.closedBy ?? '' },
+        { header: 'Reason', key: e => e.closeReason ?? '' },
+      ],
+      { delimiter },
+    );
+    await auditExport(
+      this.deps.knex,
+      actor,
+      'buffer.export',
+      'delayed requests',
+      { rows: rows.length, delimiter, filters },
+    );
+    return file;
   }
 
   async retry(actor: string, id: number): Promise<RetryResult> {
@@ -197,7 +210,7 @@ export class DelayedService {
     return result;
   }
 
-  private entries(query: BufferExportQuery) {
+  private entries(query: Omit<BufferExportQuery, 'delimiter'>) {
     return this.deps
       .knex('buffer_entries as b')
       .whereIn(

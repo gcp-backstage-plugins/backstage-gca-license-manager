@@ -16,7 +16,6 @@ import {
 } from '@backstage/ui';
 import type { ApprovalRequest } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import {
-  CsvExportButton,
   EmptyState,
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
@@ -39,6 +38,7 @@ import { FieldAlert } from './FieldAlert';
 import { day } from './format';
 import { LoadError } from './LoadError';
 import { Notice, RequestDetail } from './RequestDetail';
+import { CsvExport } from './CsvExport';
 import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
 
@@ -516,10 +516,7 @@ export function RequestsView(props: {
             />
             {csvUrl ? (
               <Flex>
-                <CsvExportButton
-                  url={csvUrl}
-                  filename="gca-escalated-requests.csv"
-                />
+                <CsvExport url={csvUrl} filename="gca-escalated-requests.csv" />
               </Flex>
             ) : null}
             {list}
