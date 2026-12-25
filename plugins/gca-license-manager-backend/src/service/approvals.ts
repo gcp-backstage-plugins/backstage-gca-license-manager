@@ -39,6 +39,7 @@ import {
   DirectoryUnavailableError,
   lookupWithTimeout,
 } from './directory';
+import { confirmedByCheck } from './checkSource';
 import { externalAccountPolicy } from './externalAccounts';
 import type { FulfilmentService } from './fulfilment';
 import { inPool, PoolLockTimeoutError } from './pool';
@@ -439,11 +440,15 @@ export class ApprovalsService {
           { reason: 'license-renewed' },
         );
       const to = new Date(from.getTime() + days * DAY);
-      await trx('license_assignments').where({ id: licenseId }).update({
-        expires_at: to,
-        duration_code: audited.duration,
-        access_withheld: false,
-      });
+      await trx('license_assignments')
+        .where({ id: licenseId })
+        .update({
+          expires_at: to,
+          duration_code: audited.duration,
+          access_withheld: false,
+          // The administrator's decision is a confirmation of the holder.
+          ...confirmedByCheck(trx),
+        });
       await trx(TABLE).where({ id }).update({ renewal_expires_at: to });
       await auditIn(trx).append({
         actor,

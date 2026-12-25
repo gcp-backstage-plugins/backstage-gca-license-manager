@@ -685,7 +685,9 @@ approvals API) is what its check found; a request that no check judged is read f
 
 **After a change of these settings**, requests already waiting are served as they were checked, like a removed
 eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
-removed, and reserved licenses are not re-checked. A request validated but not yet submitted, whose address a pattern
+removed, and reserved licenses are not re-checked. `subscription-refresh` follows that last check: it puts no holder
+flagged `INELIGIBLE` back in a target group, until a later check or renewal confirms them or an administrator approves
+their renewal; a re-check the directory did not answer changes nothing to that. A request validated but not yet submitted, whose address a pattern
 now covers, cannot be submitted: it has to be validated again. A request that no real directory had checked is checked
 with the current settings.
 
@@ -902,7 +904,8 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   it does, nothing is closed: the license is recorded (`outcome: LICENSED`). The group access is given only if the
   directory, asked then, confirms the person (after an approved escalation: still knows them and does not name them
   inactive). Else the license is recorded without it: the answer and the audit row say so, and say whether the person
-  already holds the access, which they then keep (nothing takes it from a license holder: remove it by hand if needed).
+  already holds the access, in full or in part (`accessAlreadyHeld`: `yes`, `partial`, `no`, `unknown`, `unmanaged`),
+  which they then keep (nothing takes it from a license holder: remove it by hand if needed).
   When the check **could not be made** (no answer from the directory, an eligibility rule that threw, no eligibility
   code allowed yet), `subscription-refresh` asks again (at most 20 people a run, the least recently
   asked first, none after five in a row without an answer) and gives the access once they are confirmed (audit

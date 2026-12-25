@@ -13,7 +13,7 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
-| 2026-12-23 | `approvals.inactive-account` | Only absence from a real directory (HTTP API, LDAP, Google Workspace) or the source's own `inactive` is a departure: such a person is blocked from the request on (no escalation, no administrator alert, *My License* asks them to have their record corrected and check again, the server says whether an escalation is possible) and cannot be approved; a person present with another status that is not allowed (for example `ON_LEAVE`) gets no automatic approval but may escalate and be approved, and the texts say which case it is; in `catalog` mode neither absence nor a status proves anything, at the escalation or at the approval; an outage or an ambiguous answer means try again later, never absent or inactive (#26); consequence (a fact, not a further decision): an account without a status gets "try again later" at its own check, and can be approved by an administrator once it has an escalated request, the audit recording its status as `unknown` (#135). | Operator, 2026-12-23 (orchestrator relay) | in force |
+| 2026-12-23 | `approvals.inactive-account` | Only absence from a real directory (HTTP API, LDAP, Google Workspace) or the source's own `inactive` is a departure: such a person is blocked from the request on (no escalation, no administrator alert, *My License* asks them to have their record corrected and check again, the server says whether an escalation is possible) and cannot be approved; a person present with another status that is not allowed (for example `ON_LEAVE`) gets no automatic approval but may escalate and be approved, and the texts say which case it is; in `catalog` mode neither absence nor a status proves anything, at the escalation or at the approval; an outage or an ambiguous answer means try again later, never absent or inactive (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `approvals.external-lookup` | External people are always looked up in a real directory, at the request, at the escalation and at the approval, and are blocked when inactive or absent like anybody else (the strict option, knowing it suits adopters whose external people are all in the directory); in `catalog` mode absence blocks nobody; an external person present and active still never gets an automatic approval: escalation, then an administrator (#26, #117). | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `approvals.inactive-account` | A person a real directory (HTTP API, LDAP, Google Workspace) does not find or names inactive is blocked from the request on: no escalation, no administrator alert, *My License* asks them to have their record corrected and check again, and whether an escalation is possible is computed by the server; one who becomes so afterwards cannot be approved (the request can be rejected or expire); in `catalog` mode absence does not block; an outage or an ambiguous answer is never read as inactive (#26). | Operator, 2026-12-23 (orchestrator relay) | replaced by 2026-12-23 |
 | 2026-12-23 | `approvals.directory-outage` | While the directory is unavailable an approval is refused with "try again later" (503) and the request keeps waiting (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
@@ -57,6 +57,13 @@ answers that are not standing rules.
 ## Proposed (not binding until the operator records them above)
 
 Not asked to the operator.
+
+- `approvals.no-status`: an account without a status gets "try again later" at its own check, and an administrator can
+  approve its escalated request, the audit recording its status as `unknown`: what the code does today (#135).
+- `reconciliation.last-check`: the reconciliation follows the last directory check: it gives no access back to a holder
+  whom the last re-check that got an answer did not confirm, until a later check confirms the person or an
+  administrator decides; access still held is not removed by it, and a directory that did not answer is not a refusal
+  (#124).
 
 - `accounts.one-match`: an account is external as soon as one pattern, the suffix, the directory flag or one rule matches (#117).
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).

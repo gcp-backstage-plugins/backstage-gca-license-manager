@@ -1,4 +1,5 @@
 // A holder missing from one of several access groups gets it back (issue #124), through the started plugin, live.
+import type { GcaEligibilityRule } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   CHECK,
@@ -31,7 +32,7 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
     await db.drop();
   });
 
-  async function setup(maxChanges = 200) {
+  async function setup(maxChanges = 200, rules?: GcaEligibilityRule[]) {
     const google = fakeGoogle();
     const groups = createSimulatedCloudIdentityGroupsClient({
       [GROUP]: [],
@@ -44,9 +45,11 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
       added.push(`${group} ${member}`);
       return addMember(group, member);
     };
+    const directory = fakeDirectory();
     const plugin = await startPlugin(
       {
         knex: db.knex,
+        rules,
         config: {
           credentials: {
             mode: 'cloud-identity-groups',
@@ -55,7 +58,7 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
           },
         },
       },
-      { directory: fakeDirectory(), groups },
+      { directory, groups },
     );
     stops.push(plugin.stop);
     await plugin.run('subscription-refresh');
@@ -74,7 +77,16 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
       (await groups.listMembers(group)).map(m => m.email).sort();
     const refresh = async () =>
       (await plugin.run('subscription-refresh')).summary;
-    return { ...plugin, google, groups, added, hold, members, refresh };
+    return {
+      ...plugin,
+      google,
+      groups,
+      added,
+      hold,
+      members,
+      refresh,
+      directory: directory.state,
+    };
   }
   const state = async (s: Awaited<ReturnType<typeof setup>>) =>
     (await s.get('/me/status')).body.activeLicense.credentials;
@@ -122,5 +134,141 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
     await s.groups.addMember(SECOND, STRAY);
     expect(await s.refresh()).toMatchObject({ credentials: { revoked: 1 } });
     expect(await s.members(SECOND)).toEqual([ME]);
+  });
+
+  // The reconciliation follows the last directory check.
+  describe('a holder whose last directory check is not positive', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    type Setup = Awaited<ReturnType<typeof setup>>;
+    /** `directory-recheck`, due for a license assigned long ago and not checked since. */
+    const recheck = async (s: Setup) => {
+      await db.knex('license_assignments').update({
+        assigned_at: new Date(Date.now() - 80 * DAY),
+        dir_checked_at: db.knex.raw(
+          "case when dir_checked_at is null then null else now() - interval '40 days' end",
+        ),
+      });
+      expect(await s.run('directory-recheck')).toMatchObject({
+        summary: { checked: 1 },
+      });
+    };
+    const result = async () =>
+      (await db.knex('license_assignments').first()).dir_check_result;
+    /** OTHER with a license, then refused by a re-check, then out of the groups given. */
+    async function refused(left: string[] = [SECOND]) {
+      const s = await setup();
+      await s.hold(OTHER);
+      s.directory.gone.add(OTHER);
+      await recheck(s);
+      expect(await result()).toBe('INELIGIBLE');
+      for (const g of left) await s.groups.removeMember(g, OTHER);
+      s.added.length = 0;
+      return s;
+    }
+
+    it.each([
+      ['one of the groups', [SECOND]],
+      ['every group', GROUPS],
+    ])('is not put back in %s, and keeps what they hold', async (_, left) => {
+      const s = await refused(left);
+      expect(await s.refresh()).toMatchObject({
+        credentials: { granted: 0, revoked: 0 },
+      });
+      expect(s.added).toEqual([]);
+      for (const g of GROUPS)
+        expect(await s.members(g)).toEqual(left.includes(g) ? [] : [OTHER]);
+    });
+
+    it('stays left out while the directory does not answer', async () => {
+      const s = await refused();
+      s.directory.down = true;
+      await recheck(s);
+      expect(await result()).toBe('ERROR');
+      await s.refresh();
+      expect(s.added).toEqual([]);
+    });
+
+    it('stays left out after an unanswered check also when the rule said nothing', async () => {
+      let refuse = false;
+      const s = await setup(200, [
+        {
+          id: 'silent',
+          order: 1,
+          async evaluate() {
+            return refuse
+              ? { eligible: false, reasonCode: 'OWN', message: '' }
+              : { eligible: true };
+          },
+        },
+      ]);
+      await s.hold(OTHER);
+      refuse = true;
+      await recheck(s);
+      s.directory.down = true;
+      await recheck(s);
+      expect(await result()).toBe('ERROR');
+      await s.groups.removeMember(SECOND, OTHER);
+      s.added.length = 0;
+      await s.refresh();
+      expect(s.added).toEqual([]);
+    });
+
+    it('is put back once a license withheld is confirmed', async () => {
+      const s = await refused();
+      s.directory.gone.clear();
+      await db.knex('license_assignments').update({
+        access_withheld: true,
+        access_unanswered: true,
+        request_id: db.knex('license_requests').max('id'),
+      });
+      expect(await s.refresh()).toMatchObject({ accessConfirmed: 1 });
+      expect(await s.members(SECOND)).toEqual([OTHER]);
+    });
+
+    it('is repaired when a check that did not answer is all there is', async () => {
+      const s = await setup();
+      await s.hold(OTHER);
+      s.directory.down = true;
+      await recheck(s);
+      expect(await result()).toBe('ERROR');
+      await s.groups.removeMember(SECOND, OTHER);
+      await s.refresh();
+      expect(await s.members(SECOND)).toEqual([OTHER]);
+    });
+
+    it('is put back once a later check confirms them', async () => {
+      const s = await refused();
+      s.directory.gone.clear();
+      await recheck(s);
+      await s.refresh();
+      expect(await s.members(SECOND)).toEqual([OTHER]);
+    });
+
+    it.each(['a renewal', 'an approved renewal'])(
+      'is put back after %s',
+      async how => {
+        const s = await refused();
+        s.directory.gone.clear();
+        await db
+          .knex('license_assignments')
+          .update({ expires_at: new Date(Date.now() + 10 * DAY) });
+        if (how === 'a renewal') {
+          const res = await s.post('/me/renew', OTHER).send({});
+          expect(res.body.outcome).toBe('RENEWED');
+        } else {
+          s.directory.noCode.add(OTHER);
+          const res = await s.post('/me/renew', OTHER).send({});
+          const id = res.body.requestId;
+          await s.post(`/me/requests/${id}/escalate`, OTHER).send({
+            orgUnit: 'Unit A',
+            project: 'Project B',
+            reason: 'I still need it for the migration',
+          });
+          await s.post(`/admin/approvals/${id}/approve`).send({});
+        }
+        await s.refresh();
+        expect(await s.members(SECOND)).toEqual([OTHER]);
+      },
+    );
   });
 });

@@ -54,7 +54,11 @@ import type { Notifier } from '../service/notifier';
 import { lockPool } from '../service/pool';
 import { UNASSIGN_CHUNK } from '../service/removal';
 import { auditIn, guardedShadowWrite } from '../service/writes';
-import { APPROVAL_SOURCE, recordedSource } from '../service/checkSource';
+import {
+  APPROVAL_SOURCE,
+  confirmedByCheck,
+  recordedSource,
+} from '../service/checkSource';
 import type { JobFn } from './runner';
 
 export const REFRESH_ACTOR = 'system:subscription-refresh';
@@ -769,6 +773,7 @@ export function createSubscriptionRefreshJob(
             access_asked_at: at,
             access_unanswered: a.answer === 'unanswered',
             access_withheld: a.answer !== 'confirmed',
+            ...(a.answer === 'confirmed' ? confirmedByCheck(trx) : {}),
           });
         if (n !== 1 || a.answer !== 'confirmed') return false;
         await auditIn(trx).append({
@@ -804,6 +809,8 @@ export function createSubscriptionRefreshJob(
       last_usage_at: Date | null;
       subscription_id: string;
       access_withheld: boolean;
+      dir_check_result: string | null;
+      ineligible_reason: string | null;
     }> = await knex('license_assignments')
       .whereNull('ended_at')
       .select(
@@ -812,6 +819,8 @@ export function createSubscriptionRefreshJob(
         'last_usage_at',
         'subscription_id',
         'access_withheld',
+        'dir_check_result',
+        'ineligible_reason',
       );
     const flight = await inFlight(at);
     const plan = planReconcile({
@@ -898,7 +907,18 @@ export function createSubscriptionRefreshJob(
       new Set(active.map(a => a.user_email)),
       seated,
       flight,
-      new Set(active.filter(a => a.access_withheld).map(a => a.user_email)),
+      // No access is given to a holder withheld, or whom the last directory check that answered did not confirm: a
+      // failed lookup keeps the reason of the refusal before it.
+      new Set(
+        active
+          .filter(
+            a =>
+              a.access_withheld ||
+              a.dir_check_result === 'INELIGIBLE' ||
+              a.ineligible_reason !== null,
+          )
+          .map(a => a.user_email),
+      ),
     );
     return {
       reconcile: {

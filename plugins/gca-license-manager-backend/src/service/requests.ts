@@ -51,6 +51,7 @@ import {
   needsNewCheck,
   recordedSource,
   APPROVAL_SOURCE,
+  confirmedByCheck,
 } from './checkSource';
 import {
   externalAccountPolicy,
@@ -1527,6 +1528,7 @@ export class RequestService {
           expires_at: next,
           duration_code: code,
           access_withheld: false,
+          ...confirmedByCheck(trx),
         });
       if (n !== 1) throw notRenewed('license-changed', LICENSE_CHANGED);
       await auditIn(trx).append({

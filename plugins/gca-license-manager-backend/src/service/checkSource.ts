@@ -3,6 +3,8 @@
  * fulfil a request on it.
  */
 
+import type { Knex } from 'knex';
+
 /** `dir_provider` of a request that rests on an administrator approval carried over from an earlier request. */
 export const APPROVAL_SOURCE = 'approval';
 
@@ -37,3 +39,12 @@ export const recordedSource = (request: CheckRecord): string | null =>
 /** A live plugin checks a request again unless an administrator approved it or a real directory answered. */
 export const needsNewCheck = (request: CheckRecord): boolean =>
   request.decision !== 'APPROVED' && !isRealSource(recordedSource(request));
+
+/**
+ * What a check that confirms the holder of a license changes on its record: an earlier refusal of the directory
+ * re-check is over, and the reconciliation gives the access again.
+ */
+export const confirmedByCheck = (db: Knex) => ({
+  ineligible_reason: null,
+  dir_check_result: db.raw("nullif(dir_check_result, 'INELIGIBLE')"),
+});
