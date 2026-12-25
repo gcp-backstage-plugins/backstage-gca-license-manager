@@ -11,6 +11,7 @@ import {
   AddCodesBody,
   AddCodesResult,
   AllowedCodesPage,
+  AllowlistExportQuery,
   CODE_MAX_LENGTH,
   CODES_PER_CALL,
   eligibilityCodeForms,
@@ -18,10 +19,13 @@ import {
   RemoveCodesBody,
   RemoveCodesResult,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
-import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  GcpCoreError,
+  toCsv,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
 import { isRealSource } from './checkSource';
-import { auditIn, SIMULATOR_ACTOR } from './writes';
+import { auditExport, auditIn, SIMULATOR_ACTOR } from './writes';
 
 const TABLE = 'allowed_eligibility_codes';
 
@@ -90,24 +94,59 @@ export class AllowlistService {
       .orderBy('code')
       .limit(page.limit)
       .offset(page.offset);
-    const licenses = await this.activeLicenses(
-      knex,
-      rows.map(r => r.code),
-    );
-    const ignores = ignoresSimulatorCodes(this.options);
     return {
-      items: rows.map(r => ({
-        code: r.code,
-        description: r.description,
-        addedBy: r.added_by,
-        addedAt: new Date(r.added_at).toISOString(),
-        activeLicenses: licenses.get(normalizeEligibilityCode(r.code)) ?? 0,
-        ignored: ignores && r.added_by === SIMULATOR_ACTOR,
-      })),
+      items: await this.describe(rows),
       total: Number(count),
       ...page,
       noUsableCode: await this.noUsableCode(),
     };
+  }
+
+  /** Every code as a CSV file; the export is audited before anything is given. */
+  async csv(
+    actor: string,
+    { delimiter }: AllowlistExportQuery,
+  ): Promise<string> {
+    return withoutValues(async () => {
+      const { knex } = this.options;
+      const items = await this.describe(await knex(TABLE).orderBy('code'));
+      const file = toCsv(
+        items,
+        [
+          { header: 'Code', key: c => c.code },
+          { header: 'Description', key: c => c.description },
+          { header: 'Added by', key: c => c.addedBy },
+          { header: 'Added on', key: c => c.addedAt },
+          { header: 'Active licenses', key: c => c.activeLicenses },
+          { header: 'Waiting requests', key: c => c.waitingRequests },
+          { header: 'Counted', key: c => (c.ignored ? 'no' : 'yes') },
+        ],
+        { delimiter },
+      );
+      await auditExport(knex, actor, 'allowlist.export', 'eligibility codes', {
+        rows: items.length,
+        delimiter,
+      });
+      return file;
+    });
+  }
+
+  /** The codes of the rows, with who each one concerns. */
+  private async describe(rows: any[]) {
+    const { knex } = this.options;
+    const codes = rows.map(r => r.code);
+    const licenses = await this.activeLicenses(knex, codes);
+    const waiting = await this.waitingRequests(knex, codes);
+    const ignores = ignoresSimulatorCodes(this.options);
+    return rows.map(r => ({
+      code: r.code as string,
+      description: r.description as string,
+      addedBy: r.added_by as string,
+      addedAt: new Date(r.added_at).toISOString(),
+      activeLicenses: licenses.get(normalizeEligibilityCode(r.code)) ?? 0,
+      waitingRequests: waiting.get(normalizeEligibilityCode(r.code)) ?? 0,
+      ignored: ignores && r.added_by === SIMULATOR_ACTOR,
+    }));
   }
 
   /**

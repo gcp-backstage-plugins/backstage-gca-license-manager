@@ -78,7 +78,28 @@ export interface Config {
       expiryReminderDays?: number[];
       escalationTimeoutDays?: number;
       bufferMaxAttempts?: number;
-      accounts?: { externalEmailSuffix?: string };
+      /** External accounts, never approved automatically: one match is enough (HOW_TO_INTEGRATE.md). */
+      accounts?: {
+        /**
+         * Suffix of the local part of an external address; empty = no suffix rule. One that can end no name (`*`,
+         * `@`, quotes, spaces inside): the start stops.
+         */
+        externalEmailSuffix?: string;
+        /**
+         * Patterns on the whole address, any case: `*` any characters, all else literal; `...@*` keeps a pattern on
+         * the local part. Regular expressions are not supported. Invalid: the start stops.
+         */
+        externalEmailPatterns?: string[];
+        /**
+         * Rules on the directory attributes, values trimmed and compared without case. With `internalValues`, a
+         * value in neither list is not approved automatically. Invalid: the start stops.
+         */
+        externalDirectoryRules?: Array<{
+          attribute: string;
+          values: Array<string | number | boolean>;
+          internalValues?: Array<string | number | boolean>;
+        }>;
+      };
       eligibility?: {
         codeLabel?: string;
         codePattern?: string;

@@ -1,6 +1,6 @@
 /**
  * A refusal of the plugin's own access, as opposed to a refusal about one person (issue #101). Read from what the
- * clients really throw: `ProcurementError` (operation, HTTP status) and the `GcpCoreError` of gcp-core 4be78d5
+ * clients really throw: `ProcurementError` (operation, HTTP status) and the `GcpCoreError` of gcp-core dd90eec
  * (auth/http.ts: 401 and 403 are FORBIDDEN, 404 NOT_FOUND, with `details` target, operation, status).
  *
  * `certain`: cannot be about one person. Not certain: a 403 or a 404, on the membership or on the assignment, can be

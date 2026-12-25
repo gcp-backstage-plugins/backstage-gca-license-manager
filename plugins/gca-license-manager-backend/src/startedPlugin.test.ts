@@ -9,6 +9,7 @@ import {
   ME,
   ORDER,
   startPlugin,
+  CHECKED,
 } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
@@ -57,6 +58,7 @@ describeWithDatabase('started plugin, live (PostgreSQL 16)', () => {
     const id = await insert('license_requests', {
       user_email: ME,
       status: 'DIRECTORY_KO',
+      ...CHECKED,
       duration_code: '1M',
     });
     const res = await post(`/me/requests/${id}/escalate`).send(ESCALATION);
@@ -68,6 +70,11 @@ describeWithDatabase('started plugin, live (PostgreSQL 16)', () => {
 
   it('POST /v1/me/renew reads its body', async () => {
     const { post } = await start();
+    // A renewal is checked like a request: the code of the directory must be allowed.
+    await db.knex('allowed_eligibility_codes').insert({
+      code: 'eng1',
+      added_by: 'admin@example.com',
+    });
     const day = 24 * 60 * 60 * 1000;
     const id = await insert('license_assignments', {
       user_email: ME,

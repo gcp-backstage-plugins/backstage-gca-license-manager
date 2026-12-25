@@ -12,6 +12,7 @@ import {
   OTHER,
   StartOptions,
   startPlugin,
+  CHECKED,
 } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
@@ -40,6 +41,9 @@ function fakeMail() {
     down: false,
     /** Deliveries wait until `release()`. */
     hung: undefined as undefined | Promise<void>,
+    /** Deliveries of one event wait; `waiting` counts those in hand. */
+    held: undefined as undefined | { event: string; until: Promise<void> },
+    waiting: 0,
     /** Addresses whose delivery always fails. */
     refused: new Set<string>(),
   };
@@ -49,6 +53,10 @@ function fakeMail() {
       id: 'test-mail',
       async send(m: GcaNotification) {
         await state.hung;
+        if (state.held?.event === m.event) {
+          state.waiting++;
+          await state.held.until;
+        }
         if (state.down || m.to.some(a => state.refused.has(a)))
           throw new Error('mail server down');
         state.sent.push(m);
@@ -169,6 +177,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
     const id = await insert('license_requests', {
       user_email: email,
       status: 'DIRECTORY_KO',
+      ...CHECKED,
       duration_code: '1M',
       dir_reason: 'Your code is not allowed',
     });
@@ -341,6 +350,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       const id = await insert('license_requests', {
         user_email: ME,
         status: 'DIRECTORY_KO',
+        ...CHECKED,
         duration_code: '1M',
       });
       const res = await raw
@@ -350,6 +360,38 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       expect(res.body.outcome).toBe('PENDING_ADMIN');
       expect(to('adminNewEscalation')).toEqual([]);
       slow.release();
+    });
+
+    // Issue #140: a pass left running after the stop wrote to a database already closed.
+    it('is finished before the plugin stops', async () => {
+      const plugin = await start();
+      const slow = hang();
+      plugin.mail.state.held = {
+        event: 'adminNewEscalation',
+        until: slow.promise,
+      };
+      const id = await insert('license_requests', {
+        user_email: ME,
+        status: 'DIRECTORY_KO',
+        ...CHECKED,
+        duration_code: '1M',
+      });
+      await plugin.raw.post(`/me/requests/${id}/escalate`).send(ESCALATION);
+      while (plugin.mail.state.waiting < 2)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      let stopped = false;
+      const stopping = plugin.raw.stop().then(() => {
+        stopped = true;
+      });
+      stops.splice(0);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(stopped).toBe(false);
+      slow.release();
+      await stopping;
+      expect(plugin.to('adminNewEscalation')).toEqual([ALICE, BOB]);
+      expect(
+        await db.knex('notification_outbox').whereNull('done_at'),
+      ).toHaveLength(0);
     });
 
     it('is not lost when the process stops before it is sent', async () => {
@@ -362,6 +404,7 @@ describeWithDatabase('administrator notifications (PostgreSQL 16)', () => {
       const id = await insert('license_requests', {
         user_email: ME,
         status: 'DIRECTORY_KO',
+        ...CHECKED,
         duration_code: '1M',
       });
       await first.raw.post(`/me/requests/${id}/escalate`).send(ESCALATION);

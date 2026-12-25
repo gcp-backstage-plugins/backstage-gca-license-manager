@@ -15,7 +15,11 @@ import type {
 /** spec §8.1. @public */
 export interface GcaDirectoryProvider {
   readonly id: string;
-  /** `null` when the account does not exist; throws on a technical error (timeout, 5xx). */
+  /**
+   * `null` when the account does not exist; throws on a technical error (timeout, 5xx). The status `INACTIVE` (any
+   * case) says the person has left or is disabled: no administrator can then give them a license. Any other status
+   * that is not allowed only refuses the automatic approval.
+   */
   lookupUser(
     email: string,
     signal?: AbortSignal,

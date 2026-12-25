@@ -12,6 +12,7 @@ url-host  *  yarnpkg.com  # Yarn official documentation
 # GitHub: one entry per owner (the text is github.com/<owner>), so no adopter organisation slips in.
 url-host  *  github.com/francoisgn  # the Belayline harness, and the former names of this repository and its suite (fork detection, history)
 url-host  *  github.com/gcp-backstage-plugins  # the organization of the suite: this repository and its sibling plugins (transferred 2026-12-06)
+url-host  *  github.com/backstage  # the Backstage organization: official documentation of the Community RBAC plugin (backstage/community-plugins)
 url-host  scripts/genericity-check.py  github.com/google-github-actions  # source of the project_id input format
 # Fixed public identifiers that are product facts, not adopter values (Google API service endpoints).
 url-host  docs/spec/fork-lessons-brief.md  iam.googleapis.com  # IAM principal identifier syntax quoted by the fork-lessons brief (out of scope here)
@@ -30,3 +31,6 @@ url-host  templates/ci/gitlab/*  iam.googleapis.com  # audience prefix of a work
 url-host  plugins/gca-license-manager-backend/src/procurement/*  cloudcommerceconsumerprocurement.googleapis.com  # Consumer Procurement API v1 service endpoint (REST reference)
 url-host  *  www.postgresql.org  # PostgreSQL official documentation (advisory locks, lock_timeout, error codes)
 url-host  .github/workflows/ci.yml  github.com/rhysd  # pinned actionlint release binary (GitHub Releases, sha256 verified), replaces the Docker Hub image
+url-host  *  www.rfc-editor.org  # IETF RFCs (LDAP, the protocol the directory test server speaks)
+url-host  plugins/*  admin.googleapis.com  # Admin SDK Directory API endpoint (the google-workspace directory's test fake)
+url-host  *  knowledge.workspace.google.com  # Google Workspace admin help (assigning an admin role to a service account)

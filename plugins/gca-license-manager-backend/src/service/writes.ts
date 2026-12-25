@@ -66,6 +66,23 @@ export const AUDIT_TABLE = 'gca_audit_log';
  * The audit log bound to a transaction (coordinator defect class 2): the audit row commits or rolls back with the
  * state change it records, never after it.
  */
+/** The audit entry of a CSV export, written before the file is given. */
+export function auditExport(
+  knex: Knex,
+  actor: string,
+  action: string,
+  target: string,
+  details: Record<string, unknown>,
+) {
+  return createDatabaseAuditLog({ knex, table: AUDIT_TABLE }).append({
+    actor,
+    action,
+    target,
+    dryRun: false,
+    details,
+  });
+}
+
 export function auditIn(trx: Knex.Transaction): AuditLog {
   return createDatabaseAuditLog({ knex: trx, table: AUDIT_TABLE });
 }

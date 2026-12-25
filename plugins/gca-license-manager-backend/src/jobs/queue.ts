@@ -5,8 +5,11 @@
  */
 import { sortQueue } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { Knex } from 'knex';
-import type { FulfilmentService } from '../service/fulfilment';
-import { RequestClaimError } from '../service/fulfilment';
+import {
+  FulfilmentService,
+  RequestClaimError,
+  UnknownDurationError,
+} from '../service/fulfilment';
 import type { Recheck, RequestService } from '../service/requests';
 import { JobFailure, JobFn } from './runner';
 
@@ -80,6 +83,8 @@ export function createQueueJob(opts: {
     let failed = 0;
     let cancelled = 0;
     let refused = 0;
+    /** Licenses Google had given to a request the directory now refuses. */
+    let recorded = 0;
     let left: number | undefined;
 
     const initial = await waiting();
@@ -91,6 +96,8 @@ export function createQueueJob(opts: {
     const failedNow = new Set<number>();
     const noCode = new Set<number>();
     const busy = new Set<number>();
+    /** Entries whose license cannot be recorded (#145): kept, and nobody waits behind them. */
+    const unrecordable = new Set<number>();
     /**
      * A refusal that may be about one person (issue #101): the run stops at it. Refused again at a later run, one
      * other entry is tried: if both writes go through for that one, it is noted on the refused one
@@ -149,6 +156,7 @@ export function createQueueJob(opts: {
             .whereNotNull('check_failed_at')
             .update({ check_failed_at: null });
         else if (res.result === 'refused') refused++;
+        else if (res.result === 'licensed') recorded++;
         else if (res.result === 'no-code') noCode.add(entry.id);
         else busy.add(entry.id);
       }
@@ -240,6 +248,7 @@ export function createQueueJob(opts: {
           !broken.has(e.id) &&
           !noCode.has(e.id) &&
           !busy.has(e.id) &&
+          !unrecordable.has(e.id) &&
           !held.has(e.id) &&
           !refusedNow.has(e.id),
       );
@@ -290,8 +299,15 @@ export function createQueueJob(opts: {
           endIfAboutOne: proven && provenBefore.has(head.id),
         });
       } catch (e) {
-        // Being processed by another worker: the next run serves it.
-        if (e instanceof RequestClaimError) break;
+        // Held by another action, such as an administrator's removal: passed over, the next run looks again (#145).
+        if (e instanceof RequestClaimError) {
+          busy.add(head.id);
+          continue;
+        }
+        if (e instanceof UnknownDurationError) {
+          unrecordable.add(head.id);
+          continue;
+        }
         throw e;
       }
       if (outcome.refusal) {
@@ -347,6 +363,7 @@ export function createQueueJob(opts: {
       failed,
       cancelled,
       refused,
+      ...(recorded > 0 ? { recorded } : {}),
       ...(left !== undefined ? { waiting: left } : {}),
       // For the administrators (job_runs): request ids, never an address.
       ...(broken.size > 0 ? { checkFailed: [...broken.values()] } : {}),

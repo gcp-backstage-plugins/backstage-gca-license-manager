@@ -95,6 +95,7 @@ export function createDirectoryRecheckJob(
 
   async function check(
     a: DueRow,
+    failures: Set<string>,
   ): Promise<{ outcome: RecheckOutcome; account: DirectoryAccount | null }> {
     let account: DirectoryAccount | null;
     try {
@@ -110,6 +111,7 @@ export function createDirectoryRecheckJob(
         throw new DirectoryUnavailableError('account status unknown');
     } catch (e) {
       if (!(e instanceof DirectoryUnavailableError)) throw e;
+      failures.add(e.diagnosis);
       return {
         outcome: recheckOutcome({
           adminReserved: a.admin_reserved,
@@ -177,7 +179,11 @@ export function createDirectoryRecheckJob(
           outcome.driftFields.length === 0
             ? null
             : knex.raw('coalesce(drift_detected_at, ?)', [at]),
-        ineligible_reason: outcome.ineligibleReason || null,
+        // Kept through a later failed lookup: never empty for a refusal, whatever an adopter's rule says.
+        ineligible_reason:
+          outcome.result === 'INELIGIBLE'
+            ? outcome.ineligibleReason || 'Not eligible.'
+            : null,
         // A license without a baseline (assigned without directory data) adopts the current values.
         site: knex.raw('coalesce(site, ?)', [current.site || null]),
         business_unit: knex.raw('coalesce(business_unit, ?)', [
@@ -189,7 +195,7 @@ export function createDirectoryRecheckJob(
       });
   }
 
-  return async () => {
+  return async ctx => {
     if (!opts.settings.enabled) return { skipped: 'disabled by policy' };
     const at = now();
     // The SQL keeps the candidates of the engine's first two rules; the engine decides the anniversary.
@@ -233,8 +239,9 @@ export function createDirectoryRecheckJob(
       )
       .slice(0, opts.settings.maxPerRun);
     const counts = { ok: 0, changed: 0, ineligible: 0, errors: 0 };
+    const failures = new Set<string>();
     await eachLimited(due, opts.settings.concurrency, async a => {
-      const { outcome, account } = await check(a);
+      const { outcome, account } = await check(a, failures);
       // The current values are stored for the inventory, reserved or not.
       await record(a, outcome, account);
       if (outcome.result === 'OK') counts.ok++;
@@ -242,6 +249,11 @@ export function createDirectoryRecheckJob(
       else if (outcome.result === 'INELIGIBLE') counts.ineligible++;
       else counts.errors++;
     });
+    // Each cause once, not once per license.
+    for (const cause of failures)
+      ctx.logger?.warn(
+        `directory re-check: ${counts.errors} lookup(s) failed: ${cause}`,
+      );
     return { checked: due.length, ...counts };
   };
 }

@@ -1,10 +1,19 @@
 // An order switch against everything that writes a license record (issue #46), through the started plugin. Every
 // interleaving is forced: the switch runs inside the Google call it must overtake, or the pool lock is held until the
 // other side is known to wait on it. Nothing sleeps.
+import type { GcaEligibilityRule } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
-import { holdPoolLock, waitForLockWaiters } from './__testUtils__/poolBarrier';
+import knexFactory from 'knex';
+import { switchOrder } from './__testUtils__/googleRaces';
+import {
+  holdPoolLock,
+  waitForBlockedSessions,
+  waitForLockWaiters,
+} from './__testUtils__/poolBarrier';
 import {
   CHECK,
+  CHECKED,
   fakeDirectory,
   GROUP,
   ME,
@@ -135,19 +144,35 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     await db.drop();
   });
 
-  async function setup() {
+  async function setup(options: { rules?: GcaEligibilityRule[] } = {}) {
     const google = fakeOrders();
     const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
     const directory = fakeDirectory();
     // Wired before the start: gcp-core keeps the write methods it was given.
-    const hooks = { duringRemoval: async () => {} };
+    const hooks = {
+      duringRemoval: async () => {},
+      /** Refuses every member added to the group. */
+      refuseAdd: false,
+    };
     const removeMember = groups.removeMember.bind(groups);
     groups.removeMember = async (group, member) => {
       await hooks.duringRemoval();
       return removeMember(group, member);
     };
+    const addMember = groups.addMember.bind(groups);
+    groups.addMember = async (group, member) => {
+      if (hooks.refuseAdd)
+        throw new GcpCoreError('FORBIDDEN', 'not allowed on the group', {
+          status: 403,
+          operation: 'memberships.create',
+        });
+      return addMember(group, member);
+    };
     const replica = async () => {
-      const p = await startPlugin({ knex: db.knex }, { directory, groups });
+      const p = await startPlugin(
+        { knex: db.knex, ...options },
+        { directory, groups },
+      );
       stops.push(p.stop);
       return p;
     };
@@ -213,6 +238,7 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       newOrder,
       holder,
       holdCall,
+      directory: directory.state,
     };
   }
 
@@ -756,6 +782,362 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       s.google.orders.get(ORDER)!.unreadable = true;
       await s.run('purge');
       expect(await s.records()).toHaveLength(1);
+    });
+  });
+
+  // Issue #95: the one-open-request rule; the holder is in line for a new license, a full period.
+  it('closes the waiting renewal of a holder the new pool cannot seat', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER, { admin_reserved: true });
+    await s.holder(OTHER, ORDER, { expires_at: ago(-5) });
+    s.directory.code = 'XXX999';
+    const refused = await s.post('/me/renew', OTHER).send({});
+    const id = refused.body.requestId;
+    await s.post(`/me/requests/${id}/escalate`, OTHER).send({
+      orgUnit: 'Unit A',
+      project: 'Project B',
+      reason: 'I still need it for the migration',
+    });
+    // Eligible again, so that the check of that run keeps them in the list.
+    s.directory.code = 'ENG1';
+    s.newOrder(1);
+    await s.run('subscription-refresh');
+    // The switch starts a `queue` run, which checks the displaced holder again: it is let end.
+    await s.settled();
+    expect(
+      await db.knex('license_requests').where({ id }).first(),
+    ).toMatchObject({ status: 'ABANDONED', decision: null });
+    const status = await s.get('/me/status', OTHER);
+    expect(status.body.state).toBe('WAITING_LIST');
+    const [told] = await db
+      .knex('notifications')
+      .where({ recipient: OTHER, event_type: 'removedSubscription' });
+    expect(told.body_text).toContain('renewal request is closed');
+    const approval = await s.post(`/admin/approvals/${id}/approve`, ME);
+    expect(approval.status).toBe(409);
+  });
+
+  // Review of #137: both take the pool lock first, so that neither holds a row the other needs.
+  it('approves a renewal while a switch displaces its holder, without a deadlock', async () => {
+    const s = await setup();
+    await s.holder(ME, ORDER, { admin_reserved: true });
+    await s.holder(OTHER, ORDER, { expires_at: ago(-5) });
+    s.directory.code = 'XXX999';
+    const refused = await s.post('/me/renew', OTHER).send({});
+    const id = refused.body.requestId;
+    await s.post(`/me/requests/${id}/escalate`, OTHER).send({
+      orgUnit: 'Unit A',
+      project: 'Project B',
+      reason: 'I still need it for the migration',
+    });
+    // The approval stops right after it locked the request, until the switch waits on a lock too.
+    await db.knex.raw(`
+      CREATE FUNCTION hold_decision() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM pg_advisory_xact_lock(1, 1);
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER hold_decision BEFORE UPDATE OF decision ON license_requests
+        FOR EACH ROW EXECUTE FUNCTION hold_decision();`);
+    // The barrier and the looks at the locks have their own connections: the plugin keeps its whole pool.
+    const own = knexFactory({
+      client: 'pg',
+      connection: db.knex.client.config.connection,
+      pool: { min: 0, max: 2 },
+    });
+    const barrier = await own.transaction();
+    await barrier.raw('select pg_advisory_xact_lock(1, 1)');
+    const approval = s
+      .post(`/admin/approvals/${id}/approve`, ME)
+      .then(r => r.status);
+    try {
+      await waitForLockWaiters(own, 1);
+      s.newOrder(1);
+      const switched = s.run('subscription-refresh');
+      // The switch waits for the pool (an advisory lock) or, without it, for the row of the request.
+      await waitForBlockedSessions(own, 2);
+      await barrier.commit();
+      expect(await approval).toBe(200);
+      expect(await switched).toMatchObject({ status: 'OK' });
+    } finally {
+      if (!barrier.isCompleted()) await barrier.commit();
+      await own.destroy();
+    }
+    expect(await s.records(OTHER)).toHaveLength(0);
+  }, 30_000);
+
+  // Issue #140: the removal ends the record of an order the license has left meanwhile.
+  describe('a switch landing while a removal unassigns', () => {
+    /** ME with an expired license; the switch commits before Google answers the removal on the old order. */
+    async function removing(then: () => void = () => {}) {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      let switched = false;
+      s.google.before = async url => {
+        if (switched || !url.includes(`${ORDER}/licensePool:unassign`)) return;
+        switched = true;
+        s.newOrder();
+        await s.run('subscription-refresh');
+        then();
+      };
+      return s;
+    }
+
+    it('removes the seat of the new order too, and only then ends the record', async () => {
+      const s = await removing();
+      expect(await s.run('purge')).toMatchObject({
+        status: 'OK',
+        summary: { expired: 1, failed: 0 },
+      });
+      expect(s.google.licensed(NEXT)).toEqual([]);
+      expect(s.google.licensed(ORDER)).toEqual([]);
+      expect(await s.records()).toEqual([]);
+      expect(await s.members()).toEqual([]);
+    });
+
+    it('leaves the access of who has a license again once theirs ended', async () => {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      // A new license, taken as soon as the former one ends.
+      await db.knex.raw(`
+        CREATE FUNCTION again() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO license_assignments
+            (user_email, subscription_id, source, duration_code, assigned_at, expires_at)
+          VALUES (OLD.user_email, OLD.subscription_id, 'AUTO', '1M', now(), now() + interval '30 days');
+          RETURN NULL;
+        END $$;
+        CREATE TRIGGER again AFTER UPDATE OF ended_at ON license_assignments
+          FOR EACH ROW EXECUTE FUNCTION again();`);
+      expect(await s.run('purge')).toMatchObject({ summary: { expired: 1 } });
+      expect(await s.records()).toHaveLength(1);
+      expect(await s.members()).toEqual([ME]);
+    });
+
+    it('leaves the access of who a fulfilment is about to give a license', async () => {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      // Claimed by a job as soon as the former license ends, its record not written yet.
+      await db.knex.raw(`
+        CREATE FUNCTION claimed() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO license_requests (user_email, status, duration_code, processing_until)
+          VALUES (OLD.user_email, 'QUEUED', '1M', now() + interval '5 minutes');
+          RETURN NULL;
+        END $$;
+        CREATE TRIGGER claimed AFTER UPDATE OF ended_at ON license_assignments
+          FOR EACH ROW EXECUTE FUNCTION claimed();`);
+      expect(await s.run('purge')).toMatchObject({ summary: { expired: 1 } });
+      expect(await s.records()).toEqual([]);
+      expect(await s.members()).toEqual([ME]);
+    });
+
+    it('keeps a license moved while the removal waits for the pool', async () => {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      let lock: Awaited<ReturnType<typeof holdPoolLock>> | undefined;
+      let held = false;
+      s.google.before = async url => {
+        if (held || !url.includes(`${ORDER}/licensePool:unassign`)) return;
+        held = true;
+        lock = await holdPoolLock(db.knex);
+      };
+      const run = s.run('purge');
+      while (!lock) await new Promise(r => setTimeout(r, 10));
+      await waitForLockWaiters(db.knex, 1);
+      // What a switch committing during that wait leaves.
+      await switchOrder(db.knex);
+      await db.knex('license_assignments').update({ subscription_id: NEXT });
+      await lock.release();
+      expect(await run).toMatchObject({ summary: { expired: 0, failed: 1 } });
+      expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+      expect(await s.members()).toEqual([ME]);
+    });
+
+    it('keeps the record and the access while the new order cannot release the seat', async () => {
+      const s = await removing(() => {
+        s.google.orders.get(NEXT)!.forbidden = true;
+      });
+      expect(await s.run('purge')).toMatchObject({
+        status: 'OK',
+        summary: { expired: 0, failed: 1 },
+      });
+      expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+      expect(await s.members()).toEqual([ME]);
+      // The next run finishes the removal.
+      s.google.orders.get(NEXT)!.forbidden = false;
+      expect(await s.run('purge')).toMatchObject({ summary: { expired: 1 } });
+      expect(s.google.licensed(NEXT)).toEqual([]);
+      expect(await s.records()).toEqual([]);
+    });
+  });
+
+  describe('keeps the state of the record it replaces', () => {
+    /**
+     * OTHER's license is recorded from Google as `access_withheld`, then does not fit in the new order: it ends and
+     * OTHER waits again, until a seat is free.
+     */
+    async function replaced(
+      prepare: (
+        s: Awaited<ReturnType<typeof setup>>,
+      ) => Promise<void> = async () => {},
+      options: Parameters<typeof setup>[0] = {},
+    ) {
+      const s = await setup(options);
+      s.google.orders.get(ORDER)!.seats = 0;
+      expect(await s.submit(await s.request(OTHER), OTHER)).toMatchObject({
+        outcome: 'QUEUED',
+      });
+      await s.settled();
+      s.google.orders.get(ORDER)!.seats = 5;
+      s.google.orders.get(ORDER)!.licensed.set(OTHER, undefined);
+      s.directory.noCode.add(OTHER);
+      const entry = await db.knex('queue_entries').first('id');
+      const removal = await s
+        .post(`/admin/queue/${entry.id}/remove`)
+        .send({ reason: 'Not needed' });
+      expect(removal.body.outcome).toBe('LICENSED');
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      await prepare(s);
+      // One seat on the new order, kept by a reserved license.
+      await s.holder(ME, ORDER, { admin_reserved: true });
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      await s.settled();
+      expect(await s.records(OTHER)).toEqual([]);
+      s.google.orders.get(NEXT)!.seats = 5;
+      return s;
+    }
+    const serve = async (s: Awaited<ReturnType<typeof setup>>) => {
+      await s.run('subscription-refresh');
+      await s.run('queue');
+      await s.settled();
+    };
+
+    it('when the directory still does not confirm the person', async () => {
+      const s = await replaced();
+      await serve(s);
+      await s.run('subscription-refresh');
+      expect(await s.records(OTHER)).toMatchObject([
+        { subscription_id: NEXT, access_withheld: true },
+      ]);
+      expect(await s.members()).not.toContain(OTHER);
+    });
+
+    it('through a delayed assignment too', async () => {
+      const s = await replaced();
+      s.google.orders.get(NEXT)!.refusing = true;
+      await serve(s);
+      s.google.orders.get(NEXT)!.refusing = false;
+      await s.run('buffer-retry');
+      await s.settled();
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      expect(await s.members()).not.toContain(OTHER);
+    });
+
+    it('and lifts it once the directory, asked again, confirms the person', async () => {
+      const s = await replaced();
+      s.directory.noCode.delete(OTHER);
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+
+    it('does not count a license given without the group write as proof of access', async () => {
+      const s = await replaced();
+      // Ahead of OTHER, someone who can be served: every group write is refused.
+      const at = new Date(Date.now() + 1000);
+      const [{ id }] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: 'next.person@example.com',
+          status: 'QUEUED',
+          duration_code: '1M',
+          dir_outcome: 'OK',
+          ...CHECKED,
+          queued_at: at,
+        })
+        .returning('id');
+      await db.knex('queue_entries').insert({
+        request_id: id,
+        user_email: 'next.person@example.com',
+        enqueued_at: at,
+        priority: 20,
+      });
+      s.hooks.refuseAdd = true;
+      for (let i = 0; i < 4; i++) {
+        await s.run('queue').catch(() => {});
+        await s.settled();
+      }
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      expect(await db.knex('access_refusals')).not.toEqual([]);
+      // Nothing shows that the refusal is about this person.
+      expect(
+        await db.knex('queue_entries').where({ request_id: id }).first(),
+      ).toMatchObject({ status: 'WAITING', refusal_proven_at: null });
+      expect(
+        await db.knex('license_requests').where({ id }).first(),
+      ).toMatchObject({ status: 'QUEUED' });
+    });
+
+    it('asks with the answers stored with the request of the record', async () => {
+      let strict = false;
+      const s = await replaced(
+        async () => {
+          await db
+            .knex('license_requests')
+            .update({ form_answers_json: JSON.stringify({ team: 'core' }) });
+          strict = true;
+        },
+        {
+          rules: [
+            {
+              id: 'team',
+              order: 100,
+              evaluate: async ({ formAnswers }) => ({
+                eligible: !strict || formAnswers.team === 'core',
+              }),
+            },
+          ],
+        },
+      );
+      s.directory.noCode.delete(OTHER);
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+    });
+
+    it('and reads an approval carried over as such', async () => {
+      const s = await replaced(async () => {
+        await db
+          .knex('license_requests')
+          .update({ decision: 'APPROVED', decision_by: ME });
+      });
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+
+    it('and asks again later when the directory does not answer', async () => {
+      const s = await replaced();
+      s.directory.noCode.delete(OTHER);
+      s.directory.down = true;
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: true, access_unanswered: true },
+      ]);
+      expect(await s.members()).not.toContain(OTHER);
+      s.directory.down = false;
+      await s.run('subscription-refresh');
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
     });
   });
 });

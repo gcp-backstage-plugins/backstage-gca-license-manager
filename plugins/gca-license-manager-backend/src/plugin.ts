@@ -32,7 +32,10 @@ import { registerGcaJobs } from './jobs/registry';
 import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
 import { createAdminRouter } from './service/adminRouter';
+import { DelayedService } from './service/delayed';
+import { STOP_WAIT_MS } from './service/noticeOutbox';
 import { createMeRouter } from './service/meRouter';
+import { WaitingService } from './service/waiting';
 import { createGcaServices, seedSimulation } from './wiring';
 
 /**
@@ -99,7 +102,7 @@ function liveStartProblem(
         changes.push('set gcaLicenseManager.directory.mode: gcp-core');
       if (simulatedCore)
         changes.push(
-          'set gcpCore.directory.mode: catalog or http and remove any simulated directory override',
+          'set gcpCore.directory.mode: http, ldap or google-workspace (catalog is degraded) and remove any simulated directory override',
         );
     }
   }
@@ -166,6 +169,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         userInfo: coreServices.userInfo,
         catalog: catalogServiceRef,
         gcpCore: gcpCoreServiceRef,
+        lifecycle: coreServices.lifecycle,
       },
       async init({
         httpRouter,
@@ -180,6 +184,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         userInfo,
         catalog,
         gcpCore,
+        lifecycle,
       }) {
         const settings = readGcaConfig(
           config.getOptional(GCA_LICENSE_MANAGER_CONFIG_ROOT),
@@ -235,6 +240,17 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             'gca-license-manager runs in shadow mode: no write to Google',
           );
         }
+        // docs/DECISIONS.md `directory.sources`: `catalog` is the degraded mode.
+        if (
+          !settings.config.shadowMode &&
+          !extensions.directory &&
+          settings.config.directory.mode === 'gcp-core' &&
+          gcpCore.directory.id === 'catalog'
+        ) {
+          logger.warn(
+            'gcpCore.directory.mode is catalog while gcaLicenseManager.shadowMode is false: the catalog cannot confirm that a person has left (an absent user is only "not found"); use http, ldap or google-workspace',
+          );
+        }
         if (extensions.rules.length > 0) {
           logger.info(
             `custom eligibility rules: ${extensions
@@ -266,13 +282,29 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         });
         // Each run is locked and recorded in job_runs.
         const runner = new JobRunner({ knex, logger });
-        registerGcaJobs({
+        const jobs = registerGcaJobs({
           runner,
           knex,
           config: settings.config,
           services,
           extensions,
           logger,
+        });
+        // What goes on after an answer, the queue run of a freed seat then the e-mails, ends before the database
+        // closes; one limit for both.
+        lifecycle.addShutdownHook(async () => {
+          const started = Date.now();
+          let timer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            jobs.settled(),
+            new Promise<void>(resolve => {
+              timer = setTimeout(resolve, STOP_WAIT_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          await services.adminAlerts.stop(
+            Math.max(0, STOP_WAIT_MS - (Date.now() - started)),
+          );
         });
         await scheduleJobs({ scheduler, runner, jobs: settings.config.jobs });
         const identity = createUserIdentityResolver({
@@ -285,13 +317,27 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           createJobsRouter({ runner, httpAuth, permissions, identity }),
         );
         // Before the user routes, whose body parser would otherwise read an admin body before the permission check.
+        const entries = {
+          ...services.entries,
+          onSeatFreed: () => jobs.kickQueue('admin'),
+        };
         router.use(
           createAdminRouter({
             allowlist: services.allowlist,
             approvals: services.approvals,
+            waiting: new WaitingService(entries),
+            delayed: new DelayedService(entries),
             httpAuth,
             permissions,
             identity,
+            codeLabel: settings.config.policy.eligibility.codeLabel,
+            shadowMode: settings.config.shadowMode,
+            rejectionEmail:
+              settings.config.notifications.events.requestRejected,
+            closeEmail: settings.config.notifications.events.requestCancelled,
+            durations: settings.config.policy.durations.map(
+              ({ code, label }) => ({ code, label }),
+            ),
           }),
         );
         router.use(

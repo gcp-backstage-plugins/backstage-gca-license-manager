@@ -113,6 +113,17 @@ export function validateAnswers(
   return { answers };
 }
 
+/**
+ * The state of a renewal that was not accepted at once: refused by the checks, waiting for an administrator, then
+ * decided or expired. Refused, rejected or expired, the license is as it was.
+ */
+export type RenewalOutcome =
+  | 'REFUSED'
+  | 'PENDING_ADMIN'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'EXPIRED';
+
 /** Response of `GET /v1/me/status` (spec §4.3): everything the *My License* page renders. Dates are ISO strings. */
 export interface MeStatus {
   email: string;
@@ -141,6 +152,15 @@ export interface MeStatus {
     renewable: boolean;
     renewalOpensAt: string;
     credentials: 'OK' | 'MISSING' | 'UNKNOWN';
+    /** `false`: the portal provisions no access and checks none; `credentials` then says nothing. */
+    credentialsManaged?: boolean;
+    /** The last renewal request about this license; absent when there is nothing to say of it. */
+    renewalRequest?: NonNullable<MeStatus['request']> & {
+      outcome: RenewalOutcome;
+      decidedAt: string | null;
+      decidedBy: string | null;
+      decisionReason: string | null;
+    };
   };
   request?: {
     id: number;
@@ -155,6 +175,13 @@ export interface MeStatus {
     dirOutcome?: 'OK' | 'FUNCTIONAL_KO' | 'TECHNICAL_KO' | null;
     /** Until when a draft validated by the directory can be submitted; `null` when it is not validated. */
     dirValidUntil?: string | null;
+    /** Whether the user may escalate this request: the server's answer, not to be derived from the reason. */
+    canEscalate?: boolean;
+    /**
+     * Why a refused request cannot be escalated: `record`, the directory says the person is absent or inactive;
+     * `new-check`, the check cannot be used anymore. `null` or absent: nothing blocks it.
+     */
+    escalationBlocked?: 'record' | 'new-check' | null;
     escalation: {
       orgUnit: string | null;
       project: string | null;
@@ -188,7 +215,7 @@ export interface MeStatus {
     durationCode: string;
     endReason: EndReason;
   }>;
-  /** The last request failed technically (shown on *New Request*). */
+  /** Why the last request ended without a license, a technical error or an expiry (shown on *New Request*). */
   lastFailure: string | null;
   form: {
     durations: Array<{ code: string; label: string; days: number }>;

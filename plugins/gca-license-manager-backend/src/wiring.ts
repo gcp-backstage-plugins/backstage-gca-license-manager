@@ -14,6 +14,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import { GcaExtensions } from './extensions';
+import { externalAccountPolicy } from './service/externalAccounts';
 import { AdminRoster, RoleCatalog } from './service/adminRoster';
 import { LiveProcurementClient, ProcurementClient } from './procurement/client';
 import {
@@ -25,6 +26,7 @@ import {
   createApiCallRecorder,
   instrumentProcurement,
 } from './procurement/telemetry';
+import type { EntryDeps } from './service/adminClose';
 import { AllowlistService } from './service/allowlist';
 import { ApprovalsService } from './service/approvals';
 import {
@@ -62,6 +64,8 @@ export interface GcaServices {
   approvals: ApprovalsService;
   /** E-mails sent after the fact; `alert` tells the administrators. */
   adminAlerts: NoticeOutbox;
+  /** What the administration of the waiting list and of the recovery buffer needs. */
+  entries: EntryDeps & { directorySource: string };
   recordCall: ApiCallRecorder;
 }
 
@@ -208,10 +212,11 @@ export function createGcaServices(opts: {
     notifier,
     roster,
     events: config.notifications.events,
-    externalEmailSuffix: config.policy.accounts.externalEmailSuffix,
+    externalAccounts: externalAccountPolicy(config),
     retentionDays: config.retention.notificationsDays,
     logger,
   });
+  const late: { requests?: RequestService } = {};
   const fulfilment = new FulfilmentService({
     knex,
     procurement,
@@ -223,6 +228,8 @@ export function createGcaServices(opts: {
     bufferMaxAttempts: config.policy.bufferMaxAttempts,
     now: opts.now,
     adminAlerts,
+    // The request service is built below: it needs the fulfilment.
+    accessAnswer: id => late.requests!.accessAnswer(id),
   });
   let directory = extensions.directory;
   if (!directory)
@@ -253,6 +260,7 @@ export function createGcaServices(opts: {
     hooks: extensions.hooks,
     notifier,
     adminAlerts,
+    credentials,
     audit,
     logger,
     now: opts.now,
@@ -263,7 +271,21 @@ export function createGcaServices(opts: {
       now: opts.now,
     }),
   });
+  late.requests = requests;
+  const entries = {
+    knex,
+    config,
+    fulfilment,
+    requests,
+    credentials,
+    audit,
+    notices: adminAlerts,
+    logger,
+    now: opts.now,
+    directorySource,
+  };
   return {
+    entries,
     procurement,
     directory,
     credentials,
@@ -275,7 +297,11 @@ export function createGcaServices(opts: {
     approvals: new ApprovalsService({
       knex,
       config,
-      notifier,
+      notices: adminAlerts,
+      fulfilment,
+      requests,
+      directory,
+      directorySource,
       hooks: extensions.hooks,
       logger,
       now: opts.now,

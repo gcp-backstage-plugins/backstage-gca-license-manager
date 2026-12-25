@@ -25,17 +25,48 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, the admin pages are not built yet. See [Progress](#progress).
+> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, of the admin views the authorised codes, the escalated requests, the waiting list and the delayed requests are built. See [Progress](#progress).
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
 Backstage. **Built today**: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer,
 and the jobs that follow a renewed order, reconcile the access groups, reclaim idle seats and record deviations.
-Administrators have a REST API only: the authorised codes, reading and rejecting escalations, running a job.
-**Planned, not built**: approving an escalation, **Assign / reserve**, transfers, back-port and re-date (their rules
-exist as tested engines that nothing calls yet), the admin pages, the inventory, CSV exports and KPIs. Google is the
+Administrators have pages for the authorised codes, for the escalated requests (approve or reject), for the waiting
+list (remove) and for the delayed requests (retry or abandon), each with a CSV export; running a job is a REST API.
+**Planned, not built**: **Assign / reserve**, transfers, back-port and re-date (their rules
+exist as tested engines that nothing calls yet), the other admin pages, the inventory, its CSV exports and KPIs. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see
 [Progress](#progress)).
+
+## Install
+
+**Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages
+come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
+
+```text
+7fae52da89236ed762568d9e4f76ca34921ba720
+```
+
+It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it writes nothing to Google until you
+switch it off.
+
+The suite plugins and gcp-core move together: GCA license manager, Looker core admin and API allowlist at their
+recommended commits pin gcp-core `dd90eec`, and an application holds one gcp-core.
+
+## What's new
+
+- **2026-12-25**: the plugins of the suite pin one gcp-core commit, and the _Shadow mode_ badge opens on a tap or a key
+  press ([#166](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/166)).
+- **2026-12-25**: a holder missing from one of several target groups is put back, one the monthly re-check did not
+  confirm only after a new directory answer, and administrators get a new e-mail about those left out: read before you
+  upgrade ([#160](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/160)).
+- **2026-12-25**: search the escalated requests by e-mail, with a count of those waiting ([#161](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/161)).
+- **2026-12-25**: how to go back to an older commit ([#158](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/158)).
+- **2026-12-25**: a directory refusal no longer closes a waiting request before Google was asked about its license
+  ([#148](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/148), [#151](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/151)).
+
+All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
@@ -64,11 +95,11 @@ Rows marked *planned* are not built yet.
 |---|---|
 | Request | On *My License*, the developer attests the training, picks a duration and answers the questions |
 | Directory check | Account status, format and authorisation of the eligibility code, business unit, then the adopter's own rules. A directory that does not answer is not a refusal: the developer tries again |
-| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators read and reject escalations and manage the authorised codes through the REST API; there is no admin page and **no approval yet** |
+| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators manage the authorised codes, and approve or reject escalations, on the administration pages; an escalation nobody decides on expires |
 | Seat check | The developer submits the accepted request. It gets a seat when one is free in the Google pool and nobody is waiting; otherwise it joins the **waiting list**, which a job serves in order |
 | Shadow mode check | **On by default**: nothing is written to Google, the request is closed and the developer is told; requests already waiting stay in the list |
 | Two writes to Google | In live mode: the user joins the access groups, then the license is assigned. After a timeout, a 429 or a 5xx, the request goes to the **recovery buffer**, keeps its seat, and a job tries again |
-| License active | *My License* shows the end date; renewal opens a configurable time before it |
+| License active | *My License* shows the end date; renewal opens a configurable time before it, with the same checks as a request: refused, the license runs to its end and the holder may escalate |
 | Hourly purge | In live mode, removes expired licenses and those without recent use (never an admin reservation for lack of use), then has the waiting list served at once |
 
 ### What it is made of
@@ -80,7 +111,7 @@ Rows marked *planned* are not built yet.
 
 | Part | Role | Talks to |
 |---|---|---|
-| `plugins/gca-license-manager` | Frontend: the *My License* page and its REST client | The backend, as the signed-in user; imports `-common` |
+| `plugins/gca-license-manager` | Frontend: the *My License* page, the administration pages and their REST client | The backend, as the signed-in user; imports `-common` |
 | `plugins/gca-license-manager-backend` | REST API, scheduled jobs, Google client and its simulator, database migrations | PostgreSQL, Google, gcp-core; imports `-common`, offers the extension points of `-node` |
 | `plugins/gca-license-manager-common` | Contracts, permissions, configuration reader, pure engines, e-mail texts | No service: a pure library |
 | `plugins/gca-license-manager-node` | Extension points: directory, eligibility rules, access, usage, notifications, approval hooks, external grants (registered, not read yet) | Used by the adopter's modules |
@@ -108,27 +139,12 @@ Rows marked *planned* are not built yet.
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
 
-## Quick start
-
-**Not yet released.** There is nothing to install in a Backstage app yet: the code of LOT-001 is delivered and
-that of LOT-002 is in progress; nothing is published to npm. What you can do today (Node `^24.15.0 || ^26.13.0`; Yarn is the release committed in
-`.yarn/releases`, so Corepack is not required):
-
-```bash
-git clone git@github.com:gcp-backstage-plugins/backstage-gca-license-manager.git
-# or: git clone https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git
-cd backstage-gca-license-manager
-yarn install --immutable && yarn tsc && yarn lint && yarn test && yarn build
-bash scripts/local-check.sh        # the repository checks, the same as CI
-```
-
-No `yarn` command on your machine? Run the committed release with Node in place of `yarn`:
-`node .yarn/releases/yarn-4.13.0.cjs install --immutable`.
-
 ## Configuration
 
 Every key, annotated, with placeholders only: [`templates/app-config.example.yaml`](templates/app-config.example.yaml)
-(root `gcaLicenseManager`, shadow mode on). IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
+(root `gcaLicenseManager`, shadow mode on). IAM: [docs/iam-permissions.md](docs/iam-permissions.md). Who may
+do what: [permission policy](HOW_TO_INTEGRATE.md#permission-policy), with a
+[file to copy](templates/rbac-policy.csv) for the Backstage Community RBAC plugin.
 
 ## Source map
 

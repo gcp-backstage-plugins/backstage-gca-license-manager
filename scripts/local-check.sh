@@ -179,9 +179,14 @@ python3 .harness/scripts/decisions-check.py
 python3 .harness/scripts/job-timeout.py
 CMD
 
+# A warning, never a failure: the adopter contract changed without a changelog entry (changelog.d/README.md).
+step "Changelog entry (warning only)" "python3 git" "" <<'CMD'
+python3 scripts/changelog-check.py
+CMD
+
 # The Node checks are independent after the install, as in ci.yml (`if: ${{ !cancelled() }}`): one failure does not
 # hide the others. Empty paths: the step also validates changes to this script and reads everything.
-# No `yarn` launcher on the machine (README, Quick start)? The release committed in .yarn/releases (yarnPath in
+# No `yarn` launcher on the machine (CONTRIBUTING.md, Local checks)? The release committed in .yarn/releases (yarnPath in
 # .yarnrc.yml) runs through `node`, as CI's `yarn` does once its launcher starts.
 step "Node (install, tsc, lint, test, build)" "node" "" <<'CMD'
 if ! command -v yarn >/dev/null 2>&1; then
@@ -204,6 +209,7 @@ yarn lint || rc=1
 yarn test --coverage || rc=1
 yarn build || rc=1
 yarn check:generated || rc=1
+yarn check:pack || rc=1
 exit "$rc"
 CMD
 

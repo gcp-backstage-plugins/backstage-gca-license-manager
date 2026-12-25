@@ -22,7 +22,7 @@ const steps = (states: Partial<Record<Step['id'], Step['state']>>): Step[] =>
       ['details', 'Usage details'],
       ['directory', 'Directory & eligibility check'],
       ['admin', 'Admin validation'],
-      ['credentials', 'Target credentials'],
+      ['credentials', 'Project access'],
       ['license', 'License assignment'],
       ['email', 'Confirmation notification'],
     ] as const
@@ -94,6 +94,27 @@ async function render(a: GcaLicenseManagerApi) {
     </TestApiProvider>,
   );
   await screen.findByRole('heading', { name: 'My license' });
+}
+
+const LICENSE = {
+  assignedAt: '2030-02-10T09:00:00Z',
+  expiresAt: '2030-04-09T09:00:00Z',
+  lastUsageAt: null,
+  idleRemovalAt: '2030-03-17T09:00:00Z',
+  adminReserved: false,
+  durationCode: '3M',
+  renewable: false,
+  renewalOpensAt: '2030-03-10T09:00:00Z',
+  credentials: 'OK' as const,
+};
+
+/** The library's select is a button that opens a list, not a `<select>`. */
+const select = (label: string) =>
+  screen.getByRole('button', { name: new RegExp(label) });
+
+function choose(label: string, option: string) {
+  fireEvent.click(select(label));
+  fireEvent.click(screen.getByRole('option', { name: option }));
 }
 
 // Issue #18, spec §4.1-4.3: every state renders from the API state, the frontend holds no rule.
@@ -183,6 +204,11 @@ describe('MyLicensePage', () => {
     expect(screen.getByText('2030-04-09 (in 30 days)')).toBeInTheDocument();
     expect(screen.getByText('No usage recorded yet')).toBeInTheDocument();
     expect(screen.getByText('2030-03-17')).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole('region', { name: 'Your license is active' }),
+      ).getByText('Project access'),
+    ).toBeInTheDocument();
     expect(screen.getByText('Missing')).toBeInTheDocument();
     expect(
       screen.getByRole('link', { name: 'IDE setup guide' }),
@@ -228,13 +254,444 @@ describe('MyLicensePage', () => {
         'Reserved by an administrator: never removed for inactivity',
       ),
     ).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Renewal duration'), {
-      target: { value: '3M' },
-    });
+    choose('Renewal duration', '3 months');
     fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
     await waitFor(() => expect(renew).toHaveBeenCalledWith({ duration: '3M' }));
     await screen.findByText('Renewed.');
     expect(a.getStatus).toHaveBeenCalledTimes(2);
+  });
+
+  // Issue #95: the refusal, the escalation and the outcome of a renewal, within the Active state.
+  describe('ACTIVE: a renewal that was not accepted at once', () => {
+    const UNTIL = 'Your license is unchanged: it ends on 2030-03-20.';
+    const asked = {
+      id: 12,
+      status: 'DIRECTORY_KO' as const,
+      createdAt: '2030-03-09T09:00:00Z',
+      durationCode: '3M',
+      answers: {},
+      trainingAck: false,
+      dirReasonCode: 'CODE_NOT_ALLOWED',
+      dirReason: 'Your eligibility code is not in the list.',
+      canEscalate: true,
+      escalationBlocked: null,
+      escalation: null,
+      failureReason: null,
+      decidedAt: null,
+      decidedBy: null,
+      decisionReason: null,
+    };
+    type Renewal = NonNullable<
+      NonNullable<MeStatus['activeLicense']>['renewalRequest']
+    >;
+    const active = (renewalRequest: Partial<Renewal>) =>
+      status({
+        state: 'ACTIVE',
+        activeLicense: {
+          ...LICENSE,
+          expiresAt: '2030-03-20T09:00:00Z',
+          renewable: true,
+          renewalRequest: {
+            ...asked,
+            outcome: 'REFUSED',
+            ...renewalRequest,
+          },
+        },
+      });
+    const button = (name: string) => screen.queryByRole('button', { name });
+
+    it('refused: the reason, the escalation form, and the license unchanged', async () => {
+      const escalate = jest.fn(async () => ({
+        requestId: 12,
+        outcome: 'PENDING_ADMIN' as const,
+        message: 'Sent.',
+      }));
+      await render(api(active({}), { escalate }));
+      expect(
+        screen.getByText('Your renewal was not accepted automatically'),
+      ).toBeInTheDocument();
+      expect(screen.getByText(asked.dirReason)).toBeInTheDocument();
+      expect(screen.getByText(UNTIL)).toBeInTheDocument();
+      expect(
+        screen.getByText('For support: CODE_NOT_ALLOWED'),
+      ).toBeInTheDocument();
+      expect(button('Renew')).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText(/Organizational unit/), {
+        target: { value: 'Unit A' },
+      });
+      fireEvent.change(screen.getByLabelText(/^Project/), {
+        target: { value: 'Project B' },
+      });
+      fireEvent.change(screen.getByLabelText(/Justification/), {
+        target: { value: 'I still need it for the migration' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Escalate' }));
+      await waitFor(() =>
+        expect(escalate).toHaveBeenCalledWith(12, {
+          orgUnit: 'Unit A',
+          project: 'Project B',
+          reason: 'I still need it for the migration',
+        }),
+      );
+    });
+
+    it('refused for a person the directory no longer has: no escalation', async () => {
+      await render(
+        api(active({ canEscalate: false, escalationBlocked: 'record' })),
+      );
+      expect(button('Escalate')).toBeNull();
+      expect(
+        screen.getByText(/Have your directory record corrected/),
+      ).toBeInTheDocument();
+    });
+
+    it('refused: can be withdrawn', async () => {
+      const withdraw = jest.fn(async () => ({
+        requestId: 12,
+        outcome: 'ABANDONED' as const,
+        message: 'Closed.',
+      }));
+      await render(api(active({}), { withdraw }));
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Withdraw the renewal request' }),
+      );
+      await waitFor(() => expect(withdraw).toHaveBeenCalledWith(12));
+    });
+
+    it('waiting for an administrator: no second attempt', async () => {
+      await render(
+        api(
+          active({
+            outcome: 'PENDING_ADMIN',
+            status: 'PENDING_ADMIN',
+            escalation: {
+              orgUnit: 'Unit A',
+              project: 'Project B',
+              reason: 'Still needed',
+            },
+          }),
+        ),
+      );
+      expect(
+        screen.getByText('Your renewal is waiting for an administrator'),
+      ).toBeInTheDocument();
+      expect(screen.getByText(UNTIL)).toBeInTheDocument();
+      expect(screen.getByText('Still needed')).toBeInTheDocument();
+      expect(button('Renew')).toBeNull();
+      expect(button('Escalate')).toBeNull();
+    });
+
+    it.each([
+      [
+        'REJECTED' as const,
+        'An administrator rejected your renewal',
+        { decidedBy: 'alice@example.com', decisionReason: 'Not this year' },
+        ['alice@example.com: Not this year'],
+      ],
+      [
+        'EXPIRED' as const,
+        'No administrator decided on your renewal in time',
+        {},
+        [],
+      ],
+    ])(
+      '%s: the outcome, the license unchanged',
+      async (outcome, title, decided, also) => {
+        await render(api(active({ outcome, status: outcome, ...decided })));
+        for (const text of [title, UNTIL, ...also])
+          expect(screen.getByText(text)).toBeInTheDocument();
+        expect(button('Renew')).toBeInTheDocument();
+      },
+    );
+
+    it('approved: who approved it', async () => {
+      await render(
+        api(
+          active({
+            outcome: 'APPROVED',
+            status: 'ASSIGNED',
+            decidedBy: 'alice@example.com',
+          }),
+        ),
+      );
+      expect(
+        screen.getByText(
+          'Your renewal was approved by alice@example.com: your license now ends on 2030-03-20.',
+        ),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    ['OK', 'Present', /There is nothing to do\./],
+    [
+      'MISSING',
+      'Missing',
+      /does not have all the access.*Contact support to have it granted\./,
+    ],
+    ['UNKNOWN', 'Unknown', /could not be checked.*try again later/],
+  ] as const)(
+    'project access %s: a plain sentence says what the person can do',
+    async (credentials, chip, sentence) => {
+      await render(
+        api(
+          status({
+            state: 'ACTIVE',
+            activeLicense: { ...LICENSE, credentials },
+          }),
+        ),
+      );
+      expect(screen.getByText(chip)).toBeInTheDocument();
+      expect(screen.getByText(sentence)).toBeInTheDocument();
+    },
+  );
+
+  it('project access not managed by the portal: claims nothing about the access', async () => {
+    await render(
+      api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: {
+            ...LICENSE,
+            credentials: 'OK',
+            credentialsManaged: false,
+          },
+        }),
+      ),
+    );
+    expect(screen.getByText('Not checked')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /This portal does not manage the project access.*contact support\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Present')).not.toBeInTheDocument();
+    expect(screen.queryByText(/has the access/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['CREDENTIALS', 'Project access'],
+    ['NOTIFICATION', 'Confirmation notification'],
+    ['SOMETHING_NEW', 'SOMETHING_NEW'],
+  ])('BUFFERED: the failing stage %s reads %s', async (stage, label) => {
+    await render(
+      api(
+        status({
+          state: 'BUFFERED',
+          buffer: {
+            stage,
+            attempts: 1,
+            createdAt: '2030-03-10T08:00:00Z',
+            position: 1,
+            total: 1,
+          },
+        }),
+      ),
+    );
+    const frame = within(
+      screen.getByRole('region', { name: 'Your request is being completed' }),
+    );
+    expect(frame.getByText(label)).toBeInTheDocument();
+  });
+
+  it('a duration no longer offered keeps its code', async () => {
+    await render(
+      api(
+        status({
+          state: 'PENDING_ADMIN',
+          request: {
+            id: 1,
+            status: 'PENDING_ADMIN',
+            createdAt: '2030-03-09T08:00:00Z',
+            durationCode: '2Y',
+            answers: {},
+            trainingAck: true,
+            dirReasonCode: null,
+            dirReason: null,
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    expect(screen.getByText('2Y')).toBeInTheDocument();
+  });
+
+  it('shows the labels of durations and questions, never their raw codes', async () => {
+    await render(
+      api(
+        status({
+          state: 'PENDING_ADMIN',
+          form: {
+            ...status().form,
+            questions: [
+              {
+                id: 'cost-center',
+                label: 'Cost center',
+                type: 'text',
+                required: false,
+              },
+            ],
+          },
+          previousLicenses: [
+            {
+              assignedAt: '2029-10-01T09:00:00Z',
+              endedAt: '2029-12-30T09:00:00Z',
+              durationCode: '3M',
+              endReason: 'EXPIRED',
+            },
+          ],
+          request: {
+            id: 5,
+            status: 'PENDING_ADMIN',
+            createdAt: '2030-03-08T09:00:00Z',
+            durationCode: '1M',
+            answers: { 'cost-center': 'R&D', retired: 'kept' },
+            trainingAck: true,
+            dirReasonCode: null,
+            dirReason: null,
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    const frame = within(
+      screen.getByRole('region', { name: 'Waiting for an administrator' }),
+    );
+    expect(frame.getByText('1 month')).toBeInTheDocument();
+    expect(frame.getByText('Cost center')).toBeInTheDocument();
+    // A question no longer configured keeps its id: nothing else names it.
+    expect(frame.getByText('retired')).toBeInTheDocument();
+    expect(screen.queryByText('1M')).toBeNull();
+    expect(screen.queryByText('cost-center')).toBeNull();
+    const history = screen.getByRole('grid', { name: 'Previous licenses' });
+    expect(history).toHaveTextContent('3 months');
+    expect(history).not.toHaveTextContent('3M');
+  });
+
+  // The library's `Select` only prints "(Required)": the plugin checks the choice itself.
+  describe('required fields', () => {
+    const team = {
+      id: 'team',
+      label: 'Team',
+      type: 'select',
+      required: true,
+      options: ['Data', 'Web'],
+    } as const;
+    const project = {
+      id: 'project',
+      label: 'Project',
+      type: 'text',
+      required: true,
+    } as const;
+    const withQuestions = (...questions: object[]) =>
+      status({ form: { ...status().form, questions } as any });
+    const check = () =>
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Check my eligibility' }),
+      );
+
+    it('a choice left empty is not sent: message at the field, which takes the focus', async () => {
+      const createRequest = jest.fn(async () => ({
+        requestId: 5,
+        outcome: 'DRAFT' as const,
+        message: 'Validated.',
+      }));
+      await render(api(withQuestions(team), { createRequest }));
+      check();
+      await waitFor(() => expect(select('Team')).toHaveFocus());
+      expect(select('Team')).toHaveAccessibleDescription(/Choose an answer\./);
+      expect(screen.getByText('Choose an answer.')).toBeInTheDocument();
+      expect(createRequest).not.toHaveBeenCalled();
+      choose('Team', 'Web');
+      expect(screen.queryByText('Choose an answer.')).toBeNull();
+      check();
+      await screen.findByText('Validated.');
+      expect(createRequest).toHaveBeenCalledWith({
+        trainingAck: false,
+        duration: '1M',
+        answers: { team: 'Web' },
+      });
+    });
+
+    it.each([
+      ['text first', [project, team]],
+      ['choice first', [team, project]],
+    ])('the first field in error takes the focus (%s)', async (_, order) => {
+      const a = api(withQuestions(...order));
+      await render(a);
+      check();
+      const first = () =>
+        order[0] === team ? select('Team') : screen.getByLabelText(/^Project/);
+      await waitFor(() => expect(first()).toHaveFocus());
+      expect(screen.getByText('Choose an answer.')).toBeInTheDocument();
+      expect(a.createRequest).not.toHaveBeenCalled();
+    });
+
+    it('an optional choice left empty does not block', async () => {
+      const createRequest = jest.fn(async () => ({
+        requestId: 5,
+        outcome: 'DRAFT' as const,
+        message: 'Validated.',
+      }));
+      await render(
+        api(withQuestions({ ...team, required: false }), { createRequest }),
+      );
+      check();
+      await screen.findByText('Validated.');
+    });
+
+    it('a duration no longer offered is not sent with a renewal', async () => {
+      const a = api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: {
+            ...LICENSE,
+            durationCode: '12M',
+            renewable: true,
+          },
+        }),
+      );
+      await render(a);
+      fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
+      await waitFor(() => expect(select('Renewal duration')).toHaveFocus());
+      expect(screen.getByText('Choose an answer.')).toBeInTheDocument();
+      expect(a.renew).not.toHaveBeenCalled();
+    });
+
+    it('an escalation without a justification is not sent', async () => {
+      const a = api(
+        status({
+          state: 'DIRECTORY_KO',
+          request: {
+            id: 5,
+            status: 'DIRECTORY_KO',
+            createdAt: '2030-03-10T08:00:00Z',
+            durationCode: '1M',
+            answers: {},
+            trainingAck: false,
+            dirReasonCode: 'CODE_MISSING',
+            dirReason: 'No eligibility code is set on your directory profile.',
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      );
+      await render(a);
+      fireEvent.change(screen.getByLabelText(/^Organizational unit/), {
+        target: { value: 'Platform' },
+      });
+      fireEvent.change(screen.getByLabelText(/^Project/), {
+        target: { value: 'Billing' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Escalate' }));
+      await waitFor(() =>
+        expect(screen.getByLabelText(/^Justification/)).toHaveFocus(),
+      );
+      expect(screen.getByLabelText(/^Justification/)).toBeRequired();
+      expect(a.escalate).not.toHaveBeenCalled();
+    });
   });
 
   it('BUFFERED: stage, attempts, priority position and the wait message', async () => {
@@ -316,7 +773,7 @@ describe('MyLicensePage', () => {
         }),
       ),
     );
-    const table = screen.getByRole('table', { name: 'Past rejections' });
+    const table = screen.getByRole('grid', { name: 'Past rejections' });
     expect(table).toHaveTextContent('Not this quarter');
     expect(table).toHaveTextContent('admin@example.com');
   });
@@ -379,7 +836,9 @@ describe('MyLicensePage', () => {
     expect(
       screen.getByText('Your job code is not in the allowlist.'),
     ).toBeInTheDocument();
-    expect(screen.getByText('CODE_NOT_ALLOWED')).toBeInTheDocument();
+    expect(
+      screen.getByText('For support: CODE_NOT_ALLOWED'),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
     await screen.findByText('Request withdrawn.');
     expect(withdraw).toHaveBeenCalledWith(5);
@@ -416,7 +875,7 @@ describe('MyLicensePage', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('Google did not answer.')).toBeInTheDocument();
     expect(
-      screen.getByRole('table', { name: 'Previous licenses' }),
+      screen.getByRole('grid', { name: 'Previous licenses' }),
     ).toHaveTextContent('Removed outside portal');
   });
 
@@ -484,16 +943,12 @@ describe('MyLicensePage', () => {
       fireEvent.click(
         screen.getByLabelText('I completed the required training'),
       );
-      fireEvent.change(screen.getByLabelText('License duration'), {
-        target: { value: '3M' },
-      });
-      fireEvent.change(screen.getByLabelText('Project'), {
+      choose('License duration', '3 months');
+      fireEvent.change(screen.getByLabelText(/^Project/), {
         target: { value: 'Billing revamp' },
       });
-      fireEvent.change(screen.getByLabelText('IDE'), {
-        target: { value: 'IntelliJ' },
-      });
-      expect(screen.getByLabelText('Project')).toBeRequired();
+      choose('IDE', 'IntelliJ');
+      expect(screen.getByLabelText(/^Project/)).toBeRequired();
       fireEvent.click(check);
       await screen.findByText(
         'The directory validated your request: you can submit it.',
@@ -600,7 +1055,7 @@ describe('MyLicensePage', () => {
         screen.queryByRole('button', { name: 'Submit my request' }),
       ).not.toBeInTheDocument();
       expect(screen.queryByText(/validated your request/)).toBeNull();
-      expect(screen.getByLabelText('License duration')).toHaveValue('3M');
+      expect(select('License duration')).toHaveTextContent('3 months');
       expect(screen.getByRole('button', { name: 'Withdraw' })).toBeEnabled();
       fireEvent.click(
         screen.getByRole('button', { name: 'Check my eligibility' }),
@@ -671,7 +1126,9 @@ describe('MyLicensePage', () => {
       message: 'You are #2 on the waiting list.',
     });
     const notice = await screen.findByText('You are #2 on the waiting list.');
-    await waitFor(() => expect(notice).toHaveFocus());
+    await waitFor(() =>
+      expect(notice.closest('[role="status"]')).toHaveFocus(),
+    );
     expect(screen.getByRole('button', { name: 'Withdraw' })).toBeEnabled();
   });
 
@@ -702,7 +1159,151 @@ describe('MyLicensePage', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Withdraw' }));
     const alert = await screen.findByText(/The action failed \(CONFLICT\)/);
-    await waitFor(() => expect(alert).toHaveFocus());
+    await waitFor(() => expect(alert.closest('[role="alert"]')).toHaveFocus());
+  });
+
+  const validated = () =>
+    status({
+      request: {
+        id: 5,
+        status: 'DRAFT',
+        createdAt: '2030-03-10T08:00:00Z',
+        durationCode: '1M',
+        answers: {},
+        trainingAck: false,
+        dirReasonCode: null,
+        dirReason: null,
+        dirOutcome: 'OK',
+        dirValidUntil: '2030-03-10T09:30:00Z',
+        escalation: null,
+        failureReason: null,
+      },
+    });
+  const failing = (failure: Error, then?: () => Promise<MeStatus>) => {
+    let called = false;
+    return api(validated(), {
+      getStatus: jest.fn(async () => (called && then ? then() : validated())),
+      submit: jest.fn(async () => {
+        called = true;
+        throw failure;
+      }),
+    });
+  };
+  const submitDraft = async () =>
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Submit my request' }),
+    );
+
+  it.each([
+    new GcaApiError('HTTP_503', 'Service Unavailable', 503),
+    new GcaApiError('INTERNAL', 'Internal error', 500),
+    new GcaApiError('NETWORK', 'Failed to fetch'),
+  ])(
+    'says it does not know after %s, and reads the status again',
+    async failure => {
+      await render(failing(failure));
+      await submitDraft();
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(
+        `We do not know whether your action was done (${failure.code}).`,
+      );
+      await waitFor(() =>
+        expect(alert).toHaveTextContent('what is recorded now'),
+      );
+      expect(document.body).not.toHaveTextContent('The action failed');
+    },
+  );
+
+  it('shows nothing of the old state while the status is read again', async () => {
+    await render(
+      failing(
+        new GcaApiError('NETWORK', 'cut'),
+        () => new Promise<never>(() => {}),
+      ),
+    );
+    await submitDraft();
+    expect(
+      await screen.findByText('Reading your license status again…'),
+    ).toHaveAttribute('aria-busy', 'true');
+    expect(
+      screen.queryByRole('button', { name: 'Submit my request' }),
+    ).toBeNull();
+  });
+
+  it('keeps saying it does not know when the status cannot be read again', async () => {
+    await render(
+      failing(new GcaApiError('NETWORK', 'cut'), async () => {
+        throw new GcaApiError('NETWORK', 'Failed to fetch');
+      }),
+    );
+    await submitDraft();
+    await screen.findByRole('button', { name: 'Retry' });
+    expect(document.body).toHaveTextContent(
+      'We do not know whether your action was done',
+    );
+    expect(document.body).toHaveTextContent('It could not be read again');
+  });
+
+  it('DIRECTORY_KO: no escalation when the server rules it out, a new check instead', async () => {
+    await render(
+      api(
+        status({
+          state: 'DIRECTORY_KO',
+          request: {
+            id: 5,
+            status: 'DIRECTORY_KO',
+            createdAt: '2030-03-10T08:00:00Z',
+            durationCode: '1M',
+            answers: {},
+            trainingAck: false,
+            dirReasonCode: 'CODE_NOT_ALLOWED',
+            dirReason: 'Your account status is inactive.',
+            canEscalate: false,
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    expect(
+      screen.getByText(/Have your directory record corrected/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Escalate' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Withdraw' }),
+    ).toBeInTheDocument();
+  });
+
+  it('DIRECTORY_KO: a check that cannot be used anymore asks for a new one, not for a corrected record', async () => {
+    await render(
+      api(
+        status({
+          state: 'DIRECTORY_KO',
+          request: {
+            id: 5,
+            status: 'DIRECTORY_KO',
+            createdAt: '2030-03-10T08:00:00Z',
+            durationCode: '1M',
+            answers: {},
+            trainingAck: false,
+            dirReasonCode: 'CODE_NOT_ALLOWED',
+            dirReason: 'Your account status is inactive.',
+            canEscalate: false,
+            escalationBlocked: 'new-check',
+            escalation: null,
+            failureReason: null,
+          },
+        }),
+      ),
+    );
+    expect(
+      screen.getByText(/the last check cannot be used anymore/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/directory record corrected/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Escalate' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Withdraw' }),
+    ).toBeInTheDocument();
   });
 
   it('DIRECTORY_KO: escalates with the organizational unit, the project and the justification', async () => {
@@ -736,13 +1337,13 @@ describe('MyLicensePage', () => {
         { escalate },
       ),
     );
-    fireEvent.change(screen.getByLabelText('Organizational unit'), {
+    fireEvent.change(screen.getByLabelText(/^Organizational unit/), {
       target: { value: 'Platform' },
     });
-    fireEvent.change(screen.getByLabelText('Project'), {
+    fireEvent.change(screen.getByLabelText(/^Project/), {
       target: { value: 'Billing revamp' },
     });
-    const reason = screen.getByLabelText('Justification');
+    const reason = screen.getByLabelText(/^Justification/);
     expect(reason).toHaveAttribute('minLength', '10');
     expect(reason).toHaveAttribute('maxLength', '1000');
     fireEvent.change(reason, {
@@ -789,8 +1390,8 @@ describe('MyLicensePage', () => {
         { createRequest },
       ),
     );
-    expect(screen.getByLabelText('Project')).toHaveValue('Billing revamp');
-    expect(screen.getByLabelText('License duration')).toHaveValue('3M');
+    expect(screen.getByLabelText(/^Project/)).toHaveValue('Billing revamp');
+    expect(select('License duration')).toHaveTextContent('3 months');
     fireEvent.click(
       screen.getByRole('button', { name: 'Check my eligibility' }),
     );
@@ -800,5 +1401,45 @@ describe('MyLicensePage', () => {
       duration: '3M',
       answers: { project: 'Billing revamp' },
     });
+  });
+
+  // Review of #137: a refusal is not announced in the colour of a success.
+  it.each([
+    ['RENEWED', 'success'],
+    ['DIRECTORY_KO', 'warning'],
+    ['DIRECTORY_UNAVAILABLE', 'warning'],
+    ['QUEUED', 'info'],
+    ['FAILED', 'danger'],
+  ] as const)('shows the answer %s as %s', async (outcome, colour) => {
+    const renew = jest.fn(async () => ({
+      requestId: 5,
+      outcome,
+      message: 'The answer of the server.',
+    }));
+    await render(
+      api(
+        status({
+          state: 'ACTIVE',
+          activeLicense: { ...LICENSE, renewable: true },
+        }),
+        { renew },
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Renew' }));
+    const notice = await screen.findByText('The answer of the server.');
+    expect(notice.closest('[role="status"]')).toHaveAttribute(
+      'data-status',
+      colour,
+    );
+  });
+});
+
+describe('MyLicensePage with an expired session', () => {
+  it('says to sign in again, as the administration does', async () => {
+    await render(api(new GcaApiError('HTTP_401', 'Missing credentials', 401)));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your session has expired: sign in again, then retry (HTTP_401).',
+    );
+    expect(document.body).not.toHaveTextContent('Missing credentials');
   });
 });

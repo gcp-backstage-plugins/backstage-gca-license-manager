@@ -12,6 +12,7 @@ export const GCA_EVENTS = [
   'requestEscalated',
   'requestApproved',
   'requestRejected',
+  'requestExpired',
   'licenseAssigned',
   'queued',
   'buffered',
@@ -25,6 +26,8 @@ export const GCA_EVENTS = [
   'adminNewEscalation',
   'requestFailed',
   'adminAccessRefused',
+  'adminAccessLeftOut',
+  'requestCancelled',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
 
@@ -46,13 +49,21 @@ export interface NotificationVars {
   /** Whom an administrator alert is about, and what they typed to escalate. */
   requester?: string;
   external?: boolean;
+  /** The `policy.accounts` settings that made the requester external or unconfirmed: keys, never values. */
+  externalSettings?: string;
   checkReason?: string;
   orgUnit?: string;
   project?: string;
   comment?: string;
   requestId?: number;
+  /** The request asks to extend a license that is still active; `expiresAt` is its end. */
+  renewal?: boolean;
+  /** The closed request was delayed (recovery buffer), not in the waiting list. */
+  delayed?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
+  /** The license holders an administrator alert is about. */
+  holders?: string[];
   /** The last administrator alert of this kind sent to this address within the hour. */
   lastAlert?: boolean;
 }
@@ -70,14 +81,41 @@ const block = (s?: string) =>
     .map(l => `    ${l}`)
     .join('\n');
 
-function adminEscalation(v: NotificationVars): [string, string[]] {
+/** How many holders one alert names. */
+const HOLDERS_NAMED = 20;
+
+function adminAccessLeftOut(v: NotificationVars): [string, string[]] {
+  const holders = v.holders ?? [];
+  const more = holders.length - HOLDERS_NAMED;
   return [
-    `New Gemini Code Assist request to review: ${inline(v.requester)}`,
+    'Gemini Code Assist: access not given back to license holders',
     [
-      `${inline(v.requester)}${
-        v.external ? ' (external account)' : ''
-      } escalated a Gemini Code Assist license request.`,
+      'These license holders miss an access group and are not added to it: the directory does not confirm them since its last re-check.',
+      ...holders.slice(0, HOLDERS_NAMED).map(h => `    ${inline(h)}`),
+      more > 0
+        ? `and ${more} more (audit action license.access.left_out).`
+        : '',
+      'Have their directory record corrected, or check whether they should keep their license.',
+    ],
+  ];
+}
+
+function adminEscalation(v: NotificationVars): [string, string[]] {
+  const who = `${inline(v.requester)}${
+    v.external ? ' (external account)' : ''
+  }`;
+  return [
+    `New Gemini Code Assist ${
+      v.renewal ? 'renewal' : 'request'
+    } to review: ${inline(v.requester)}`,
+    [
+      v.renewal
+        ? `${who} escalated the renewal of a Gemini Code Assist license, which ends on ${day(
+            v.expiresAt,
+          )}.`
+        : `${who} escalated a Gemini Code Assist license request.`,
       `Why not automatic: ${inline(v.checkReason) || 'Not provided'}`,
+      ...(v.externalSettings ? [`Setting: ${inline(v.externalSettings)}`] : []),
       `Organization unit: ${inline(v.orgUnit) || 'Not provided'}`,
       `Project: ${inline(v.project) || 'Not provided'}`,
       'Reason:',
@@ -102,6 +140,58 @@ function adminAccessRefused(v: NotificationVars): [string, string[]] {
   ];
 }
 
+/** The e-mails to the holder about the renewal of a license; `undefined`: the event has no other wording. */
+function renewal(
+  event: GcaEvent,
+  v: NotificationVars,
+): [string, string[]] | undefined {
+  const unchanged = `Your license is unchanged: it ends on ${day(
+    v.expiresAt,
+  )}.`;
+  switch (event) {
+    case 'requestEscalated':
+      return [
+        'Your Gemini Code Assist renewal is under review',
+        [
+          'Your renewal was sent to the license administrators with your justification.',
+          unchanged,
+          'You will receive an e-mail when they decide.',
+        ],
+      ];
+    case 'requestApproved':
+      return [
+        'Your Gemini Code Assist renewal is approved',
+        [
+          `Your renewal was approved${v.actor ? ` by ${v.actor}` : ''}.`,
+          `Your license now ends on ${day(v.expiresAt)}.`,
+        ],
+      ];
+    case 'requestRejected':
+      return [
+        'Your Gemini Code Assist renewal was rejected',
+        [
+          `Your renewal was rejected${v.actor ? ` by ${v.actor}` : ''}.`,
+          `Reason: ${v.reason ?? ''}`,
+          unchanged,
+        ],
+      ];
+    case 'requestExpired':
+      return [
+        'Your Gemini Code Assist renewal request expired',
+        [
+          'No administrator decided on your renewal request in time.',
+          unchanged,
+        ],
+      ];
+    case 'removedSubscription': {
+      const [subject, lines] = body(event, v);
+      return [subject, [...lines, 'Your renewal request is closed.']];
+    }
+    default:
+      return undefined;
+  }
+}
+
 /** A request a job ended as FAILED; the technical error itself is for the logs, never e-mailed. */
 function requestFailed(v: NotificationVars): [string, string[]] {
   if (v.requester === undefined)
@@ -124,7 +214,7 @@ function requestFailed(v: NotificationVars): [string, string[]] {
         v.stage
           ? ` (step: ${
               v.stage === 'CREDENTIALS'
-                ? 'cloud credentials'
+                ? 'project access'
                 : 'license assignment'
             })`
           : ''
@@ -150,7 +240,7 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         [
           `Your request was approved${v.actor ? ` by ${v.actor}` : ''}.`,
           v.queuePosition
-            ? `The license pool is full: you are #${v.queuePosition} in the waiting list.`
+            ? `No license can be assigned yet: you are #${v.queuePosition} in the waiting list.`
             : 'The license is being assigned.',
         ],
       ];
@@ -160,6 +250,15 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         [
           `Your request was rejected${v.actor ? ` by ${v.actor}` : ''}.`,
           `Reason: ${v.reason ?? ''}`,
+          'You can submit a new request from the portal.',
+        ],
+      ];
+    case 'requestExpired':
+      return [
+        'Your Gemini Code Assist request expired',
+        [
+          `No administrator decided on your request of ${day(v.at)} in time.`,
+          'It is closed: nothing was granted.',
           'You can submit a new request from the portal.',
         ],
       ];
@@ -200,9 +299,7 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
         'Your Gemini Code Assist request is delayed',
         [
           `Google did not answer in time (${
-            v.stage === 'CREDENTIALS'
-              ? 'cloud credentials'
-              : 'license assignment'
+            v.stage === 'CREDENTIALS' ? 'project access' : 'license assignment'
           }). Your request keeps its seat and is retried automatically.`,
         ],
       ];
@@ -248,12 +345,27 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
           v.reason ? `Reason: ${v.reason}` : '',
         ],
       ];
+    case 'requestCancelled':
+      return [
+        'Your Gemini Code Assist request was closed',
+        [
+          `${v.actor ?? 'An administrator'} ${
+            v.delayed
+              ? 'closed your delayed request'
+              : 'removed your request from the waiting list'
+          }.`,
+          `Reason: ${v.reason ?? ''}`,
+          'You can submit a new request from the portal.',
+        ],
+      ];
     case 'requestFailed':
       return requestFailed(v);
     case 'adminNewEscalation':
       return adminEscalation(v);
     case 'adminAccessRefused':
       return adminAccessRefused(v);
+    case 'adminAccessLeftOut':
+      return adminAccessLeftOut(v);
     case 'removedSubscription':
       return [
         'Your Gemini Code Assist license was not renewed: you are in the waiting list',
@@ -273,7 +385,8 @@ export function renderNotification(
   vars: NotificationVars,
   links: { userGuide: string; adminGuide?: string },
 ): { subject: string; text: string } {
-  const [subject, lines] = body(event, vars);
+  const [subject, lines] =
+    (vars.renewal && renewal(event, vars)) || body(event, vars);
   if (vars.lastAlert)
     lines.push(
       'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',

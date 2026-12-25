@@ -15,7 +15,11 @@
 import { PRIORITY_BUFFERED } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { Knex } from 'knex';
-import type { FulfilmentService } from '../service/fulfilment';
+import {
+  FulfilmentService,
+  RequestClaimError,
+  UnknownDurationError,
+} from '../service/fulfilment';
 import { errorText } from '../service/logText';
 import type { RequestService } from '../service/requests';
 import { accessRefusedError, noCodeWarning } from './queue';
@@ -70,6 +74,9 @@ export function createBufferRetryJob(opts: {
         if (check.result !== 'ready') {
           // Refused: closed. Otherwise kept as it is, no attempt counted.
           if (check.result === 'refused') add('refused');
+          else if (check.result === 'licensed') add('ASSIGNED');
+          else if (check.result === 'unasked') add('keptGoogleUnread');
+          else if (check.result === 'unrecorded') add('keptUnrecorded');
           else if (check.result === 'no-code') add('keptNoEligibilityCode');
           else add('unchecked');
           continue;
@@ -96,6 +103,18 @@ export function createBufferRetryJob(opts: {
         await opts.requests.afterFulfilment(e.user_email, res, {});
         add(res.outcome);
       } catch (err) {
+        if (err instanceof UnknownDurationError) {
+          opts.logger.warn(
+            `request ${e.request_id} is kept: ${err.message}, and Google may license its user (policy.durations)`,
+          );
+          add('keptUnrecorded');
+          continue;
+        }
+        // Taken by another worker: nothing was done for it, and nothing is counted against it.
+        if (err instanceof RequestClaimError) {
+          add('busy');
+          continue;
+        }
         // One entry never stops the others (oracle: jobs.go:83-87).
         opts.logger.error(
           `buffer retry of request ${e.request_id}: ${errorText(err)}`,

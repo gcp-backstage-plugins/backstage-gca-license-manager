@@ -122,3 +122,33 @@ describe('notification templates', () => {
     expect(text).not.toMatch(/User guide/);
   });
 });
+
+it('names the access stage "project access" in the e-mails, never credentials', () => {
+  const vars = { email: 'jane.doe@example.com', at, stage: 'CREDENTIALS' };
+  for (const [event, more] of [
+    ['buffered', {}],
+    ['requestFailed', { requester: 'john.roe@example.com', requestId: 7 }],
+  ] as const) {
+    const { text } = renderNotification(
+      event,
+      { ...vars, ...more },
+      { userGuide: '' },
+    );
+    expect(text).toContain('project access');
+    expect(text).not.toMatch(/credentials/i);
+  }
+});
+
+describe('the alert about holders left out of the access groups', () => {
+  it('names them, at most twenty, and counts the others', () => {
+    const holders = Array.from({ length: 23 }, (_, i) => `h${i}@example.com`);
+    const r = renderNotification(
+      'adminAccessLeftOut',
+      { email: 'a@example.com', at, toAdmin: true, holders },
+      { userGuide: '' },
+    );
+    expect(r.text).toContain('h19@example.com');
+    expect(r.text).not.toContain('h20@example.com');
+    expect(r.text).toContain('and 3 more');
+  });
+});

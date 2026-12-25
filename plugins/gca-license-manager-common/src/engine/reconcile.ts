@@ -57,13 +57,17 @@ export interface CredentialsReconcileInput {
   licensedInDb: ReadonlySet<string>;
   licensedInGoogle: ReadonlySet<string>;
   inFlight: ReadonlySet<string>;
+  /** Principals who are not in every target group: a licensed one is granted the roles they miss. */
+  partial?: ReadonlySet<string>;
+  /** Holders never given the roles (`access_withheld`); what they have already is left to them. */
+  withheld?: ReadonlySet<string>;
   /** `credentials.reconcileMaxChangesPerRun`: the rest is done by the next run. */
   maxChanges: number;
 }
 
 /**
  * A member with no license anywhere (database, Google, in flight) loses the roles; a user licensed both in the
- * database and in Google but missing from the groups gets them back. A GOOGLE_ONLY user keeps them until an admin
+ * database and in Google but missing from a group gets them back. A GOOGLE_ONLY user keeps them until an admin
  * decides; owners and managers are never touched (spec §7.3).
  */
 export function planCredentialsReconcile(input: CredentialsReconcileInput): {
@@ -82,7 +86,12 @@ export function planCredentialsReconcile(input: CredentialsReconcileInput): {
     .map(p => p.email)
     .sort();
   const grant = [...input.licensedInDb]
-    .filter(e => input.licensedInGoogle.has(e) && !members.has(e))
+    .filter(
+      e =>
+        input.licensedInGoogle.has(e) &&
+        (!members.has(e) || input.partial?.has(e)) &&
+        !input.withheld?.has(e),
+    )
     .sort();
   const cap = Math.max(0, input.maxChanges);
   return { revoke: revoke.slice(0, cap), grant: grant.slice(0, cap) };

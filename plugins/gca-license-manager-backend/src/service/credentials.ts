@@ -22,11 +22,50 @@ function strongest(roles: readonly string[]): Role {
   return 'MEMBER';
 }
 
+/** A provider whose access is made of several memberships, each of which can be missing on its own. */
+export interface MembershipLister {
+  /** Every group read once. */
+  listMemberships(): Promise<{
+    principals: Awaited<ReturnType<GcaCredentialsProvider['listPrincipals']>>;
+    /** For each principal of some groups only: the write that adds them to the others, and to those alone. */
+    partial: ReadonlyMap<string, () => Promise<void>>;
+  }>;
+}
+
 /** Adds the user to every target group, removes from every one. */
 export function createGroupsCredentials(
   client: CloudIdentityGroupsClient,
   groups: string[],
-): GcaCredentialsProvider & EntitlementLister {
+): GcaCredentialsProvider & EntitlementLister & MembershipLister {
+  // The strongest role of each principal over the target groups: the reconciliation never removes an OWNER or a
+  // MANAGER (spec §7.3). Roles from gcp-core `listMembers` (`memberships.list`, roles OWNER / MANAGER / MEMBER).
+  async function listMemberships() {
+    const roles = new Map<string, Role>();
+    const members: Array<[string, Set<string>]> = [];
+    for (const g of groups) {
+      const inGroup = new Set<string>();
+      for (const m of await client.listMembers(g)) {
+        const email = m.email.toLowerCase();
+        const role = strongest(m.roles);
+        const prev = roles.get(email);
+        if (!prev || RANK[role] > RANK[prev]) roles.set(email, role);
+        inGroup.add(email);
+      }
+      members.push([g, inGroup]);
+    }
+    const partial = new Map<string, () => Promise<void>>();
+    for (const email of roles.keys()) {
+      const missing = members.filter(([, m]) => !m.has(email)).map(([g]) => g);
+      if (missing.length > 0)
+        partial.set(email, async () => {
+          for (const g of missing) await client.addMember(g, email);
+        });
+    }
+    return {
+      principals: [...roles].map(([email, role]) => ({ email, role })),
+      partial,
+    };
+  }
   return {
     id: 'cloud-identity-groups',
     // Who is in every target group: a member of only some of them lacks part of the access.
@@ -48,18 +87,9 @@ export function createGroupsCredentials(
     async revokeAccess(email) {
       for (const g of groups) await client.removeMember(g, email);
     },
-    // The strongest role of each principal over the target groups: the reconciliation never removes an OWNER or a
-    // MANAGER (spec §7.3). Roles from gcp-core `listMembers` (`memberships.list`, roles OWNER / MANAGER / MEMBER).
+    listMemberships,
     async listPrincipals() {
-      const out = new Map<string, Role>();
-      for (const g of groups)
-        for (const m of await client.listMembers(g)) {
-          const email = m.email.toLowerCase();
-          const role = strongest(m.roles);
-          const prev = out.get(email);
-          if (!prev || RANK[role] > RANK[prev]) out.set(email, role);
-        }
-      return [...out].map(([email, role]) => ({ email, role }));
+      return (await listMemberships()).principals;
     },
   };
 }
