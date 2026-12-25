@@ -23,6 +23,7 @@ export const SOURCE_WORDS: Record<EntrySource, string> = {
 
 export const WAITING_WORDS: Record<WaitingFor, string> = {
   seat: 'A free seat',
+  'account-gone': 'Held: the directory no longer confirms the account',
   'check-failed': 'A directory check that does not succeed',
   'not-in-catalog': 'Not found in the catalog',
   'no-code': 'No eligibility code is allowed yet',
@@ -47,6 +48,7 @@ export function toldBy(shadowMode: boolean, closeEmail: boolean): string {
 
 export const DELAYED_WORDS: Record<DelayedFor, string> = {
   'next-retry': 'The next automatic retry',
+  'account-gone': 'Held: the directory no longer confirms the account',
   'google-refused': 'Google refused the license manager',
   'not-in-catalog': 'Not found in the catalog',
   'no-code': 'No eligibility code is allowed yet',

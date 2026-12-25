@@ -95,6 +95,8 @@ export function createQueueJob(opts: {
     /** Entries whose check failed in this run, recorded at its end if the directory answered. */
     const failedNow = new Set<number>();
     const noCode = new Set<number>();
+    /** Entries held in this run: the directory no longer confirms the account. Entry id to request id. */
+    const gone = new Map<number, number>();
     const busy = new Set<number>();
     /** Entries whose license cannot be recorded (#145): kept, and nobody waits behind them. */
     const unrecordable = new Set<number>();
@@ -142,7 +144,12 @@ export function createQueueJob(opts: {
         answered = true;
         held.clear();
       }
-      if (res.result === 'unchecked') {
+      if (res.result === 'held') {
+        // Recorded already: retried with those that cannot be checked, and nobody waits behind it.
+        broken.set(entry.id, entry.requestId);
+        gone.set(entry.id, entry.requestId);
+        await tried(entry.id, new Date());
+      } else if (res.result === 'unchecked') {
         broken.set(entry.id, entry.requestId);
         failedNow.add(entry.id);
         if (!res.answered) silent++;
@@ -238,7 +245,9 @@ export function createQueueJob(opts: {
     }
     silent = 0;
 
-    for (let i = 0; i < QUEUE_BATCH; i++) {
+    // A request held takes no place in the batch: those behind it are served in the same run.
+    let batch = QUEUE_BATCH;
+    for (let i = 0; i < batch; i++) {
       if (!answered && silent >= QUEUE_SILENCE_LIMIT) {
         if (!(await askSomeoneElse())) break;
       }
@@ -281,6 +290,8 @@ export function createQueueJob(opts: {
       }
       const passes = rows.slice(0, at).some(e => broken.has(e.id));
       const res = await check(head);
+      if (res.result === 'held' && batch < QUEUE_BATCH + QUEUE_RETRY_BOUND)
+        batch++;
       if (res.result !== 'ready') continue;
       // Ready without a lookup: it passes a broken one only if the directory answers, for it at least.
       if (passes && !answered) {
@@ -366,7 +377,14 @@ export function createQueueJob(opts: {
       ...(recorded > 0 ? { recorded } : {}),
       ...(left !== undefined ? { waiting: left } : {}),
       // For the administrators (job_runs): request ids, never an address.
-      ...(broken.size > 0 ? { checkFailed: [...broken.values()] } : {}),
+      ...(broken.size > gone.size
+        ? {
+            checkFailed: [...broken]
+              .filter(([id]) => !gone.has(id))
+              .map(([, requestId]) => requestId),
+          }
+        : {}),
+      ...(gone.size > 0 ? { held: [...gone.values()] } : {}),
       ...(noCode.size > 0 ? { keptNoEligibilityCode: noCode.size } : {}),
     };
     if (refusedBy)

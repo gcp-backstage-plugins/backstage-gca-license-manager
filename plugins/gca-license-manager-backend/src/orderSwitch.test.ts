@@ -1123,17 +1123,15 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       expect(await s.members()).toContain(OTHER);
     });
 
-    it('and asks again later when the directory does not answer', async () => {
+    it('and keeps the place while the directory does not answer', async () => {
       const s = await replaced();
       s.directory.noCode.delete(OTHER);
       s.directory.down = true;
       await serve(s);
-      expect(await s.records(OTHER)).toMatchObject([
-        { access_withheld: true, access_unanswered: true },
-      ]);
+      expect(await s.records(OTHER)).toEqual([]);
       expect(await s.members()).not.toContain(OTHER);
       s.directory.down = false;
-      await s.run('subscription-refresh');
+      await s.run('queue');
       expect(await s.records(OTHER)).toMatchObject([
         { access_withheld: false },
       ]);

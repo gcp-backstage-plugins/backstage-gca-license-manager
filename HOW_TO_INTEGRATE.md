@@ -710,7 +710,7 @@ directory re-check, never the directory value. The account type of an escalated 
 approvals API) is what its check found; a request that no check judged is read from its address, by the suffix and the patterns.
 
 **After a change of these settings**, requests already waiting are served as they were checked, like a removed
-eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
+eligibility code (only their account is looked up again, see [Checked again before serving](#checked-again-before-serving)). Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
 removed, and reserved licenses are not re-checked. `subscription-refresh` asks the directory again before it puts a
 holder flagged `INELIGIBLE` back in a target group (at most 20 people a run, not in shadow mode): see
 [Access given back](#access-given-back). A request validated but not yet submitted, whose address a pattern
@@ -837,7 +837,8 @@ or inactive.
   waiting); `BUFFERED` (Google did not answer: retried); `FAILED`; or `PROCESSING` (_Approved, being processed_: the
   decision is recorded and the next `buffer-retry` run grants the license, so keep that job enabled). The requester
   gets `licenseAssigned` when the license is active at once, else `requestApproved` then `licenseAssigned`. An approved
-  request is not checked against the eligibility rules again.
+  request is not checked against the eligibility rules again, but its account is looked up again before a later run
+  serves it ([Checked again before serving](#checked-again-before-serving)).
 - The approval replaces the eligibility check, not the existence of the account: the directory is asked once, for
   external people too. It answers `409` for an account the directory does not know or names inactive (neither in
   gcp-core's `catalog` mode, where nothing proves a departure), and `503` while the directory is unavailable: the request
@@ -911,14 +912,41 @@ without checks until they are replaced.
 Every administration view with an *Export CSV* button has a *CSV separator* choice (comma or semicolon). The browser
 remembers it, and the four views use the same one.
 
+### Checked again before serving
+
+A request accepted automatically or approved by an administrator can wait for days. Just before it is served, by the
+`queue` or `buffer-retry` job, _Retry now_, or a run that resumes an approval, the directory is asked again, whatever
+it answered earlier:
+
+| The directory now says | The request |
+|---|---|
+| The account is there and not inactive (any code, any rule) | is served |
+| Inactive, or not found (`http`, `ldap`, `google-workspace`, your module) | is **held** |
+| `catalog` mode: not found, or a label saying inactive | is served: the catalog proves no departure |
+| No answer | keeps its place, and is asked again at the next run |
+
+A **held** request gets no license and keeps no seat. It stays in the waiting list (an approval not yet processed moves
+there) or in the delayed requests, shown as _Held: the directory no longer confirms the account_ (`waitingFor:
+account-gone`), and those behind it are served. The administrators are e-mailed once per request (`adminRequestHeld`,
+audit `request.hold`). It is released:
+
+- by the directory: once it confirms the account again (record corrected), a later run serves it in its place;
+- by an administrator (`gca.admin.queue.manage`): _Remove_ in the waiting list, or _Abandon_ in the delayed requests;
+- by the person: they leave the waiting list.
+
+No administrator can give it a license while the directory refuses. When Google already licenses the person, the
+license is recorded without the group access, as for a removal. A `queue` run retries 200 held or unchecked requests at
+most, a `buffer-retry` run asks about 200 delayed ones at most and none after five in a row without an answer. In
+shadow mode nothing is served and nobody is asked.
+
 ### The waiting list
 
 The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
 
 - `GET /api/gca-license-manager/v1/admin/queue` lists the waiting requests in the order they are served. `position` is
   the one the user reads; `servingPosition` counts only those that can be served now, `null` for a request passed over
-  (and in shadow mode, where nobody is served). `waitingFor` says why: `seat`, `check-failed`, `not-in-catalog`,
-  `no-code`, `google-refused` (it keeps its turn) or `shadow-mode`. Paging: `limit` (50 by default, at most 200) and
+  (and in shadow mode, where nobody is served). `waitingFor` says why: `seat`, `account-gone` (held), `check-failed`,
+  `not-in-catalog`, `no-code`, `google-refused` (it keeps its turn) or `shadow-mode`. Paging: `limit` (50 by default, at most 200) and
   `offset`. Filters: `waitingFor`, `priorityClass` (`normal`, `delayed`, `rollover`, `admin-reservation`) and `source`
   (`portal`, `imported`, `admin`, `subscription-change`). There is no search by e-mail, which would put an address in a
   URL.
@@ -964,7 +992,8 @@ The administration page has a _Delayed requests_ view for `gca.admin.queue.manag
 
 - `GET /api/gca-license-manager/v1/admin/buffer` lists the delayed requests in the order they are retried, then the
   abandoned ones, the latest first: `stage`, `attempts` and `maxAttempts` (`policy.bufferMaxAttempts`), `lastError`,
-  dates, and `waitingFor` (`next-retry`, `google-refused`, `not-in-catalog`, `no-code`, `shadow-mode`). Filters:
+  dates, and `waitingFor` (`next-retry`, `account-gone`, `google-refused`, `not-in-catalog`, `no-code`, `shadow-mode`).
+  Filters:
   `state` (`PENDING`, `ABANDONED`) and `stage` (`CREDENTIALS`, `LICENSE`). `GET .../v1/admin/buffer.csv` gives every
   matching row, separated by `,` or with `delimiter=;`; each export is audited (`buffer.export`).
 - Both CSV files hold every matching row, without paging, and are built in memory. Abandoned requests stay in the list,

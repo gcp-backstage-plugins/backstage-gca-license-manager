@@ -27,6 +27,7 @@ export const GCA_EVENTS = [
   'requestFailed',
   'adminAccessRefused',
   'adminAccessLeftOut',
+  'adminRequestHeld',
   'requestCancelled',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
@@ -80,6 +81,18 @@ const block = (s?: string) =>
     .split(/\r\n|\r|\n|\u2028|\u2029/)
     .map(l => `    ${l}`)
     .join('\n');
+
+function adminRequestHeld(v: NotificationVars): [string, string[]] {
+  return [
+    `Gemini Code Assist: request held, ${inline(v.requester)}`,
+    [
+      `Request #${v.requestId ?? '?'} of ${inline(
+        v.requester,
+      )} was accepted earlier, and the directory no longer knows the account or names it inactive: no license is given.`,
+      'It is served once the directory confirms the account again. Else remove it (Waiting list) or abandon it (Delayed requests).',
+    ],
+  ];
+}
 
 /** How many holders one alert names. */
 const HOLDERS_NAMED = 20;
@@ -366,6 +379,8 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
       return adminAccessRefused(v);
     case 'adminAccessLeftOut':
       return adminAccessLeftOut(v);
+    case 'adminRequestHeld':
+      return adminRequestHeld(v);
     case 'removedSubscription':
       return [
         'Your Gemini Code Assist license was not renewed: you are in the waiting list',

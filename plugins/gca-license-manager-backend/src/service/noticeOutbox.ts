@@ -261,6 +261,8 @@ export class NoticeOutbox {
       .whereIn('r.status', ['QUEUED', 'BUFFERED'])
       // Not the reservations a change of order carries over.
       .whereNot('r.origin', 'MIGRATION')
+      // Held: nothing to announce until it is confirmed again.
+      .whereNull('r.held_at')
       .where('r.decided_at', '>=', this.since())
       .whereNotExists(
         knex('notification_outbox as o')

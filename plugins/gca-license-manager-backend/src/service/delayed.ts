@@ -54,6 +54,8 @@ const REFUSED_BY_GOOGLE =
 
 /** Why *Retry now* tried nothing. */
 function keptMessage(check: Recheck): string {
+  if (check.result === 'held')
+    return 'The directory does not know this account, or names it inactive: the request is held, and is served if the directory confirms the account again. Abandon it otherwise.';
   if (check.result === 'no-code')
     return 'No eligibility code is allowed yet: the request is kept and nothing was tried.';
   if (check.result === 'unasked')

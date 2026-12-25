@@ -353,12 +353,16 @@ export class FulfilmentService {
   private async claimIn(
     db: Knex,
     requestId: number,
-    { from = FULFILLABLE, held }: SubmitOptions,
+    { from = FULFILLABLE, held, knownLicensed }: SubmitOptions,
   ): Promise<RequestRow | undefined> {
     const now = this.now();
     const rows: RequestRow[] = await db('license_requests')
       .where({ id: requestId })
       .whereIn('status', from)
+      // A held request is given nothing: only a license Google already gave is recorded.
+      .modify(q => {
+        if (!knownLicensed) void q.whereNull('held_at');
+      })
       .where(q =>
         q
           .where(w => w.where({ status: 'DRAFT', dir_outcome: 'OK' }))

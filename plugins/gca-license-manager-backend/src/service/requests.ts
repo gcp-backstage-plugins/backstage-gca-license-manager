@@ -31,6 +31,7 @@ import {
   stepsFor,
   userState,
   validateAnswers,
+  PRIORITY_NORMAL,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
@@ -72,7 +73,12 @@ import {
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
-import { closeUnlessLicensed, ClosingResult, Withheld } from './closing';
+import {
+  Closing,
+  closeUnlessLicensed,
+  ClosingResult,
+  Withheld,
+} from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, PoolLockTimeoutError } from './pool';
@@ -108,13 +114,15 @@ const CHECK_AGAIN =
 /** The outcome of the new check a job makes before it serves a request. */
 export interface Recheck {
   /**
-   * `ready`: serve it. `refused`: closed. `unchecked`: the check failed, the request is kept. `no-code`: kept, no
+   * `ready`: serve it. `held`: the directory no longer confirms the account of a request it had accepted, which is
+   * kept without a license. `refused`: closed. `unchecked`: the check failed, the request is kept. `no-code`: kept, no
    * eligibility code is allowed yet. `busy`: changed by another worker. Of a refused request, asked about at Google
    * first: `licensed`, its license was given and is now recorded; `unrecorded`, given and not recorded, `unasked`,
    * Google cannot say: both keep the request.
    */
   result:
     | 'ready'
+    | 'held'
     | 'refused'
     | 'unchecked'
     | 'no-code'
@@ -166,7 +174,7 @@ export interface RequestServiceOptions {
   rules: GcaEligibilityRule[];
   hooks: GcaApprovalHook[];
   notifier: Notifier;
-  adminAlerts?: Pick<NoticeOutbox, 'escalated' | 'kick'>;
+  adminAlerts?: Pick<NoticeOutbox, 'alert' | 'escalated' | 'kick'>;
   /** Read to say whether a person not confirmed already holds the access. */
   credentials: Pick<GcaCredentialsProvider, 'id' | 'listPrincipals'>;
   audit: AuditLog;
@@ -920,9 +928,15 @@ export class RequestService {
     if (this.options.config.shadowMode) return kept('ready');
     const r: Row | undefined = await this.knex('license_requests')
       .where({ id })
-      .whereIn('status', ['QUEUED', 'BUFFERED'])
+      .where(q =>
+        q
+          .whereIn('status', ['QUEUED', 'BUFFERED'])
+          // Approved and not processed yet, which a job resumes.
+          .orWhere({ status: 'PENDING_ADMIN', decision: 'APPROVED' }),
+      )
       .first();
-    if (!r || !needsNewCheck(r)) return kept('ready');
+    if (!r) return kept('ready');
+    if (!needsNewCheck(r)) return this.stillThere(r);
     // With an empty list everyone would be refused: the operator has not finished going live.
     if (!(await this.allowedCodes().first())) return kept('no-code');
     const failed = (why: string, answered: boolean) => {
@@ -983,6 +997,98 @@ export class RequestService {
   }
 
   /**
+   * The rule before a license is given to a request accepted or approved earlier (operator decision of 2026-12-25):
+   * the directory is asked now, whatever was answered before, and whoever it no longer confirms is held. Confirmed as
+   * after an administrator's approval (`judge`): a code or a rule changed since does not undo the acceptance, the
+   * catalog not listing someone proves nothing, and no answer keeps the place for the next run.
+   */
+  private async stillThere(r: Row): Promise<Recheck> {
+    const id = Number(r.id);
+    const asked = this.now();
+    const judged = await this.judge(r.user_email, {}, true, true);
+    if (judged === 'unanswered') {
+      this.options.logger.warn(
+        `request ${id} could not be checked: the directory lookup failed`,
+      );
+      return { result: 'unchecked', answered: false };
+    }
+    if (judged === 'refused') return this.hold(r);
+    // A hold written since this lookup was asked is newer than its answer, and stays.
+    await this.knex('license_requests')
+      .where({ id })
+      .where('held_at', '<', asked)
+      .update({ held_at: null, updated_at: this.now() });
+    return { result: 'ready', answered: true };
+  }
+
+  /**
+   * Keeps a request without a license: it waits, is passed over, and is asked about again. One approved and not yet
+   * processed goes to the waiting list, where an administrator can remove it. Unless Google already licenses the user
+   * (`closing.ts`): the license is then recorded without the access. The administrators are told the first time.
+   */
+  private async hold(r: Row): Promise<Recheck> {
+    const id = Number(r.id);
+    const email: string = r.user_email;
+    let first = false;
+    const done = await this.unlessLicensed(r, {
+      api: 'JOB',
+      audit: {
+        actor: DIRECTORY_CHECK_ACTOR,
+        action: 'request.record',
+        target: email,
+        dryRun: false,
+        details: { requestId: id, licensedAtGoogle: true },
+      },
+      close: async (trx, at) => {
+        const row = await trx('license_requests')
+          .where({ id })
+          .first('held_at', 'status', 'decided_at');
+        first = !row.held_at;
+        const approved = row.status === 'PENDING_ADMIN';
+        await trx('license_requests')
+          .where({ id })
+          .update({
+            held_at: row.held_at ?? at,
+            // No seat stays reserved for it.
+            reserved_at: null,
+            ...(approved ? { status: 'QUEUED', queued_at: at } : {}),
+            updated_at: at,
+          });
+        if (approved)
+          await trx('queue_entries')
+            .insert({
+              request_id: id,
+              user_email: email,
+              priority: PRIORITY_NORMAL,
+              enqueued_at: row.decided_at ?? at,
+            })
+            .onConflict()
+            .ignore();
+        // Passed over like an account that cannot be checked, and retried with them.
+        await trx('queue_entries')
+          .where({ request_id: id, status: 'WAITING' })
+          .update({ check_failed_at: at });
+        if (first)
+          await auditIn(trx).append({
+            actor: DIRECTORY_CHECK_ACTOR,
+            action: 'request.hold',
+            target: email,
+            dryRun: false,
+            details: { requestId: id },
+          });
+      },
+    });
+    if (done !== 'closed') return done;
+    if (first)
+      await this.options.adminAlerts?.alert(
+        'adminRequestHeld',
+        { at: this.now(), requester: email, requestId: id },
+        id,
+      );
+    return { result: 'held', answered: true };
+  }
+
+  /**
    * A waiting or delayed request the directory now refuses is closed, unless Google already licenses its user: the
    * license is then recorded without the access (the shared rule of `closing.ts`, issue #145).
    */
@@ -993,11 +1099,67 @@ export class RequestService {
   ): Promise<Recheck> {
     const id = Number(r.id);
     const email: string = r.user_email;
+    const now = this.now();
+    const done = await this.unlessLicensed(r, {
+      api: refusalAudit ? 'ADMIN' : 'JOB',
+      audit: {
+        ...(refusalAudit ?? {
+          actor: DIRECTORY_CHECK_ACTOR,
+          action: 'request.record',
+          target: email,
+          dryRun: false,
+        }),
+        details: {
+          ...((refusalAudit?.details as Record<string, unknown>) ?? {
+            requestId: id,
+          }),
+          ...(refusalAudit ? { outcome: 'recorded' } : {}),
+          licensedAtGoogle: true,
+        },
+      },
+      close: async (trx, at) => {
+        await trx('license_requests')
+          .where({ id })
+          .update({
+            ...this.checkColumns(checked, at),
+            status: 'DIRECTORY_KO',
+            reserved_at: null,
+            credentials_at: null,
+            processing_until: null,
+            updated_at: at,
+          });
+        await trx('queue_entries')
+          .where({ request_id: id, status: 'WAITING' })
+          .update({ status: 'CANCELLED', left_at: at });
+        await trx('buffer_entries')
+          .where({ request_id: id, status: 'PENDING' })
+          .update({ status: 'ABANDONED', resolved_at: at });
+        if (refusalAudit) await auditIn(trx).append(refusalAudit);
+      },
+    });
+    if (done !== 'closed') return done;
+    await this.options.notifier.notify(
+      'requestRejected',
+      { email, at: now, reason: checked.decision.message },
+      id,
+    );
+    return { result: 'refused', answered: true };
+  }
+
+  /**
+   * `closing.ts` for a request the directory does not confirm: `close` runs under its claim and the pool lock unless
+   * Google already licenses the user; anything else is what became of the request.
+   */
+  private async unlessLicensed(
+    r: Row,
+    opts: Pick<Closing, 'api' | 'audit' | 'close'>,
+  ): Promise<Recheck | 'closed'> {
+    const id = Number(r.id);
+    const email: string = r.user_email;
     const kept = (
       result: Recheck['result'],
       more: Partial<Recheck> = {},
     ): Recheck => ({ result, answered: true, ...more });
-    const now = this.now();
     let done: ClosingResult;
     try {
       done = await closeUnlessLicensed(
@@ -1012,47 +1174,13 @@ export class RequestService {
           now: this.options.now,
         },
         {
+          ...opts,
           requestId: id,
-          status: r.status as 'QUEUED' | 'BUFFERED',
+          status: r.status as Closing['status'],
           email,
-          api: refusalAudit ? 'ADMIN' : 'JOB',
-          audit: {
-            ...(refusalAudit ?? {
-              actor: DIRECTORY_CHECK_ACTOR,
-              action: 'request.record',
-              target: email,
-              dryRun: false,
-            }),
-            details: {
-              ...((refusalAudit?.details as Record<string, unknown>) ?? {
-                requestId: id,
-              }),
-              ...(refusalAudit ? { outcome: 'recorded' } : {}),
-              licensedAtGoogle: true,
-            },
-          },
           shadowRefusal: 'shadow mode records nothing',
           busy: async () => {
             throw new RequestClaimError(id);
-          },
-          close: async (trx, at) => {
-            await trx('license_requests')
-              .where({ id })
-              .update({
-                ...this.checkColumns(checked, at),
-                status: 'DIRECTORY_KO',
-                reserved_at: null,
-                credentials_at: null,
-                processing_until: null,
-                updated_at: at,
-              });
-            await trx('queue_entries')
-              .where({ request_id: id, status: 'WAITING' })
-              .update({ status: 'CANCELLED', left_at: at });
-            await trx('buffer_entries')
-              .where({ request_id: id, status: 'PENDING' })
-              .update({ status: 'ABANDONED', resolved_at: at });
-            if (refusalAudit) await auditIn(trx).append(refusalAudit);
           },
         },
       );
@@ -1069,12 +1197,7 @@ export class RequestService {
       await this.afterFulfilment(email, done.result, {});
       return kept('licensed', { recorded: { withheld: done.withheld } });
     }
-    await this.options.notifier.notify(
-      'requestRejected',
-      { email, at: now, reason: checked.decision.message },
-      id,
-    );
-    return kept('refused');
+    return 'closed';
   }
 
   /** Whether the directory answers a lookup, whatever it says of the account. */
@@ -1307,6 +1430,26 @@ export class RequestService {
     return this.toResult(res);
   }
 
+  /** The account of a person, on the directory asked now. */
+  private async presence(
+    email: string,
+  ): Promise<Pick<Assessment, 'outcome' | 'account' | 'unknownStatus'>> {
+    try {
+      const account = await lookupWithTimeout(
+        this.options.directory,
+        email,
+        this.options.config.directory.timeoutMs,
+      );
+      return { outcome: 'OK', account };
+    } catch (e) {
+      if (!(e instanceof DirectoryUnavailableError)) throw e;
+      this.options.logger.warn(
+        `enterprise directory unavailable: ${e.diagnosis}`,
+      );
+      return { outcome: 'TECHNICAL_KO', account: null };
+    }
+  }
+
   /**
    * The one judgment of a person who is to be given, or given back, the access, on the directory asked now. It writes
    * nothing.
@@ -1323,7 +1466,10 @@ export class RequestService {
     trainingCompleted: boolean,
     approved: boolean,
   ): Promise<Judgment> {
-    const checked = await this.assess(email, answers, trainingCompleted);
+    // For an approved person only the account counts: neither the codes nor the adopter's rules are asked.
+    const checked = approved
+      ? await this.presence(email)
+      : await this.assess(email, answers, trainingCompleted);
     const stays =
       !!checked.account &&
       !departure(
