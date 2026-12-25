@@ -799,10 +799,11 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   directory, asked then, confirms the person (after an approved escalation: still knows them and does not name them
   inactive). Else the license is recorded without it: the answer and the audit row say so, and say whether the person
   already holds the access, which they then keep (nothing takes it from a license holder: remove it by hand if needed).
-  When the directory **did not answer**, `subscription-refresh` asks again (at most 20 people a run, the least recently
+  When the check **could not be made** (no answer from the directory, an eligibility rule that threw, no eligibility
+  code allowed yet), `subscription-refresh` asks again (at most 20 people a run, the least recently
   asked first, none after five in a row without an answer) and gives the access once they are confirmed (audit
-  `license.access.confirmed`). When it **answered** (unknown, inactive, no status, or refused by a check), the access
-  stays withheld until a renewal of theirs is accepted or approved, or an administrator adds it to the group by hand.
+  `license.access.confirmed`). When the directory **answered** (unknown, inactive, no status, or refused by a check),
+  the access stays withheld until a renewal of theirs is accepted or approved, or an administrator adds it to the group by hand.
   During a rolling upgrade, a replica of an earlier version can still give a withheld access at its own
   `subscription-refresh`, and this version then leaves it: once all replicas are upgraded, check the audit rows with
   `accessWithheld` and remove what should not be there. A record made by an earlier replica is not asked again. The
@@ -868,6 +869,8 @@ checked again too). Unless an administrator approved the request:
   told. If the directory does not answer, it keeps its place and is tried again. A request kept this way, or for want of a code, holds
   no reserved seat meanwhile (a retry takes one again); only a waiting one keeps it, when Google already licenses the
   user or cannot be asked.
+  A delayed request that is kept because Google cannot say whether it already gave the license, or because that license
+  cannot be recorded, keeps its reserved seat.
 
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new

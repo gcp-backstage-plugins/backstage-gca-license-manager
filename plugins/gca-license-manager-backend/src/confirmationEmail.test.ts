@@ -1,6 +1,6 @@
 // The confirmation e-mail of a license is sent by one worker at a time (issue #147). Through the started plugin.
 import type { GcaNotificationProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
-import { CHECK, OTHER } from './__testUtils__/startedPlugin';
+import { CHECK, ME, OTHER } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
   describeWithDatabase,
@@ -73,5 +73,63 @@ describeWithDatabase('confirmation e-mail (PostgreSQL 16)', () => {
     down = false;
     await plugin.run('buffer-retry');
     expect(sent).toEqual([OTHER]);
+  });
+
+  it.each([
+    ['a sender that stopped', -1000, 1],
+    ['a sender still at work', 60_000, 0],
+  ])('takes the claim of %s only once it expired', async (_, ms, times) => {
+    let down = true;
+    const sent: string[] = [];
+    const notifications: GcaNotificationProvider = {
+      id: 'flaky',
+      async send(m) {
+        if (m.event !== 'licenseAssigned') return;
+        if (down) throw new Error('smtp down');
+        sent.push(m.to[0]);
+      },
+    };
+    const plugin = await startWithWaiting(db.knex, { notifications });
+    started.push(plugin);
+    const check = await plugin.post('/me/requests', OTHER).send(CHECK);
+    await plugin.post(`/me/requests/${check.body.requestId}/submit`, OTHER);
+    down = false;
+    await db
+      .knex('license_requests')
+      .update({ email_claimed_until: new Date(Date.now() + ms) });
+    await plugin.run('buffer-retry');
+    expect(sent).toHaveLength(times);
+  });
+
+  it('does not send one that another worker sent since the run read its list', async () => {
+    let down = true;
+    const sent: string[] = [];
+    let onSend = async () => {};
+    const notifications: GcaNotificationProvider = {
+      id: 'flaky',
+      async send(m) {
+        if (m.event !== 'licenseAssigned') return;
+        if (down) throw new Error('smtp down');
+        sent.push(m.to[0]);
+        await onSend();
+      },
+    };
+    const plugin = await startWithWaiting(db.knex, { notifications });
+    started.push(plugin);
+    for (const email of [OTHER, ME]) {
+      const check = await plugin.post('/me/requests', email).send(CHECK);
+      await plugin.post(`/me/requests/${check.body.requestId}/submit`, email);
+    }
+    down = false;
+    // While the first is sent, the other worker ends sending the second.
+    onSend = async () => {
+      onSend = async () => {};
+      await db
+        .knex('license_requests')
+        .whereNot({ user_email: sent[0] })
+        .update({ email_at: new Date() });
+    };
+    await plugin.run('buffer-retry');
+    expect(sent).toHaveLength(1);
   });
 });

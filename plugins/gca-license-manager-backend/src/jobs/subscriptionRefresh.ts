@@ -760,9 +760,10 @@ export function createSubscriptionRefreshJob(
 
   /** Step 3 (oracle: subscription.go:327-406). */
   async function reconcile(current: string, at: Date) {
+    // Asked before Google is read: a license given while the directory answers would else read as missing there.
+    const asked = await askWithheld(at);
     const pool = await procurement.getLicensePool(current, 'JOB');
     const users = await procurement.enumerateLicensedUsers(current, 'JOB');
-    const asked = await askWithheld(at);
     // Every active license, whatever its order: a holder never loses the group for being on the wrong one, and one
     // the current pool does not have is a DB_ONLY deviation.
     const active: Array<{
