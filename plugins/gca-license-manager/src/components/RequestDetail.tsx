@@ -303,6 +303,8 @@ export function RequestDetail(props: {
   shadowMode: boolean;
   rejectionEmail: boolean;
   onBack: () => void;
+  /** A call that may have decided the request ended. */
+  onDecided?: () => void;
   /** The outcome of a call that ended after this request was left. */
   onLeftOutcome: (email: string, notice: Notice) => void;
 }) {
@@ -349,19 +351,27 @@ export function RequestDetail(props: {
     reload();
     refresh();
   };
+  const decided = () => {
+    readNow();
+    props.onDecided?.();
+  };
   const done = (next: Notice) => {
     if (shownHere.current) {
       setDeciding(undefined);
       setNotice(next);
-      readNow();
+      decided();
     } else props.onLeftOutcome(data?.userEmail ?? '', next);
   };
   const dialog = data
     ? {
         request: data,
-        onCancel: () => {
-          cancelled.current = true;
+        onCancel: (changed: boolean) => {
           setDeciding(undefined);
+          // The dialog read a newer request than the page shows: the page reads it too.
+          if (changed) {
+            readNow();
+            heading.current?.focus();
+          } else cancelled.current = true;
         },
         onChanged: () =>
           done({
@@ -374,7 +384,7 @@ export function RequestDetail(props: {
           if (shownHere.current) {
             setDeciding(undefined);
             setRefusal(failure);
-            readNow();
+            decided();
           } else props.onLeftOutcome(data.userEmail, refusalNotice(failure));
         },
         onUnread: (failure: ErrorText) =>

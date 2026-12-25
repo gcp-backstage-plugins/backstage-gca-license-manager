@@ -111,18 +111,11 @@ describe('the escalated requests view: the list', () => {
     expect(
       first.getByRole('heading', { name: 'john.doe@example.com' }),
     ).toBeInTheDocument();
-    for (const text of [
-      'I need it for a migration',
-      'No eligibility code is set on your directory profile.',
-      '1 month',
-      '2030-03-02',
-      '2030-03-17',
-    ])
+    for (const text of ['I need it for a migration', '1 month', '2030-03-17'])
       expect(screen.getAllByRole('listitem')[0]).toHaveTextContent(text);
     expect(first.queryByText('External account')).toBeNull();
     expect(second.getByText('External account')).toBeInTheDocument();
     expect(second.getByText('Your own request')).toBeInTheDocument();
-    expect(screen.getAllByRole('listitem')[1]).toHaveTextContent('1 rejected');
   });
 
   it('says it is loading', async () => {
@@ -196,7 +189,7 @@ describe('the escalated requests view: the list', () => {
         from: '2030-03-01',
       }),
     );
-    expect(screen.queryByLabelText(/mail/i)).toBeNull();
+    expect(screen.getByLabelText('Requester e-mail')).toHaveValue('');
     fireEvent.click(button('Clear filters'));
     await waitFor(() =>
       expect(api.listApprovals).toHaveBeenLastCalledWith({
@@ -1062,7 +1055,8 @@ const expectNoSeat = () => {
 };
 
 describe('the escalated requests view: a renewal', () => {
-  it('says on the card that it is one, and when the license runs out', async () => {
+  // When the license runs out is in the detail of the request (issue #138).
+  it('says on the card that it is one', async () => {
     await render(
       adminApi({
         listApprovals: jest.fn(async () =>
@@ -1072,13 +1066,9 @@ describe('the escalated requests view: a renewal', () => {
     );
     const [running, plain, ended] = await screen.findAllByRole('listitem');
     expect(within(running).getByText('Renewal')).toBeInTheDocument();
-    expect(running).toHaveTextContent('License runs out2030-04-01');
     expect(within(plain).queryByText('Renewal')).toBeNull();
     expect(plain).not.toHaveTextContent('License');
     expect(within(ended).getByText('Renewal')).toBeInTheDocument();
-    expect(ended).toHaveTextContent(
-      'Ended meanwhile: an approval gives a new license',
-    );
   });
 
   it('speaks of no seat and no waiting list, on the page and in the dialog', async () => {
@@ -1243,5 +1233,165 @@ describe('the CSV file of the escalated requests (#97)', () => {
       expect(api.approvalsExportUrl).toHaveBeenLastCalledWith({ site: 'Lyon' }),
     );
     expect(await findButton('Export CSV')).toBeInTheDocument();
+  });
+});
+
+// Issue #138.
+describe('the escalated requests view: the search by e-mail', () => {
+  const searchFor = (value: string) => {
+    fireEvent.change(screen.getByLabelText('Requester e-mail'), {
+      target: { value },
+    });
+    fireEvent.click(button('Apply filters'));
+  };
+
+  it('asks for the address typed, keeps it out of the address bar and of the export', async () => {
+    const api = adminApi();
+    await render(api);
+    await findButton('Export CSV');
+    searchFor('  john.doe@example.com ');
+    await waitFor(() =>
+      expect(api.listApprovals).toHaveBeenLastCalledWith({
+        limit: 20,
+        offset: 0,
+        search: 'john.doe@example.com',
+      }),
+    );
+    expect(window.location.href).not.toContain('john');
+    expect(screen.queryByRole('button', { name: 'Export CSV' })).toBeNull();
+    expect(document.body).toHaveTextContent(
+      'The CSV file takes no search by e-mail: clear the filters to export.',
+    );
+    expect(JSON.stringify(api.approvalsExportUrl.mock.calls)).not.toContain(
+      '@',
+    );
+    fireEvent.click(button('Clear filters'));
+    expect(await findButton('Export CSV')).toBeInTheDocument();
+    expect(screen.getByLabelText('Requester e-mail')).toHaveValue('');
+  });
+
+  it('says that no request waits for an unknown address, nothing of the account', async () => {
+    await render(
+      adminApi({
+        listApprovals: jest.fn(async q =>
+          approvalsPage(q.search ? [] : [PENDING]),
+        ),
+      }),
+    );
+    await findButton(/Open the request of/);
+    searchFor('nobody@example.com');
+    expect(
+      await screen.findByText('No waiting request for this person'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText('Check the address, or clear the filters.'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows nothing of the former list while the search is read', async () => {
+    await render(
+      adminApi({
+        listApprovals: jest.fn(async q =>
+          q.search ? new Promise<never>(() => {}) : approvalsPage([PENDING]),
+        ),
+      }),
+    );
+    await findButton(/Open the request of/);
+    searchFor('jane');
+    expect(
+      await screen.findByText('Loading the requests…'),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('listitem')).toBeNull();
+  });
+});
+
+describe('the escalated requests view: a card', () => {
+  it('keeps to the person, the reason, the check, the duration and the expiry', async () => {
+    await render(
+      adminApi({
+        listApprovals: jest.fn(async () =>
+          approvalsPage([approval({ previousRequests: 2 })]),
+        ),
+      }),
+    );
+    const card = await screen.findByRole('listitem');
+    expect(
+      within(card)
+        .getAllByRole('term')
+        .map(t => t.textContent),
+    ).toEqual(['Reason:', 'Check:', 'Duration:', 'Expires:']);
+    for (const text of [
+      'john.doe@example.com',
+      'I need it for a migration',
+      'Refused by the eligibility rules',
+      '1 month',
+      '2030-03-17',
+    ])
+      expect(card).toHaveTextContent(text);
+    expect(card).not.toHaveTextContent('No eligibility code is set');
+    expect(card).not.toHaveTextContent('Earlier requests');
+  });
+});
+
+describe('the escalated requests view: what the last review left', () => {
+  it('reads the request again when a cancelled dialog had found it changed', async () => {
+    let reads = 0;
+    await open(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          ++reads === 1
+            ? PENDING
+            : approval({
+                escalation: { ...PENDING.escalation, reason: 'Changed since' },
+              }),
+        ),
+      }),
+    );
+    await openApprove();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Changed since')).toBeInTheDocument();
+    expect(reads).toBe(3);
+  });
+
+  it('promises no extension of a license renewed since it was asked', async () => {
+    const renewed = approval({
+      renewal: {
+        licenseEndsAt: '2030-04-01T00:00:00.000Z',
+        renewedSince: true,
+      },
+    });
+    await open(adminApi({ getApproval: jest.fn(async () => renewed) }));
+    await openApprove();
+    expect(document.body).toHaveTextContent(
+      'the license was renewed since this was asked for: it runs out on 2030-04-01, and approving is refused. Reject the request.',
+    );
+    expect(document.body).not.toHaveTextContent('Approving extends');
+  });
+
+  it('sends one decision however the form is submitted', async () => {
+    const api = adminApi({
+      approveRequest: jest.fn(() => new Promise<never>(() => {})),
+    });
+    await open(api);
+    await openApprove();
+    const form = dialog().querySelector('form')!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(api.approveRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a confirmation on Cancel, and stays while the decision runs', async () => {
+    await open(
+      adminApi({
+        approveRequest: jest.fn(() => new Promise<never>(() => {})),
+      }),
+    );
+    const confirm = await openApprove();
+    const cancel = within(dialog()).getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveFocus();
+    fireEvent.click(confirm);
+    expect(cancel).toBeDisabled();
+    fireEvent.keyDown(dialog(), { key: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 });

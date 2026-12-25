@@ -1433,3 +1433,13 @@ describe('MyLicensePage', () => {
     );
   });
 });
+
+describe('MyLicensePage with an expired session', () => {
+  it('says to sign in again, as the administration does', async () => {
+    await render(api(new GcaApiError('HTTP_401', 'Missing credentials', 401)));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Your session has expired: sign in again, then retry (HTTP_401).',
+    );
+    expect(document.body).not.toHaveTextContent('Missing credentials');
+  });
+});
