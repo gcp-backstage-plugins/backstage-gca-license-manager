@@ -38,6 +38,8 @@ export interface NotificationVars {
   /** The administrator who approved, reserved or removed (assigned-by on every path). */
   actor?: string;
   reason?: string;
+  /** A waiting renewal was replaced: the day the license ended. */
+  licenseEndedAt?: Date;
   expiresAt?: Date;
   durationLabel?: string;
   unusedDays?: number;
@@ -274,6 +276,23 @@ function requestFailed(v: NotificationVars): [string, string[]] {
   ];
 }
 
+/** The end of a license whose renewal no administrator had answered: the one e-mail about it. */
+function ended(event: GcaEvent, v: NotificationVars): [string, string[]] {
+  return [
+    'Your Gemini Code Assist license ended while your renewal waited',
+    [
+      `Your license ended on ${day(
+        v.licenseEndedAt,
+      )}, before an administrator answered your renewal.`,
+      event === 'removedUnused'
+        ? 'It was removed because it was not used.'
+        : '',
+      'Your request now has a place at the end of the waiting list, as of that day.',
+      'An administrator still has to agree before a license can be given to you. There is nothing to submit again.',
+    ],
+  ];
+}
+
 function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
   switch (event) {
     case 'requestEscalated':
@@ -437,8 +456,9 @@ export function renderNotification(
   vars: NotificationVars,
   links: { userGuide: string; adminGuide?: string },
 ): { subject: string; text: string } {
-  const [subject, lines] =
-    (vars.renewal && renewal(event, vars)) || body(event, vars);
+  const [subject, lines] = vars.licenseEndedAt
+    ? ended(event, vars)
+    : (vars.renewal && renewal(event, vars)) || body(event, vars);
   if (vars.lastAlert)
     lines.push(
       GROUPED_EVENTS.includes(event)

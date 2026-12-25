@@ -165,6 +165,7 @@ export interface FulfilmentOptions {
 }
 
 interface RequestRow {
+  license_ended_at?: Date | null;
   id: string | number;
   user_email: string;
   status: RequestStatus;
@@ -1020,7 +1021,8 @@ export class FulfilmentService {
       await trx.raw(
         `INSERT INTO queue_entries (request_id, user_email, priority, enqueued_at) VALUES (?, ?, ?, ?)
          ON CONFLICT (user_email) WHERE status = 'WAITING' DO NOTHING`,
-        [id, req.user_email, priority, now],
+        // A renewal replaced at the end of its license keeps the place of that day.
+        [id, req.user_email, priority, req.license_ended_at ?? now],
       );
       await trx('buffer_entries')
         .where({ request_id: id, status: 'PENDING' })

@@ -314,6 +314,9 @@ function RequestCard(props: {
                 <StatusChip status="grey" label="Your own request" />
               ) : null}
               {r.renewal ? <StatusChip status="grey" label="Renewal" /> : null}
+              {r.licenseEndedAt ? (
+                <StatusChip status="amber" label="License ended" />
+              ) : null}
               {r.directory.accountType === 'external' ? (
                 <StatusChip status="amber" label="External account" />
               ) : null}

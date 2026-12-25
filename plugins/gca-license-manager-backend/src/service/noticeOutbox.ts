@@ -568,6 +568,7 @@ export class NoticeOutbox {
         ...vars,
         at: new Date(vars.at),
         expiresAt: vars.expiresAt && new Date(vars.expiresAt),
+        licenseEndedAt: vars.licenseEndedAt && new Date(vars.licenseEndedAt),
         email: row.recipient,
         toAdmin: admin,
         lastAlert: admin && sent === ALERTS_PER_HOUR - 1,

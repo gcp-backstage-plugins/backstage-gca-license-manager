@@ -13,6 +13,7 @@ import { createDirectoryRecheckJob } from './directoryRecheck';
 import { createEscalationStep } from './escalations';
 import { createHousekeepingJob } from './housekeeping';
 import { createPurgeJob } from './purge';
+import { replacedRenewals, requeueEndedRenewals } from '../service/renewal';
 import { accessRefusedError, createQueueJob } from './queue';
 import { servingRun } from '../service/servingRun';
 import { JobFailure, JobFn, JobRunner, JobSummary } from './runner';
@@ -121,6 +122,14 @@ export function registerGcaJobs(opts: {
       knex,
       procurement: services.procurement,
       removal: services.removal,
+      replaceRenewals: async emails => {
+        await requeueEndedRenewals({
+          knex,
+          notices: services.adminAlerts,
+          logger,
+        });
+        return replacedRenewals(knex, emails);
+      },
       unusedDays: config.policy.unusedDays,
       reclaimMaxShare: config.policy.reclaimMaxShare,
       // Shadow mode comes from the removal service (review LOT-002 finding 4): no second setting to wire.

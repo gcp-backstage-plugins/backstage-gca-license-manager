@@ -445,7 +445,7 @@ export function RequestDetail(props: {
             title="This is your own request. You may decide on it; the audit log records it as yours."
           />
         ) : null}
-        {data.renewal ? (
+        {data.renewal || data.licenseEndedAt ? (
           <Alert role="note" status="info" icon title={renewalNote(data)} />
         ) : null}
         {waiting && data.externalSinceRequest === true ? (

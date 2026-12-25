@@ -385,6 +385,8 @@ export class RequestService {
     if (shown) out.request = this.requestView(shown);
     // The person is told to see an administrator, not why.
     if (!active && shown?.held_at) out.held = true;
+    if (!active && shown?.license_ended_at)
+      out.licenseEndedAt = new Date(shown.license_ended_at).toISOString();
 
     if (active) {
       const req = active.request_id

@@ -471,6 +471,8 @@ UPDATE license_assignments SET ended_at = now(), end_reason = 'ADMIN_REMOVAL', e
 What is lost by going back:
 
 - what the dropped columns held;
+- a request that replaced a renewal whose license ended stays an ordinary escalation: it still needs an approval, and
+  gets its place in the waiting list when approved, not as of the end of the license;
 - an escalated renewal that waits becomes an ordinary request, which can only be rejected while the person holds a
   license;
 - the cancellation e-mails still waiting: the older version does not send them;
@@ -483,6 +485,14 @@ Run the block of each migration the older version does not have, newest first, w
 block is one transaction: if a statement is refused (the role must own the tables), nothing of the block is done. Fix
 the cause and run it again. If you cannot, restore the backup you just took: an older one also loses the licenses and
 decisions recorded since, while Google keeps the licenses.
+
+```sql
+-- 20261231000000_lapsed_renewal (#95)
+BEGIN;
+ALTER TABLE license_requests DROP COLUMN license_ended_at;
+DELETE FROM knex_migrations WHERE name = '20261231000000_lapsed_renewal.js';
+COMMIT;
+```
 
 ```sql
 -- 20261230000000_held_requests (#168)
@@ -907,13 +917,21 @@ training is not attested again.
   is as for any escalation.
 - An approval answers `409`, and nothing is decided, when the license was renewed since the renewal was asked for (a
   replica of the previous version during an upgrade): reject the request.
-- The license ends or is removed while the escalation waits: an approval then assigns a new license, as for a new
-  request. When an order switch cannot seat the holder, the escalation is closed instead: the holder is already in the
-  waiting list for a new license of a full period, and the e-mail that says so tells them their renewal request is
-  closed.
+- The license ends or is removed before an administrator answers: the renewal is closed as expired (audit
+  `request.expire`) and one new request takes its place, with the same justification and the same escalation delay.
+  It keeps a place at the end of the waiting list as of the day the license ended, and is never given a license without
+  an approval, even when a seat is free; nobody waits behind it until then. Approved, it is served at that place;
+  rejected or expired, nothing is left. It shows in the _Waiting list_ once approved. The holder reads it on
+  _My License_ and gets one e-mail, a `removedExpired` (or `removedUnused`) one, instead of the usual removal e-mail.
+  The end is read from the plugin's record of the license: while that record is there, whatever Google says, the
+  renewal waits. The replacement is made by the `purge` run that removes the license, by an approval attempted on the
+  old request (`409`, `details.reason: license-ended`), and at the latest by the `buffer-retry` job.
+- When an order switch cannot seat the holder, the escalation is closed instead: the holder is already in the waiting
+  list for a new license of a full period, and the e-mail that says so tells them their renewal request is closed.
 - The lists and the detail of the administrators mark these requests: `renewal.licenseEndsAt` is until when the
-  license runs (`null` once it ended), `renewal.renewedSince` is `true` while the request waits and the license was
-  renewed since it was asked for (an approval is refused), and `renewal` is `null` for any other request. `GET .../v1/me/status` gives the
+  license runs (`null` once it ended and until the request is replaced), `renewal.renewedSince` is `true` while the request waits and the license was
+  renewed since it was asked for (an approval is refused), and `renewal` is `null` for any other request. The request
+  that replaced a renewal has `licenseEndedAt`, here and in `GET .../v1/me/status`. `GET .../v1/me/status` gives the
   holder's in `activeLicense.renewalRequest`, its state in `outcome` (`REFUSED`, `PENDING_ADMIN`, `APPROVED`,
   `REJECTED`, `EXPIRED`).
 

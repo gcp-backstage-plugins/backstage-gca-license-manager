@@ -143,6 +143,11 @@ export interface MeStatus {
   steps: Step[];
   /** The waiting or delayed request needs an administrator; no reason is given to the person. */
   held?: boolean;
+  /**
+   * The open request replaced a renewal whose license ended on this day before an administrator answered: it keeps a
+   * place in the waiting list as of that day, and needs an administrator's agreement.
+   */
+  licenseEndedAt?: string;
   activeLicense?: {
     assignedAt: string;
     expiresAt: string;

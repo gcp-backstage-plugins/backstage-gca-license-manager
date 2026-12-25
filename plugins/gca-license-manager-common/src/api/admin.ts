@@ -194,6 +194,8 @@ export interface ApprovalRequest {
   /** `imported`: brought by an importer, without the form or a directory check of this plugin. */
   source: 'portal' | 'imported';
   duration: string;
+  /** It replaced a renewal whose license ended before a decision: the day its place in the waiting list dates from. */
+  licenseEndedAt?: string;
   /**
    * The request asks to extend a license: approving it extends that one. `licenseEndsAt`: until when it runs;
    * `null`: it ended, and an approval assigns a new license. `null` as a whole: not a renewal.
