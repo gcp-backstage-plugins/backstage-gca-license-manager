@@ -117,8 +117,10 @@ describeWithDatabase(
         await takeOver(requestId);
         google.release();
         const res: any = await work;
-        if (who === 'Retry now') expect(res.status).toBe(409);
-        else expect(res.summary).not.toHaveProperty('error');
+        // Retry now says so, the job counts no error.
+        expect([res.status, res.summary?.error]).toEqual(
+          who === 'Retry now' ? [409, undefined] : ['OK', undefined],
+        );
         await expectNothingAssigned(plugin, requestId, 'BUFFERED', calls);
         expect(await attempts()).toBe(before);
         // Nor is the access given.

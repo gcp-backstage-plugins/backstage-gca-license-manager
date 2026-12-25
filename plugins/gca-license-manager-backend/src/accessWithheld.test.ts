@@ -1,6 +1,6 @@
 // A license found at Google for a person the directory does not confirm: it is recorded, and their group access is
 // not given, whoever closed the request. Through the started plugin, live (review of #142). ME administers, OTHER asks.
-import { GROUP, ME, OTHER } from './__testUtils__/startedPlugin';
+import { answered, GROUP, ME, OTHER } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
   describeWithDatabase,
@@ -150,11 +150,13 @@ describeWithDatabase(
             project: 'Project B',
             reason: 'I still need it',
           });
-          const approval = await plugin
-            .post(`/admin/approvals/${id}/approve`)
-            .send({});
-          expect(approval.status).toBe(200);
-        } else expect(res.body.outcome).toBe('RENEWED');
+          answered(
+            await plugin.post(`/admin/approvals/${id}/approve`).send({}),
+          );
+        }
+        expect(res.body.outcome).toBe(
+          how === 'accepted' ? 'RENEWED' : 'DIRECTORY_KO',
+        );
         expect(await license()).toMatchObject({ access_withheld: false });
         await refresh(plugin);
         expect(await members(plugin)).toContain(OTHER);

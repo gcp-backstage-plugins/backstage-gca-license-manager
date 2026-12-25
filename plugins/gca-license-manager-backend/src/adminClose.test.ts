@@ -300,9 +300,11 @@ describeWithDatabase('closing a request that waits (PostgreSQL 16)', () => {
       async who => {
         const { plugin, requestId, entryId } = await keptFor('buffer');
         const before = await attempts();
-        if (who === 'Retry now')
-          expect(answered(await retry(plugin, entryId)).outcome).toBe('KEPT');
-        else expect((await plugin.run('buffer-retry')).status).toBe('OK');
+        const gave =
+          who === 'Retry now'
+            ? answered(await retry(plugin, entryId)).outcome
+            : (await plugin.run('buffer-retry')).status;
+        expect(gave).toBe(who === 'Retry now' ? 'KEPT' : 'OK');
         expect((await plugin.request(requestId)).status).toBe('BUFFERED');
         expect(await attempts()).toBe(before);
       },
