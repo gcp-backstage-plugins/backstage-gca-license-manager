@@ -177,6 +177,8 @@ export function adminApi(
     listCodes: jest.fn(async () => codesPage([code('eng1')])),
     addCodes: jest.fn(async () => ({ added: [], existing: [] })),
     removeCodes: jest.fn(async () => ({ removed: [], notFound: [] })),
+    codesExportUrl: jest.fn(async () => 'http://backend/allowlist.csv'),
+    approvalsExportUrl: jest.fn(async () => 'http://backend/approvals.csv'),
     listApprovals: jest.fn(async () => approvalsPage([approval()])),
     getApproval: jest.fn(async () => approval()),
     approveRequest: jest.fn(async () => ({

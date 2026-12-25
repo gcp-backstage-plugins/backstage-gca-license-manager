@@ -152,6 +152,16 @@ describe('GcaLicenseManagerClient', () => {
     expect(fetch.mock.calls[4][1]?.body).toBe(JSON.stringify({ reason: 'no' }));
   });
 
+  it('gives the addresses of the CSV exports, filters included (#96, #97)', async () => {
+    const { c } = client(async () => json(200, {}));
+    const base = 'http://backstage.test/api/gca-license-manager/v1/admin';
+    expect(await c.codesExportUrl()).toBe(`${base}/allowlist.csv`);
+    expect(await c.approvalsExportUrl({})).toBe(`${base}/approvals.csv`);
+    expect(
+      await c.approvalsExportUrl({ site: 'Lyon', sort: 'email' }),
+    ).toBe(`${base}/approvals.csv?site=Lyon&sort=email`);
+  });
+
   it('keeps the details of an error, which name the codes refused', async () => {
     const details = { field: 'codes', invalid: ['x!'] };
     const { c } = client(async () =>

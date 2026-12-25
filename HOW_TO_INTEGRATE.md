@@ -273,8 +273,8 @@ permissions (no resource type, no conditional rule), registered through the
 | --- | --- | --- | --- |
 | `gca.license.self.read` | `read` | user | The _My License_ page: own status, license and history |
 | `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
-| `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
-| `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
+| `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, export, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
+| `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration, its CSV export included |
 | `gca.admin.queue.manage` | `update` | license administrator | The _Waiting list_ and _Delayed requests_ views of the administration: read, export, remove, abandon, and retry (which assigns a license) |
 | `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.deviations.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
@@ -635,6 +635,9 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
   directory had checked are checked again. The answer counts, for each removed code and without naming anyone, the
   active licenses and the waiting and delayed requests (`activeLicenses`, `waitingRequests`); it does not count the
   validated ones.
+- `GET .../v1/admin/allowlist.csv` (button *Export CSV* of the view) gives every code as a CSV file, separated by `,`
+  or with `delimiter=;` (URL-encoded `%3B`); any other parameter or value answers `400`. Each export is audited
+  (`allowlist.export`, with the number of rows) and the file holds the codes in full.
 - Every change is recorded in the audit log (`gca_audit_log`: `allowlist.add` with its description,
   `allowlist.remove`), with the code in full. Whoever can read that table reads the codes: keep database access to the
   operators of the plugin. No route of the plugin shows it yet; the audit view to come needs `gca.admin.audit.read`,
@@ -685,6 +688,11 @@ or inactive.
   `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
+- `GET .../v1/admin/approvals.csv` takes the same filters and order (no `limit` or `offset`) and gives every matching
+  row as a CSV file, separated by `,` or with `delimiter=;`; the view's *Export CSV* button uses the filters applied.
+  Cells that a spreadsheet would run as a formula are prefixed with `'`. The file holds e-mail addresses and what the
+  requesters wrote. Each export is audited (`request.export`: number of rows and filters, of a search only that there
+  was one).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
 - Each request has `expiresAt`, from when the `buffer-retry` job closes it as expired; `null` when no date can be given
   (no expiry, shadow mode, the job has not run live yet, or the delay was shortened since its last run) and once
