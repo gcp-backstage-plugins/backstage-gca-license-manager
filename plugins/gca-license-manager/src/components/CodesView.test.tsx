@@ -31,6 +31,16 @@ async function add(value: string, description = '') {
 
 // Issue #90, spec §5.5.
 describe('the authorised codes view', () => {
+  it('offers the CSV file of the codes (#96)', async () => {
+    const api = adminApi();
+    await render(api);
+    await findCode('eng1');
+    expect(
+      await screen.findByRole('button', { name: 'Export CSV' }),
+    ).toBeInTheDocument();
+    expect(api.codesExportUrl).toHaveBeenCalled();
+  });
+
   it('lists who added each code, when and why, under the configured label', async () => {
     await render(
       adminApi({

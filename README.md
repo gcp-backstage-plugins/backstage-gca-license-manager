@@ -32,8 +32,7 @@ the IAM roles is useless, pools saturate and nobody can say who holds a seat or 
 Backstage. **Built today**: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer,
 and the jobs that follow a renewed order, reconcile the access groups, reclaim idle seats and record deviations.
 Administrators have pages for the authorised codes, for the escalated requests (approve or reject), for the waiting
-list (remove) and for the delayed requests (retry or abandon), the last two with a CSV export; running a job is a REST
-API.
+list (remove) and for the delayed requests (retry or abandon), each with a CSV export; running a job is a REST API.
 **Planned, not built**: **Assign / reserve**, transfers, back-port and re-date (their rules
 exist as tested engines that nothing calls yet), the other admin pages, the inventory, its CSV exports and KPIs. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see

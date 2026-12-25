@@ -16,6 +16,7 @@ import {
 } from '@backstage/ui';
 import type { ApprovalRequest } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import {
+  CsvExportButton,
   EmptyState,
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
@@ -38,6 +39,7 @@ import { FieldAlert } from './FieldAlert';
 import { day } from './format';
 import { LoadError } from './LoadError';
 import { Notice, RequestDetail } from './RequestDetail';
+import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
 
 export const REQUESTS_PAGE_SIZE = 20;
@@ -308,6 +310,11 @@ export function RequestsView(props: {
   const openId = asked && /^\d{1,15}$/.test(asked) ? Number(asked) : undefined;
   const [query, setQuery] = useState<Query>({});
   const [offset, setOffset] = useState(0);
+  const exportUrl = useCallback(
+    (filters: Query) => api.approvalsExportUrl(filters),
+    [api],
+  );
+  const csvUrl = useExportUrl(exportUrl, query);
   const read = useCallback(
     () => api.listApprovals({ limit: REQUESTS_PAGE_SIZE, offset, ...query }),
     [api, offset, query],
@@ -507,6 +514,14 @@ export function RequestsView(props: {
                 setQuery(next);
               }}
             />
+            {csvUrl ? (
+              <Flex>
+                <CsvExportButton
+                  url={csvUrl}
+                  filename="gca-escalated-requests.csv"
+                />
+              </Flex>
+            ) : null}
             {list}
           </Flex>
         </Box>

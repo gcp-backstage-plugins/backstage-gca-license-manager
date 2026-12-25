@@ -15,6 +15,7 @@ import type {
   GcaConfig,
   RejectBody,
   ExpiryState,
+  ApprovalsExportQuery,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import {
   escalationExpiresAt,
@@ -25,7 +26,12 @@ import type {
   GcaDirectoryProvider,
   GcaLifecycleEvent,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
-import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  CsvColumn,
+  GcpCoreError,
+  toCsv,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { createDatabaseAuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
@@ -41,7 +47,7 @@ import { logged } from './logged';
 import { renewalVars, renewedLicense } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
-import { auditIn } from './writes';
+import { AUDIT_TABLE, auditIn } from './writes';
 
 const TABLE = 'license_requests';
 /** Earlier requests given with the detail. */
@@ -62,6 +68,42 @@ const OUTCOMES: Record<ApprovalResult['outcome'], string> = {
 };
 const REFUSED_MESSAGE =
   'Approved, but Google refused the access of the license manager: the request is kept and served once that is repaired. Check the permissions of its identity.';
+
+/** What the filters and the order of the list are made of, without the paging. */
+type ApprovalsFilters = Omit<ApprovalsQuery, 'limit' | 'offset'>;
+
+const APPROVAL_COLUMNS: CsvColumn<ApprovalRequest>[] = [
+  { header: 'User', key: r => r.userEmail },
+  { header: 'Escalated on', key: r => r.escalatedAt ?? '' },
+  { header: 'Expires on', key: r => r.expiresAt ?? '' },
+  { header: 'Duration asked', key: r => r.duration },
+  { header: 'Reason', key: r => r.escalation.reason ?? '' },
+  { header: 'Organisation unit', key: r => r.escalation.orgUnit ?? '' },
+  { header: 'Project', key: r => r.escalation.project ?? '' },
+  { header: 'Comment', key: r => r.escalation.comment ?? '' },
+  {
+    header: 'Answers',
+    key: r =>
+      r.answers
+        .filter(a => a.value !== null)
+        .map(a => `${a.label}: ${a.value}`)
+        .join('; '),
+  },
+  { header: 'Directory check', key: r => r.directory.outcome ?? '' },
+  { header: 'What the requester was told', key: r => r.directory.reason ?? '' },
+  { header: 'Checked on', key: r => r.directory.checkedAt ?? '' },
+  { header: 'Account status', key: r => r.directory.status ?? '' },
+  { header: 'Account type', key: r => r.directory.accountType ?? '' },
+  { header: 'Business unit', key: r => r.directory.businessUnit ?? '' },
+  { header: 'Division', key: r => r.directory.division ?? '' },
+  { header: 'Site', key: r => r.directory.site ?? '' },
+  { header: 'Eligibility code', key: r => r.directory.eligibilityCode ?? '' },
+  { header: 'Source', key: r => r.source },
+  { header: 'Renewal', key: r => (r.renewal ? 'yes' : 'no') },
+  { header: 'License ends on', key: r => r.renewal?.licenseEndsAt ?? '' },
+  { header: 'Earlier requests', key: r => r.previousRequests },
+  { header: 'Rejected before', key: r => r.previousRejections },
+];
 
 /** What the processing of an approval gave; `refusedBy` and `busy` stop the run that resumes several. */
 interface Processed {
@@ -131,6 +173,39 @@ export class ApprovalsService {
       limit: query.limit,
       offset: query.offset,
     };
+  }
+
+  /** Every waiting request that matches, in the order of the list, as a CSV file; audited before anything is given. */
+  async csv(actor: string, query: ApprovalsExportQuery): Promise<string> {
+    const { knex } = this.options;
+    const { delimiter, ...asked } = query;
+    const rows = await this.sorted(
+      this.withCounts(
+        this.filtered(
+          knex(TABLE)
+            .where({ status: 'PENDING_ADMIN' })
+            .whereNull('decision'),
+          asked,
+        ),
+      ),
+      asked,
+    );
+    const requests = await this.toRequests(actor, rows);
+    const file = toCsv(requests, APPROVAL_COLUMNS, { delimiter });
+    // What was searched for is part of an address: only that there was a search is kept.
+    const { sort, order, search, ...filters } = asked;
+    await createDatabaseAuditLog({ knex, table: AUDIT_TABLE }).append({
+      actor,
+      action: 'request.export',
+      target: 'escalated requests',
+      dryRun: false,
+      details: {
+        rows: requests.length,
+        delimiter,
+        filters: { ...filters, ...(search ? { search: true } : {}) },
+      },
+    });
+    return file;
   }
 
   /** One escalated request, waiting or decided, with the earlier requests of its user. */
@@ -612,7 +687,7 @@ export class ApprovalsService {
     );
   }
 
-  private filtered(query: Knex.QueryBuilder, f: ApprovalsQuery) {
+  private filtered(query: Knex.QueryBuilder, f: ApprovalsFilters) {
     if (f.search)
       void query.whereILike('user_email', like(f.search.toLowerCase()));
     if (f.source === 'imported') void query.where({ origin: 'IMPORT' });
@@ -669,7 +744,7 @@ export class ApprovalsService {
     else void query.whereRaw(`${said} = 'false'`);
   }
 
-  private sorted(query: Knex.QueryBuilder, f: ApprovalsQuery) {
+  private sorted(query: Knex.QueryBuilder, f: ApprovalsFilters) {
     if (f.sort === 'email') void query.orderBy('user_email', f.order);
     // The configured order of the durations, shortest first by default.
     if (f.sort === 'duration')
