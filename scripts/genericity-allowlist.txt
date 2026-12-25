@@ -12,6 +12,7 @@ url-host  *  yarnpkg.com  # Yarn official documentation
 # GitHub: one entry per owner (the text is github.com/<owner>), so no adopter organisation slips in.
 url-host  *  github.com/francoisgn  # the Belayline harness, and the former names of this repository and its suite (fork detection, history)
 url-host  *  github.com/gcp-backstage-plugins  # the organization of the suite: this repository and its sibling plugins (transferred 2026-12-06)
+url-host  *  github.com/backstage  # the Backstage organization: official documentation of the Community RBAC plugin (backstage/community-plugins)
 url-host  scripts/genericity-check.py  github.com/google-github-actions  # source of the project_id input format
 # Fixed public identifiers that are product facts, not adopter values (Google API service endpoints).
 url-host  docs/spec/fork-lessons-brief.md  iam.googleapis.com  # IAM principal identifier syntax quoted by the fork-lessons brief (out of scope here)
