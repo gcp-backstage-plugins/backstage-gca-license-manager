@@ -1,7 +1,13 @@
 # GitLab CI job for the IAM template (templates/terraform): plan on merge requests, manual apply on the protected
 # default branch. Keyless: an ID token exchanged through Workload Identity Federation; bind the deployer service
 # account to ONE subject `project_path:<group>/<project>:ref_type:branch:ref:<protected-branch>`, never to the whole
-# project path. Variables: WIF_AUDIENCE, WIF_PROVIDER (full resource name), WIF_SERVICE_ACCOUNT, TERRAFORM_IMAGE
+# project path. The subject holds names: in the attribute condition of a provider used by this project's jobs, also
+# require the project's numeric id
+# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines,
+# https://docs.gitlab.com/ci/secrets/id_token_authentication/), with the protected ref:
+# assertion.project_id == "<project-id>" && assertion.ref_type == "branch" && assertion.ref == "<protected-branch>"
+# (the id is the CI variable CI_PROJECT_ID). An existing binding on the subject stays as it is: add the condition.
+# Variables: WIF_AUDIENCE, WIF_PROVIDER (full resource name), WIF_SERVICE_ACCOUNT, TERRAFORM_IMAGE
 # (an image you mirror and pin by digest). Credential configuration format:
 # https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines (GitLab section).
 gca-iam-plan:
