@@ -13,6 +13,22 @@ import gcaLicenseManagerPlugin from '@gcp-backstage/backstage-plugin-gca-license
 export const app = createApp({
   features: [gcaLicenseManagerPlugin],
 });
+//
+//    With discovery, no code is needed. `app.packages` in app-config.yaml is `all`, or a list of package names to
+//    keep (`include`) or to leave out (`exclude`):
+//
+//    app:
+//      packages:
+//        include:
+//          - '@gcp-backstage/backstage-plugin-gca-license-manager'
+//          # ...and every other frontend plugin your application uses: one that is not listed is not loaded.
+//
+//    Checked in a new application (create-app 0.9.5, Backstage 1.58), with `all`, with `include` (this package and
+//    the application's other plugins) and with `exclude`: the page at /gca-licenses and its navigation entry
+//    "GCA licenses", with an icon, are there when the package is kept, and both are absent when it is left out.
+//    An `include` list without the application's notifications plugin served the page, but the sidebar create-app
+//    generates failed to render (it uses that plugin).
+//
 //    The plugin adds its REST client and its page at /gca-licenses (spec §4.1): My license, and the Administration
 //    (?view=admin) for the holders of an administration permission. To serve the page under
 //    another path, configure the page extension in app-config.yaml:
