@@ -63,6 +63,8 @@ export interface NotificationVars {
   delayed?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
+  /** Google had given the license of the held request: it is recorded without the group access. */
+  recorded?: boolean;
   /** The license holders an administrator alert is about. */
   holders?: string[];
   /** The last administrator alert of this kind sent to this address within the hour. */
@@ -82,6 +84,12 @@ const block = (s?: string) =>
     .map(l => `    ${l}`)
     .join('\n');
 
+/** The alerts never dropped past the hourly bound: they wait and leave in one e-mail. */
+export const GROUPED_EVENTS: readonly GcaEvent[] = [
+  'adminRequestHeld',
+  'adminAccessLeftOut',
+];
+
 /** How many holders one alert names. */
 const HOLDERS_NAMED = 20;
 
@@ -98,12 +106,18 @@ function adminRequestHeld(v: NotificationVars): [string, string[]] {
       ],
     ];
   const who = inline(v.requester ?? v.holders?.[0]);
+  const why = `The request of ${who} was accepted earlier, and the directory no longer knows the account or names it inactive`;
+  if (v.recorded)
+    return [
+      `Gemini Code Assist: license recorded without access, ${who}`,
+      [
+        `${why}.`,
+        'Google had already given this license: it is recorded without the group access, and the access added for this request is taken back. Check the access groups, and remove the license if they should not have it.',
+      ],
+    ];
   return [
     `Gemini Code Assist: request held, ${who}`,
-    [
-      `The request of ${who} was accepted earlier, and the directory no longer knows the account or names it inactive: no license is given.`,
-      release,
-    ],
+    [`${why}: no license is given.`, release],
   ];
 }
 
@@ -414,7 +428,9 @@ export function renderNotification(
     (vars.renewal && renewal(event, vars)) || body(event, vars);
   if (vars.lastAlert)
     lines.push(
-      'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',
+      GROUPED_EVENTS.includes(event)
+        ? 'This is the last e-mail of this kind in this hour: the next ones wait and leave together in one e-mail.'
+        : 'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',
     );
   const [label, url] = !vars.toAdmin
     ? ['User guide', links.userGuide.trim()]

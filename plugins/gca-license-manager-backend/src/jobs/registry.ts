@@ -94,6 +94,7 @@ export function registerGcaJobs(opts: {
       // The retries first: what the next step sends to the buffer waits for the next run.
       let retried: JobSummary = {};
       let failure: unknown;
+      await services.requests.takeBackPending();
       // One time limit and one read of Google's users for the whole run.
       const run = servingRun();
       try {

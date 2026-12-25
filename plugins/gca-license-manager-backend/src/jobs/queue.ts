@@ -11,7 +11,11 @@ import {
   UnknownDurationError,
 } from '../service/fulfilment';
 import type { Recheck, RequestService } from '../service/requests';
-import { outOfTime, servingRun } from '../service/servingRun';
+import {
+  LOOKUP_TIME_LIMIT_MS,
+  outOfTime,
+  servingRun,
+} from '../service/servingRun';
 import { JobFailure, JobFn } from './runner';
 
 export const QUEUE_BATCH = 50;
@@ -246,8 +250,10 @@ export function createQueueJob(opts: {
       )
       .slice(0, QUEUE_RETRY_BOUND);
     let stillFailing = 0;
+    // Half of the run at most: serving those behind always has the rest, however slow the look-ups are.
+    const retryUntil = run.until - LOOKUP_TIME_LIMIT_MS / 2;
     for (const e of retries) {
-      if (outOfTime(run)) break;
+      if (Date.now() >= retryUntil) break;
       if (
         stillFailing >= QUEUE_FAILED_RETRIES &&
         !answered &&

@@ -14,4 +14,5 @@
 - New notification `adminRequestHeld`, on by default (`notifications.events`) (#26).
 - A client of `GET /v1/admin/queue` or `/buffer` may now read `waitingFor: account-gone` (#26).
 - Expect one directory lookup for each request about to be served, one a run for each held request, one read of
-  Google's licensed users in a run that holds requests, and a read of the access groups before access is given (#26).
+  Google's licensed users in a run that holds requests, and one membership lookup per target group before access is
+  given (#26).

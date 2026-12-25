@@ -546,7 +546,7 @@ export class FulfilmentService {
     const { credentials, logger } = this.options;
     if (credentials.id === 'none') return;
     const email = req.user_email;
-    let added: string[];
+    let added: string[] | undefined;
     try {
       const groups = credentials as GcaCredentialsProvider &
         Partial<MembershipLister>;
@@ -561,6 +561,7 @@ export class FulfilmentService {
       logger.warn(`access groups not read before a grant: ${errorText(err)}`);
       return;
     }
+    if (!added) return;
     req.access_added = added;
     await this.knex('license_requests')
       .where({ id: Number(req.id) })

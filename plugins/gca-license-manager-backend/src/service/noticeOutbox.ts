@@ -17,6 +17,7 @@ import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
   GcaEvent,
   ExternalAccountPolicy,
+  GROUPED_EVENTS,
   recogniseExternal,
   NotificationVars,
   queuePositions,
@@ -39,8 +40,8 @@ const SEND_WAIT_MS = 30 * 1000;
 /** How long a stop waits for the pass in hand. */
 export const STOP_WAIT_MS = 10 * 1000;
 const ROWS_PER_PASS = 500;
-/** Alerts that are never dropped past the hourly bound: they wait, and leave in one e-mail that names everyone. */
-const GROUPED: GcaEvent[] = ['adminRequestHeld', 'adminAccessLeftOut'];
+const RECORDED_AT_GOOGLE =
+  'license already given at Google: recorded without the group access';
 /** A delivery to try again; any other journal status is final. */
 const RETRIED = ['FAILED', 'UNREACHABLE'];
 
@@ -237,12 +238,15 @@ export class NoticeOutbox {
       const worker = async () => {
         for (let rows = queue.shift(); rows; rows = queue.shift()) {
           for (const row of rows) {
-            if (GROUPED.includes(row.event_type) && row.audience === 'ADMIN')
+            if (
+              GROUPED_EVENTS.includes(row.event_type) &&
+              row.audience === 'ADMIN'
+            )
               continue;
             if (this.stopped || Date.now() >= deadline) return;
             await this.deliver(row);
           }
-          for (const event of GROUPED) {
+          for (const event of GROUPED_EVENTS) {
             const same = rows.filter(
               r => r.event_type === event && r.audience === 'ADMIN',
             );
@@ -469,7 +473,12 @@ export class NoticeOutbox {
       return;
     }
     const holders = rows.flatMap(
-      r => r.vars_json.holders ?? [r.vars_json.requester!],
+      r =>
+        r.vars_json.holders ?? [
+          r.vars_json.recorded
+            ? `${r.vars_json.requester} (${RECORDED_AT_GOOGLE})`
+            : r.vars_json.requester!,
+        ],
     );
     const sent = await this.deliver({
       ...first,

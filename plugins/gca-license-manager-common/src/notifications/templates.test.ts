@@ -152,3 +152,27 @@ describe('the alert about holders left out of the access groups', () => {
     expect(r.text).toContain('and 3 more');
   });
 });
+
+describe('the tenth alert within an hour', () => {
+  const vars = {
+    email: 'a@example.com',
+    at,
+    toAdmin: true,
+    lastAlert: true,
+    requester: 'b@example.com',
+  };
+  it.each(['adminRequestHeld', 'adminAccessLeftOut'] as const)(
+    'says of %s that the next ones wait, not that they are lost',
+    event => {
+      const { text } = renderNotification(event, vars, { userGuide: '' });
+      expect(text).toContain('wait and leave together in one e-mail');
+      expect(text).not.toContain('not e-mailed');
+    },
+  );
+  it('keeps the words of the other alerts', () => {
+    const { text } = renderNotification('adminNewEscalation', vars, {
+      userGuide: '',
+    });
+    expect(text).toContain('not e-mailed until the rate drops');
+  });
+});

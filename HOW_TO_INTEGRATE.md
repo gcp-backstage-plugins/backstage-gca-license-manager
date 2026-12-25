@@ -933,13 +933,19 @@ A request accepted automatically or approved by an administrator can wait for da
 `queue` or `buffer-retry` job, _Retry now_, or a run that resumes an approval, the directory is asked again, whatever
 it answered earlier:
 
-| The directory now says | The request |
-|---|---|
-| The account is there and not inactive (any code, any rule) | is served |
-| Inactive, or not found (`http`, `ldap`, `google-workspace`, your module) | is **held** |
-| An account without a status | keeps its place, and is asked again at the next run |
-| `catalog` mode: not found, or a label saying inactive | is served: the catalog proves no departure |
-| No answer | keeps its place, and is asked again at the next run |
+`real` is `http`, `ldap`, `google-workspace` or a directory module of your own; `catalog` is gcp-core's degraded mode.
+
+| The directory now says | Accepted automatically, `real` | Accepted automatically, `catalog` | Approved by an administrator, `real` | Approved by an administrator, `catalog` |
+|---|---|---|---|---|
+| Eligible | served | served | served | served |
+| Refused by an eligibility rule or code | served | served | served | served |
+| Inactive | **held** | served | **held** | served |
+| Not found | **held** | served | **held** | served |
+| An account without a status | kept | kept | served | served |
+| No answer | kept | kept | kept | kept |
+
+_Kept_: the request keeps its place and is asked again at the next run. A code or a rule changed since the acceptance
+does not undo it, and the catalog proves no departure.
 
 A **held** request gets no license and keeps no seat. It stays in the waiting list (an approval not yet processed moves
 there) or in the delayed requests, shown as _Held: the directory no longer confirms the account_ (`waitingFor:
@@ -960,13 +966,21 @@ It is released:
 - by the person: they leave the waiting list.
 
 No administrator can give it a license while the directory refuses. When Google already licenses the person, the
-license is recorded without the group access, as for a removal.
+license is recorded without the group access, and the access added for the request is taken back. The administrators
+are e-mailed once; nothing is sent to the person.
+
+The groups a person was not in are asked about one by one (`memberships.lookup`) before access is given. In a group of
+more than 1,000 direct members the answer cannot be told, and nothing is noted: a hold then takes nothing back at once.
+`subscription-refresh` still removes it from whoever has no license; where a license was recorded without the access,
+remove it by hand (the e-mail says so).
+
+**Order**: first in, first out among the requests that can be served. Those held, or not answered about, are asked again
+first, the longest ago first, within half of the run at most; the other half serves the list.
 
 **Cost and bounds of a run**: one directory lookup per request about to be served or retried, one read of Google's
-licensed users for all those it holds, and no more lookups after two minutes. A `queue` run retries 200 held or
-unchecked requests at most, a `buffer-retry` run asks about 200 delayed ones at most and none after five in a row
-without an answer; each attempt is dated, and the next run starts with those left. In shadow mode nothing is served and
-nobody is asked.
+licensed users for all those it holds, and no more lookups after two minutes. A `queue` run asks again about 200 held
+or unchecked requests at most; a `buffer-retry` run makes 200 lookups at most, 100 of them on those held or not
+answered about, and none after five in a row without an answer. In shadow mode nothing is served and nobody is asked.
 
 A request submitted and served at once is not asked about again: its directory check can be up to an hour old.
 An approval processed by the call that makes it asks the directory right there.

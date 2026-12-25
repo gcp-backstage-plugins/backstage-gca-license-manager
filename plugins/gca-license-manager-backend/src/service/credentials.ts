@@ -30,8 +30,8 @@ export interface MembershipLister {
     /** For each principal of some groups only: the write that adds them to the others, and to those alone. */
     partial: ReadonlyMap<string, () => Promise<void>>;
   }>;
-  /** The target groups the person is not in. */
-  groupsWithout(email: string): Promise<string[]>;
+  /** The target groups the person is not in; `undefined` when a look-up cannot say. */
+  groupsWithout(email: string): Promise<string[] | undefined>;
   /** Removes them from these groups alone. */
   removeFrom(email: string, groups: string[]): Promise<void>;
 }
@@ -97,9 +97,16 @@ export function createGroupsCredentials(
     async groupsWithout(email) {
       const without: string[] = [];
       for (const g of groups) {
-        const members = await client.listMembers(g);
-        if (!members.some(m => m.email.toLowerCase() === email.toLowerCase()))
-          without.push(g);
+        if (client.lookupMember) {
+          const { status } = await client.lookupMember(g, email);
+          if (status === 'unknown') return undefined;
+          if (status === 'absent') without.push(g);
+        } else {
+          // A client of the adopter written before the look-up: the members are listed.
+          const members = await client.listMembers(g);
+          if (!members.some(m => m.email.toLowerCase() === email.toLowerCase()))
+            without.push(g);
+        }
       }
       return without;
     },

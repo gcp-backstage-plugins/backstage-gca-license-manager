@@ -192,6 +192,8 @@ export interface RequestServiceOptions {
 
 type Row = Record<string, any>;
 
+const TAKE_BACKS_A_RUN = 200;
+
 export type Judgment =
   | 'confirmed'
   | 'refused'
@@ -1015,7 +1017,10 @@ export class RequestService {
   private async stillThere(r: Row, run: ServingRun): Promise<Recheck> {
     const id = Number(r.id);
     const asked = this.now();
-    const judged = await this.judge(r.user_email, {}, true, true, true);
+    // An administrator's approval also stands for an account without a status (decision approvals.no-status).
+    const automatic =
+      r.decision !== 'APPROVED' && r.dir_provider !== APPROVAL_SOURCE;
+    const judged = await this.judge(r.user_email, {}, true, true, automatic);
     if (judged === 'unanswered' || judged === 'unjudged') {
       this.options.logger.warn(
         `request ${id} could not be checked: ${
@@ -1049,6 +1054,8 @@ export class RequestService {
     const done = await this.unlessLicensed(r, {
       api: 'JOB',
       run,
+      // Nothing is sent to the person (proposed): they are not confirmed.
+      tell: false,
       audit: {
         actor: DIRECTORY_CHECK_ACTOR,
         action: 'request.record',
@@ -1095,15 +1102,60 @@ export class RequestService {
           });
       },
     });
-    if (done !== 'closed') return done;
+    const recorded = done !== 'closed' && done.result === 'licensed';
+    if (done !== 'closed' && !recorded) return done;
+    if (recorded) first = await this.holdRecorded(id, email);
     await this.takeBack(id);
     if (first)
       await this.options.adminAlerts?.alert(
         'adminRequestHeld',
-        { at: this.now(), requester: email, requestId: id },
+        {
+          at: this.now(),
+          requester: email,
+          requestId: id,
+          ...(recorded ? { recorded: true } : {}),
+        },
         id,
       );
-    return { result: 'held', answered: true };
+    return done === 'closed' ? { result: 'held', answered: true } : done;
+  }
+
+  /**
+   * The license Google had given is recorded without the access: the request is marked held too, so that what was
+   * given for it is taken back, and its confirmation e-mail is never sent.
+   */
+  private async holdRecorded(id: number, email: string): Promise<boolean> {
+    const at = this.now();
+    return this.knex.transaction(async trx => {
+      const n = await trx('license_requests')
+        .where({ id })
+        .whereNull('held_at')
+        .update({ held_at: at, email_at: at, updated_at: at });
+      if (n === 1)
+        await auditIn(trx).append({
+          actor: DIRECTORY_CHECK_ACTOR,
+          action: 'request.hold',
+          target: email,
+          dryRun: false,
+          details: { requestId: id, licensedAtGoogle: true },
+        });
+      return n === 1;
+    });
+  }
+
+  /**
+   * Tries again the removals that did not go through, for the requests nobody looks at anymore: recorded, or closed
+   * since they were held.
+   */
+  async takeBackPending(): Promise<void> {
+    if (this.options.config.shadowMode) return;
+    const ids = await this.knex('license_requests')
+      .whereNotNull('held_at')
+      .whereRaw('cardinality(access_added) > 0')
+      .orderBy('updated_at')
+      .limit(TAKE_BACKS_A_RUN)
+      .pluck('id');
+    for (const id of ids) await this.takeBack(Number(id));
   }
 
   /**
@@ -1119,9 +1171,10 @@ export class RequestService {
       .first('user_email', 'access_added');
     if (!r?.access_added?.length) return;
     const email: string = r.user_email;
+    // A license recorded without the access gives none.
     const elsewhere =
       (await this.knex('license_assignments')
-        .where({ user_email: email })
+        .where({ user_email: email, access_withheld: false })
         .whereNull('ended_at')
         .first('id')) ??
       (await this.knex('license_requests')
@@ -1225,8 +1278,13 @@ export class RequestService {
     r: Row,
     {
       run,
+      tell = true,
       ...opts
-    }: Pick<Closing, 'api' | 'audit' | 'close'> & { run?: ServingRun },
+    }: Pick<Closing, 'api' | 'audit' | 'close'> & {
+      run?: ServingRun;
+      /** Whether the person is told of a license recorded here. */
+      tell?: boolean;
+    },
   ): Promise<Recheck | 'closed'> {
     const id = Number(r.id);
     const email: string = r.user_email;
@@ -1268,7 +1326,7 @@ export class RequestService {
     if (done.kind === 'unrecorded')
       return kept('unrecorded', { why: done.why });
     if (done.kind === 'recorded') {
-      await this.afterFulfilment(email, done.result, {});
+      if (tell) await this.afterFulfilment(email, done.result, {});
       return kept('licensed', { recorded: { withheld: done.withheld } });
     }
     return 'closed';

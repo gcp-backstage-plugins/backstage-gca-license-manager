@@ -63,9 +63,11 @@ Not asked to the operator.
 
 - `serving.recheck-automatic`: a request accepted automatically and waiting is checked again the same way; only the
   account counts (a code or a rule changed since does not undo the acceptance, the catalog proves no departure, an
-  account without a status is asked again); the administrators are told once and nobody behind is blocked (#26).
+  account without a status is asked again, which an administrator's approval does not need); the administrators are
+  told once and nobody behind is blocked (#26).
 - `serving.held-access`: the access given for a request then held is taken back, not the access the person held
-  before or holds by another license (#26).
+  before or holds by another license; so also when Google had already given the license, which is then recorded without
+  the access, the administrators e-mailed once and nothing sent to the person (#26).
 - `serving.held-sentence`: a person whose request is held reads on *My License* that it needs an administrator, without
   the reason (#26).
 
