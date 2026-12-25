@@ -33,6 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the changelog check compares the pull request with its base
 
       - name: Markdown (tables, anchors)
         if: ${{ !cancelled() }}
@@ -72,6 +73,13 @@ jobs:
       - name: Diagrams up to date with their sources
         if: ${{ !cancelled() }}
         run: python3 .harness/scripts/diagrams-render.py --check
+
+      # Warns, never fails: a pull request that changes the adopter contract adds a file to changelog.d/.
+      - name: Changelog entry (warning only)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/changelog-check.py --base "origin/$BASE_REF"
 
       # repo.genericity (docs/DECISIONS.md): no company-specific value; allow-list in scripts/
       - name: Genericity guard

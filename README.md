@@ -38,6 +38,34 @@ exist as tested engines that nothing calls yet), the other admin pages, the inve
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see
 [Progress](#progress)).
 
+## Install
+
+**Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages
+come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
+
+```text
+c4b86484a61c3da436256b642843bec8791055fa
+```
+
+It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it writes nothing to Google until you
+switch it off.
+
+## What's new
+
+- **2026-12-25**: a directory refusal no longer closes a waiting request before Google was asked about its license
+  ([#148](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/148), [#151](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/151)).
+- **2026-12-25**: CSV export on the four administration views, with a comma or semicolon separator
+  ([#149](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/149), [#152](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/152)).
+- **2026-12-25**: administrators act on the waiting list and on delayed requests
+  ([#142](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/142)).
+- **2026-12-25**: a reference permission policy, and a navigation entry when the plugin is discovered
+  ([#139](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/139), [#141](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/141)).
+- **2026-12-24**: a renewal applies the checks of a request: read what to tell your administrators before you upgrade
+  ([#137](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/137)).
+
+All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
+
 ## What it changes, concretely
 
 Rows marked *planned* are not built yet.
@@ -108,24 +136,6 @@ Rows marked *planned* are not built yet.
 <!-- harness:end progress -->
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
-
-## Quick start
-
-**Not yet released**, nothing is published to npm. To try it in a Backstage app, install it from GitHub:
-[HOW_TO_INTEGRATE.md › Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github). To work on the
-plugin itself (Node `^24.15.0 || ^26.13.0`; Yarn is the release committed in
-`.yarn/releases`, so Corepack is not required):
-
-```bash
-git clone git@github.com:gcp-backstage-plugins/backstage-gca-license-manager.git
-# or: git clone https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git
-cd backstage-gca-license-manager
-yarn install --immutable && yarn tsc && yarn lint && yarn test && yarn build
-bash scripts/local-check.sh        # the repository checks, the same as CI
-```
-
-No `yarn` command on your machine? Run the committed release with Node in place of `yarn`:
-`node .yarn/releases/yarn-4.13.0.cjs install --immutable`.
 
 ## Configuration
 
