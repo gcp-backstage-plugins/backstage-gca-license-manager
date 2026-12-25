@@ -37,6 +37,8 @@ export interface MembershipLister {
 }
 /** In the list of groups given to someone: the provider cannot say which, the whole access was not held. */
 export const WHOLE_ACCESS = '*';
+/** In the same list: which groups were given could not be told, so none is taken back on that word. */
+export const UNTOLD_ACCESS = '?';
 
 /** Adds the user to every target group, removes from every one. */
 export function createGroupsCredentials(

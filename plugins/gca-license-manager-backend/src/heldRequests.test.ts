@@ -536,6 +536,68 @@ describeWithDatabase('checked again before serving (PostgreSQL 16)', () => {
     ).toMatchObject([{ access_withheld: true, subscription_id: NEW_ORDER }]);
   });
 
+  describe('approvals to resume', () => {
+    const approvals = async (n: number) => {
+      for (let i = 0; i < n; i++)
+        await db.knex('license_requests').insert({
+          user_email: `late${i}@example.com`,
+          status: 'PENDING_ADMIN',
+          duration_code: '1M',
+          escalated_at: new Date(),
+          decided_at: new Date(),
+          ...APPROVED,
+        });
+    };
+
+    it('are not looked up past the time of the run', async () => {
+      const plugin = await start();
+      await approvals(3);
+      slowLookups(plugin, 3 * 60_000);
+      plugin.directory.lookups.length = 0;
+      await plugin.run('buffer-retry');
+      expect(plugin.directory.lookups).toHaveLength(1);
+    });
+
+    it('are left after five in a row without an answer', async () => {
+      const plugin = await start();
+      await approvals(7);
+      plugin.directory.down = true;
+      plugin.directory.lookups.length = 0;
+      await plugin.run('buffer-retry');
+      expect(plugin.directory.lookups).toHaveLength(5);
+    });
+  });
+
+  it('keeps every notice of a grouped e-mail that could not be sent', async () => {
+    const plugin = await start();
+    for (let i = 0; i < 10; i++)
+      await db.knex('notifications').insert({
+        recipient: ADMIN,
+        event_type: 'adminRequestHeld',
+        subject: 'Request held',
+        status: 'SENT',
+        created_at: new Date(),
+      });
+    await waits(plugin, LEAVER);
+    await waits(plugin, NEXT, APPROVED, 1);
+    plugin.directory.gone.add(LEAVER);
+    plugin.directory.gone.add(NEXT);
+    await plugin.run('queue');
+    const real = Date.now.bind(Date);
+    let later = 61 * 60_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => real() + later);
+    plugin.state.mailDown = true;
+    await plugin.run('queue');
+    await plugin.settled();
+    plugin.state.mailDown = false;
+    later += 3 * 60 * 60_000;
+    await plugin.run('queue');
+    const [mail, ...others] = await told(plugin);
+    expect(others).toEqual([]);
+    expect(mail.text).toContain(LEAVER);
+    expect(mail.text).toContain(NEXT);
+  });
+
   it('frees the seat a held request had reserved', async () => {
     const plugin = await start();
     const { requestId } = await delayed(plugin, LEAVER);
@@ -828,6 +890,90 @@ describeWithDatabase('checked again before serving (PostgreSQL 16)', () => {
       expect((await plugin.request(requestId)).held_at).not.toBeNull();
     });
 
+    /** The one e-mail about OTHER, delayed after the group step, then gone and licensed at Google. */
+    async function mailOf(plugin: Plugin, before: () => void = () => {}) {
+      await plugin.buffer();
+      plugin.google.licensed.add(OTHER);
+      plugin.directory.inactive.add(OTHER);
+      before();
+      await plugin.run('buffer-retry');
+      const [mail] = await told(plugin);
+      return mail.text;
+    }
+
+    it('says in the e-mail that the access was taken back', async () => {
+      const plugin = await start();
+      expect(await mailOf(plugin)).toContain(
+        'the access added for this request is taken back',
+      );
+    });
+
+    it('says in the e-mail that the removal is tried again', async () => {
+      const plugin = await start();
+      const text = await mailOf(plugin, () => {
+        const state: Set<string> = (plugin.groups as any).state.get(GROUP);
+        jest.spyOn(state, 'delete').mockImplementation(() => {
+          throw new Error('groups HTTP 503');
+        });
+      });
+      expect(text).toContain('could not be taken back yet');
+      expect(text).not.toContain('is taken back');
+    });
+
+    it('asks for a removal by hand when the look-up could not say', async () => {
+      const plugin = await start();
+      (plugin.groups as any).denied.add(GROUP);
+      const text = await mailOf(plugin);
+      expect(text).toContain('remove it by hand in the access groups');
+      expect(text).not.toContain('is taken back');
+      expect(await members(plugin)).toContain(OTHER);
+    });
+
+    it('says in one e-mail for several what became of each access', async () => {
+      const plugin = await start();
+      for (let i = 0; i < 10; i++)
+        await db.knex('notifications').insert({
+          recipient: ADMIN,
+          event_type: 'adminRequestHeld',
+          subject: 'Request held',
+          status: 'SENT',
+          created_at: new Date(),
+        });
+      const noted = {
+        taken: [GROUP],
+        pending: [GROUP],
+        manual: ['?'],
+      };
+      for (const [name, access_added] of Object.entries(noted)) {
+        const email = `${name}@example.com`;
+        await plugin.stored(email, 'BUFFERED', {
+          ...APPROVED,
+          credentials_at: new Date(),
+          access_added,
+        });
+        await plugin.groups.addMember(GROUP, email);
+        plugin.google.licensed.add(email);
+        plugin.directory.gone.add(email);
+      }
+      const state: Set<string> = (plugin.groups as any).state.get(GROUP);
+      const remove = state.delete.bind(state);
+      jest.spyOn(state, 'delete').mockImplementation(member => {
+        if (member === 'pending@example.com') throw new Error('groups 503');
+        return remove(member);
+      });
+      await plugin.run('buffer-retry');
+      const real = Date.now.bind(Date);
+      jest.spyOn(Date, 'now').mockImplementation(() => real() + 61 * 60_000);
+      await plugin.run('queue');
+      const mails = await told(plugin);
+      expect(mails).toHaveLength(1);
+      const line = (name: string) =>
+        mails[0].text.split('\n').find(l => l.includes(`${name}@example.com`))!;
+      expect(line('taken')).toContain('the access added is taken back');
+      expect(line('pending')).toContain('could not be taken back yet');
+      expect(line('manual')).toContain('remove it by hand');
+    });
+
     it('takes the access back at a later run when the groups could not be reached', async () => {
       const plugin = await start();
       await plugin.buffer();
@@ -864,7 +1010,8 @@ describeWithDatabase('checked again before serving (PostgreSQL 16)', () => {
       const plugin = await start();
       (plugin.groups as any).denied.add(GROUP);
       const { requestId } = await plugin.buffer();
-      expect(await noted(requestId)).toBeNull();
+      // That it could not be told is kept, so that nobody is told it was taken back.
+      expect(await noted(requestId)).toEqual(['?']);
     });
 
     it('lists the members with a client that has no look-up', async () => {

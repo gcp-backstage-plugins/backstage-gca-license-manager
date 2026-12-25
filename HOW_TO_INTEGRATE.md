@@ -967,12 +967,13 @@ It is released:
 
 No administrator can give it a license while the directory refuses. When Google already licenses the person, the
 license is recorded without the group access, and the access added for the request is taken back. The administrators
-are e-mailed once; nothing is sent to the person.
+are e-mailed once, nothing is sent to the person; the e-mail says whether that access was taken back, could not be yet
+(it is tried again at each run), or could not be told and is to be removed by hand.
 
 The groups a person was not in are asked about one by one (`memberships.lookup`) before access is given. In a group of
-more than 1,000 direct members the answer cannot be told, and nothing is noted: a hold then takes nothing back at once.
-`subscription-refresh` still removes it from whoever has no license; where a license was recorded without the access,
-remove it by hand (the e-mail says so).
+more than 1,000 direct members the answer cannot be told: that is noted, and a hold then takes nothing back.
+`subscription-refresh` still removes the access of whoever has no license; where a license was recorded without the
+access, remove it by hand in the access groups.
 
 **Order**: first in, first out among the requests that can be served. Those held, or not answered about, are asked again
 first, the longest ago first, within half of the run at most; the other half serves the list.

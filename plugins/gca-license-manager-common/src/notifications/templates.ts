@@ -63,8 +63,11 @@ export interface NotificationVars {
   delayed?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
-  /** Google had given the license of the held request: it is recorded without the group access. */
-  recorded?: boolean;
+  /**
+   * Google had given the license of the held request, recorded without the group access: what became of the access
+   * added for the request. `manual`: which it was could not be told.
+   */
+  recordedAccess?: 'taken' | 'pending' | 'manual' | 'none';
   /** The license holders an administrator alert is about. */
   holders?: string[];
   /** The last administrator alert of this kind sent to this address within the hour. */
@@ -93,6 +96,15 @@ export const GROUPED_EVENTS: readonly GcaEvent[] = [
 /** How many holders one alert names. */
 const HOLDERS_NAMED = 20;
 
+const RECORDED =
+  'Google had already given this license: it is recorded without the group access';
+const RECORDED_WITHOUT_ACCESS = {
+  taken: `${RECORDED}, and the access added for this request is taken back.`,
+  pending: `${RECORDED}. The access added for this request could not be taken back yet: it is tried again at each run.`,
+  manual: `${RECORDED}. Whether access was added for this request could not be told, and it could not be taken back: remove it by hand in the access groups.`,
+  none: `${RECORDED}. No access was added for this request.`,
+};
+
 function adminRequestHeld(v: NotificationVars): [string, string[]] {
   const release =
     'Each is served once the directory confirms the account again. Else remove it (Waiting list) or abandon it (Delayed requests).';
@@ -100,19 +112,20 @@ function adminRequestHeld(v: NotificationVars): [string, string[]] {
     return [
       `Gemini Code Assist: ${v.holders!.length} requests held`,
       [
-        'Requests of these people were accepted earlier, and the directory no longer knows their account or names it inactive: no license is given.',
+        'Requests of these people were accepted earlier, and the directory no longer knows their account or names it inactive: no license is given, save one Google had already given, said beside the address.',
         ...v.holders!.map(h => `    ${inline(h)}`),
         release,
       ],
     ];
   const who = inline(v.requester ?? v.holders?.[0]);
   const why = `The request of ${who} was accepted earlier, and the directory no longer knows the account or names it inactive`;
-  if (v.recorded)
+  if (v.recordedAccess)
     return [
       `Gemini Code Assist: license recorded without access, ${who}`,
       [
         `${why}.`,
-        'Google had already given this license: it is recorded without the group access, and the access added for this request is taken back. Check the access groups, and remove the license if they should not have it.',
+        RECORDED_WITHOUT_ACCESS[v.recordedAccess],
+        'Check the access groups, and remove the license if they should not have it.',
       ],
     ];
   return [

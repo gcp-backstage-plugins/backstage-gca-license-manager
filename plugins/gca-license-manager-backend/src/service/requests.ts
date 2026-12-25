@@ -79,10 +79,10 @@ import {
   ClosingResult,
   Withheld,
 } from './closing';
-import type { NoticeOutbox } from './noticeOutbox';
+import type { AlertVars, NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import type { MembershipLister } from './credentials';
-import { WHOLE_ACCESS } from './credentials';
+import { UNTOLD_ACCESS, WHOLE_ACCESS } from './credentials';
 import { inPool, PoolLockTimeoutError } from './pool';
 import { ServingRun, servingRun } from './servingRun';
 import { countingCodes } from './allowlist';
@@ -191,6 +191,21 @@ export interface RequestServiceOptions {
 }
 
 type Row = Record<string, any>;
+
+/**
+ * What became of the access added for a request held with a license Google had given. `r` is the request as it was
+ * before: a grant made without noting what it added cannot be told either.
+ */
+function accessFate(
+  r: Row,
+  takenBack: boolean,
+): NonNullable<AlertVars['recordedAccess']> {
+  if (takenBack) return 'taken';
+  const added: string[] | null = r.access_added;
+  if (added?.includes(UNTOLD_ACCESS) || (!added && r.credentials_at))
+    return 'manual';
+  return added?.length ? 'pending' : 'none';
+}
 
 const TAKE_BACKS_A_RUN = 200;
 
@@ -1105,7 +1120,7 @@ export class RequestService {
     const recorded = done !== 'closed' && done.result === 'licensed';
     if (done !== 'closed' && !recorded) return done;
     if (recorded) first = await this.holdRecorded(id, email);
-    await this.takeBack(id);
+    const takenBack = await this.takeBack(id);
     if (first)
       await this.options.adminAlerts?.alert(
         'adminRequestHeld',
@@ -1113,7 +1128,7 @@ export class RequestService {
           at: this.now(),
           requester: email,
           requestId: id,
-          ...(recorded ? { recorded: true } : {}),
+          ...(recorded ? { recordedAccess: accessFate(r, takenBack) } : {}),
         },
         id,
       );
@@ -1152,6 +1167,8 @@ export class RequestService {
     const ids = await this.knex('license_requests')
       .whereNotNull('held_at')
       .whereRaw('cardinality(access_added) > 0')
+      // Nothing to try for those whose access could not be told.
+      .whereRaw('not (? = any(access_added))', [UNTOLD_ACCESS])
       .orderBy('updated_at')
       .limit(TAKE_BACKS_A_RUN)
       .pluck('id');
@@ -1163,13 +1180,14 @@ export class RequestService {
    * a license or another request of theirs gives it. Kept on the request until it is done, and tried again at each
    * look at it.
    */
-  private async takeBack(id: number): Promise<void> {
+  private async takeBack(id: number): Promise<boolean> {
     const { credentials, logger } = this.options;
     const r: Row | undefined = await this.knex('license_requests')
       .where({ id })
       .whereNotNull('held_at')
       .first('user_email', 'access_added');
-    if (!r?.access_added?.length) return;
+    if (!r?.access_added?.length || r.access_added.includes(UNTOLD_ACCESS))
+      return false;
     const email: string = r.user_email;
     // A license recorded without the access gives none.
     const elsewhere =
@@ -1183,7 +1201,7 @@ export class RequestService {
         .whereNull('held_at')
         .where('processing_until', '>', this.now())
         .first('id'));
-    if (elsewhere) return;
+    if (elsewhere) return false;
     const groups = credentials as typeof credentials &
       Partial<MembershipLister>;
     try {
@@ -1205,11 +1223,12 @@ export class RequestService {
           (e as Error)?.name
         }`,
       );
-      return;
+      return false;
     }
     await this.knex('license_requests')
       .where({ id })
       .update({ access_added: null, credentials_at: null });
+    return true;
   }
 
   /**

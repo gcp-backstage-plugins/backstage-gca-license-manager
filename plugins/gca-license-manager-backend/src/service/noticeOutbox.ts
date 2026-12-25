@@ -40,8 +40,15 @@ const SEND_WAIT_MS = 30 * 1000;
 /** How long a stop waits for the pass in hand. */
 export const STOP_WAIT_MS = 10 * 1000;
 const ROWS_PER_PASS = 500;
-const RECORDED_AT_GOOGLE =
-  'license already given at Google: recorded without the group access';
+/** What the grouped e-mail says beside an address whose license Google had given. */
+const RECORDED_ACCESS = {
+  taken: 'the access added is taken back',
+  pending:
+    'the access added could not be taken back yet, it is tried again at each run',
+  manual:
+    'the access could not be taken back: remove it by hand in the access groups',
+  none: 'no access was added for this request',
+};
 /** A delivery to try again; any other journal status is final. */
 const RETRIED = ['FAILED', 'UNREACHABLE'];
 
@@ -475,8 +482,12 @@ export class NoticeOutbox {
     const holders = rows.flatMap(
       r =>
         r.vars_json.holders ?? [
-          r.vars_json.recorded
-            ? `${r.vars_json.requester} (${RECORDED_AT_GOOGLE})`
+          r.vars_json.recordedAccess
+            ? `${
+                r.vars_json.requester
+              } (license already given at Google, recorded without the group access; ${
+                RECORDED_ACCESS[r.vars_json.recordedAccess]
+              })`
             : r.vars_json.requester!,
         ],
     );

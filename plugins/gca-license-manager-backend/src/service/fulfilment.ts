@@ -23,6 +23,7 @@ import { AccessRefusal, accessRefusal } from './accessRefusal';
 import {
   CredentialsError,
   MembershipLister,
+  UNTOLD_ACCESS,
   WHOLE_ACCESS,
 } from './credentials';
 import { errorText } from './logText';
@@ -539,8 +540,8 @@ export class FulfilmentService {
   }
 
   /**
-   * The access the person does not hold yet. When it cannot be read nothing is noted: a hold then takes nothing back,
-   * and the reconciliation removes what a person without a license has, as for anyone.
+   * The access the person does not hold yet. When it cannot be told, that is noted (`UNTOLD_ACCESS`): a hold then takes
+   * nothing back, and the reconciliation removes what a person without a license has, as for anyone.
    */
   private async noteAccessAdded(req: RequestRow): Promise<void> {
     const { credentials, logger } = this.options;
@@ -559,9 +560,8 @@ export class FulfilmentService {
           : [WHOLE_ACCESS];
     } catch (err) {
       logger.warn(`access groups not read before a grant: ${errorText(err)}`);
-      return;
     }
-    if (!added) return;
+    added ??= [UNTOLD_ACCESS];
     req.access_added = added;
     await this.knex('license_requests')
       .where({ id: Number(req.id) })

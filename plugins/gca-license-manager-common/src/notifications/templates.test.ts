@@ -176,3 +176,41 @@ describe('the tenth alert within an hour', () => {
     expect(text).toContain('not e-mailed until the rate drops');
   });
 });
+
+// A license Google had given to someone gone: what became of the access added for their request.
+describe('the alert about a license recorded without access', () => {
+  const vars = {
+    email: 'a@example.com',
+    at,
+    toAdmin: true,
+    requester: 'b@example.com',
+    requestId: 3,
+  };
+  const text = (access: 'taken' | 'pending' | 'manual' | 'none') =>
+    renderNotification(
+      'adminRequestHeld',
+      { ...vars, recordedAccess: access },
+      { userGuide: '' },
+    ).text;
+
+  it('says the access is taken back only when it was', () => {
+    expect(text('taken')).toContain(
+      'the access added for this request is taken back',
+    );
+    for (const other of ['pending', 'manual', 'none'] as const)
+      expect(text(other)).not.toContain('is taken back');
+  });
+  it('says that a removal that failed is tried again', () => {
+    expect(text('pending')).toContain(
+      'The access added for this request could not be taken back yet: it is tried again at each run.',
+    );
+  });
+  it('asks for a removal by hand when the access could not be told', () => {
+    expect(text('manual')).toContain(
+      'it could not be taken back: remove it by hand in the access groups',
+    );
+  });
+  it('says so when no access was added', () => {
+    expect(text('none')).toContain('No access was added for this request.');
+  });
+});
