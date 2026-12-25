@@ -586,6 +586,10 @@ account is external as soon as **one** pattern or **one** rule matches. With not
 > them a license. If your contractors are not in the directory, add them there first (or they can get no license).
 > gcp-core's `catalog` mode blocks nobody for being absent. An external person who is present and active is still never
 > approved automatically.
+>
+> With `google-workspace`, an address outside `googleWorkspace.domains` is not "not found" but an error: such a person
+> is told to try again in a few minutes, every time, and is never checked. List the domains of your external people too,
+> if their accounts are in your Workspace.
 
 ```yaml
 gcaLicenseManager:
