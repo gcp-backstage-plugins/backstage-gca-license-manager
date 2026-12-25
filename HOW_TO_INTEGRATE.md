@@ -420,7 +420,8 @@ corrupt`). Do this first, while the current version still runs:
 
 Then stop every replica and back up the database of this plugin (by default Backstage's
 `backstage_plugin_gca-license-manager`). Run the query above again: a job may have held a request while you removed it.
-If somebody who should not have the access is still there, start the current version again and remove the request.
+If somebody who should not have the access is still there, start the current version again and remove the request,
+then back up again: the backup taken before is out of date.
 Before the blocks below, list the licenses held without the group access:
 
 ```sql
