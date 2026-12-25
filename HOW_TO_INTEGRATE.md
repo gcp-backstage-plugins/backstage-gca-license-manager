@@ -334,7 +334,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 4. Wire them: add `backend.add(import('@gcp-backstage/backstage-plugin-gca-license-manager-backend'));` to
    `packages/backend/src/index.ts`. A dependency alone loads nothing in the backend (health then answers `404`). The
-   frontend needs no code when `app.packages` is `all`, else see [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+   frontend needs no code when `app.packages` is `all` or keeps this package (the page at `/gca-licenses` and its
+   navigation entry _GCA licenses_ are discovered), else see [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
    `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
