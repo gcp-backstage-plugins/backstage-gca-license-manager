@@ -24,6 +24,8 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
    ```
    The Node step needs Node `^24.15.0 || ^26.13.0` and runs, from the root:
    `yarn install --immutable && yarn tsc && yarn lint && yarn test --coverage && yarn build && yarn check:generated`.
+   No `yarn` command on your machine? Run the committed release with Node in place of `yarn`:
+   `node .yarn/releases/yarn-4.13.0.cjs install --immutable`.
    Database tests need a PostgreSQL 16 reachable through `GCA_TEST_DATABASE_URL` (CI starts a service container;
    locally, see [Database tests](#database-tests)); without the variable they are skipped and the run says so.
 6. **A draft PR**, `Closes #n` per issue, what was verified, what was not. "Ready for review" when everything is done
@@ -65,6 +67,7 @@ an ADR ([docs/adr/README.md](docs/adr/README.md)) in the same PR, and a deviatio
 - `templates/`, `HOW_TO_INTEGRATE.md`, `docs/iam-permissions.md` and the REST API are a public contract: changes are
   backward compatible (new fields optional or with a default) and `HOW_TO_INTEGRATE.md` stays true.
 - Migrations are additive; a released migration is never edited.
+- A change an adopter would notice adds a file to [`changelog.d/`](changelog.d/README.md), upgrade notes included.
 - Every external write goes through the shadow boundary (shadow mode is the default of the example configuration).
 - The README stays up to date: badges, architecture diagram, progress table (`/readme-update`).
 - No secret, no personal data, no company name, billing account, order id, group address, project id or internal URL
