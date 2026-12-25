@@ -408,6 +408,90 @@ install: the one of [README › Install](README.md#install), or the one of the p
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
    `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
+**To go back to an older commit**: a version older than the database does not start (`The migration directory is
+corrupt`). Do this first, while the current version still runs:
+
+- remove, in the _Waiting list_ and _Delayed requests_ views, the requests of people who should not have the group
+  access: this query gives them. Then leave the plugin running until their e-mails are sent.
+
+  ```sql
+  SELECT user_email, status FROM license_requests WHERE access_withheld AND status IN ('QUEUED', 'BUFFERED');
+  ```
+
+Then stop every replica and back up the database of this plugin (by default Backstage's
+`backstage_plugin_gca-license-manager`). Run the query above again: a job may have held a request while you removed it.
+If somebody who should not have the access is still there, start the current version again and remove the request.
+Before the blocks below, list the licenses held without the group access:
+
+```sql
+SELECT id, user_email FROM license_assignments WHERE access_withheld AND ended_at IS NULL;
+```
+
+The older version does not know that the access is withheld and gives it, and upgrading again does not restore the
+withholding. For each of these people who should not have the access, remove the license now: unassign it in Google,
+then end its record (`<id>` from the query above, `<your-email>` yours):
+
+```sql
+UPDATE license_assignments SET ended_at = now(), end_reason = 'ADMIN_REMOVAL', ended_by = '<your-email>'
+  WHERE id = <id> AND access_withheld AND ended_at IS NULL;
+```
+
+It must answer `UPDATE 1`; `UPDATE 0` means a wrong `<id>`, and nothing changed. This step writes no row in the audit
+log: keep your own note of it.
+
+What is lost by going back:
+
+- what the dropped columns held;
+- an escalated renewal that waits becomes an ordinary request, which can only be rejected while the person holds a
+  license;
+- the cancellation e-mails still waiting: the older version does not send them.
+
+Run the block of each migration the older version does not have, newest first, with `psql -v ON_ERROR_STOP=1`. Each
+block is one transaction: if a statement is refused (the role must own the tables), nothing of the block is done. Fix
+the cause and run it again. If you cannot, restore the backup you just took: an older one also loses the licenses and
+decisions recorded since, while Google keeps the licenses.
+
+```sql
+-- 20261229000000_order_switch_state (#151)
+BEGIN;
+ALTER TABLE license_requests DROP COLUMN access_withheld;
+DELETE FROM knex_migrations WHERE name = '20261229000000_order_switch_state.js';
+COMMIT;
+```
+
+```sql
+-- 20261228000000_access_asked_email_claim (#148)
+BEGIN;
+ALTER TABLE license_requests DROP COLUMN email_claimed_until;
+ALTER TABLE license_assignments DROP COLUMN access_asked_at, DROP COLUMN access_unanswered;
+DELETE FROM knex_migrations WHERE name = '20261228000000_access_asked_email_claim.js';
+COMMIT;
+```
+
+```sql
+-- 20261227100000_access_withheld (#142)
+BEGIN;
+ALTER TABLE license_assignments DROP COLUMN access_withheld;
+DELETE FROM knex_migrations WHERE name = '20261227100000_access_withheld.js';
+COMMIT;
+```
+
+```sql
+-- 20261227000000_closed_by_admin (#142)
+BEGIN;
+ALTER TABLE license_requests DROP COLUMN closed_by, DROP COLUMN close_reason;
+DELETE FROM knex_migrations WHERE name = '20261227000000_closed_by_admin.js';
+COMMIT;
+```
+
+```sql
+-- 20261226000000_renewal (#137)
+BEGIN;
+ALTER TABLE license_requests DROP COLUMN renewal_of, DROP COLUMN renewal_expires_at;
+DELETE FROM knex_migrations WHERE name = '20261226000000_renewal.js';
+COMMIT;
+```
+
 **To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's
 root `package.json` at the new commit, run `yarn install`; database migrations run when the backend starts. Read
 _To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass.

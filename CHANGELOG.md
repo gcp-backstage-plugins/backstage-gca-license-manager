@@ -3,7 +3,8 @@
 For adopters. There is no release yet: you install a commit of `master` (README › Install), so changes are listed by
 the date they reached `master` (UTC). Pending entries are in [changelog.d/](changelog.d/README.md).
 
-Database migrations are additive and run when the backend starts.
+Database migrations are additive and run when the backend starts. A version older than the database does not start:
+see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go back to an older commit.
 
 ## 2026-12-25
 
