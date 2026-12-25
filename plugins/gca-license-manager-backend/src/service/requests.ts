@@ -1187,6 +1187,40 @@ export class RequestService {
     return this.toResult(res);
   }
 
+  /**
+   * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
+   * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
+   * writes nothing; a directory that cannot answer confirms nothing.
+   */
+  async accessConfirmed(requestId: number): Promise<boolean> {
+    const r: Row = await this.knex('license_requests')
+      .where({ id: requestId })
+      .first();
+    try {
+      const checked = await this.assess(
+        r.user_email,
+        r.form_answers_json ?? {},
+        r.origin === 'MIGRATION' || r.training_ack,
+      );
+      if (r.decision !== 'APPROVED') return checked.outcome === 'OK';
+      return (
+        !!checked.account &&
+        !departure(
+          checked.account,
+          this.directorySource,
+          this.policy.eligibility.allowedAccountStatuses,
+        )
+      );
+    } catch (e) {
+      this.options.logger.warn(
+        `request ${requestId}: the access is not confirmed, the check threw ${
+          (e as Error)?.name
+        }`,
+      );
+      return false;
+    }
+  }
+
   /** Notifications and hooks of a pipeline outcome (oracle: internal/service/notify.go:170-195). */
   async afterFulfilment(
     email: string,
@@ -1331,7 +1365,12 @@ export class RequestService {
       const n = await trx('license_assignments')
         .where({ id: a.id, expires_at: a.expires_at })
         .whereNull('ended_at')
-        .update({ expires_at: next, duration_code: code });
+        // Accepted by the directory checks: the access is theirs again (`access_withheld`).
+        .update({
+          expires_at: next,
+          duration_code: code,
+          access_withheld: false,
+        });
       if (n !== 1) throw conflict(LICENSE_CHANGED);
       await auditIn(trx).append({
         actor: email,
@@ -1468,6 +1507,7 @@ export class RequestService {
         knex: this.knex,
         shadowMode: this.options.config.shadowMode,
         fulfilment: this.options.fulfilment,
+        requests: this,
         logger: this.options.logger,
         now: this.options.now,
       },
@@ -1525,6 +1565,10 @@ export class RequestService {
       message: `Google had already given you this license: it is now recorded, and you hold it.${
         done.result.accessPending
           ? ' Your access to the projects could not be given yet: it follows.'
+          : ''
+      }${
+        done.accessWithheld
+          ? ' Your access to the projects was not given: your eligibility could not be confirmed. Contact an administrator.'
           : ''
       }`,
     };

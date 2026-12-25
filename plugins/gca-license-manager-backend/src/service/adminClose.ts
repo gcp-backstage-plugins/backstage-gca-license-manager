@@ -62,7 +62,10 @@ export interface EntryDeps {
   knex: Knex;
   config: GcaConfig;
   fulfilment: FulfilmentService;
-  requests: Pick<RequestService, 'afterFulfilment' | 'recheckRequest'>;
+  requests: Pick<
+    RequestService,
+    'afterFulfilment' | 'recheckRequest' | 'accessConfirmed'
+  >;
   credentials: GcaCredentialsProvider;
   audit: AuditLog;
   notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
@@ -80,6 +83,8 @@ export async function openEntry(knex: Knex, kind: EntryKind, id: number) {
   return entry as { id: string; request_id: string; user_email: string };
 }
 
+const ACCESS_WITHHELD =
+  ' Their group access was not given: the directory does not confirm this account (unknown, refused, or not answering). Check it.';
 const ACCESS_PENDING =
   ' The project access could not be given yet: the next subscription refresh gives it.';
 
@@ -163,7 +168,7 @@ export async function closeEntry(
       outcome: 'LICENSED',
       message: `Google had already given this license: it is now recorded, and nothing was closed.${
         done.result.accessPending ? ACCESS_PENDING : ''
-      }`,
+      }${done.accessWithheld ? ACCESS_WITHHELD : ''}`,
     };
   }
   await takeBackAccess(deps, email, actor);

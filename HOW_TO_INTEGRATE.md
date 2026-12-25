@@ -794,7 +794,10 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   another administrator, `503` when Google cannot say whether it already gave the license, `423` when the license pool
   is busy.
 - Every removal and abandon first asks Google whether it already licenses the person, also one added by hand there. If
-  it does, nothing is closed: the license is recorded (`outcome: LICENSED`). The record does not wait for the group
+  it does, nothing is closed: the license is recorded (`outcome: LICENSED`). The group access is given only if the
+  directory, asked then, confirms the person (after an approved escalation: still knows them and does not name them
+  inactive). Else the license is recorded without it, the answer and the audit row say so, and `subscription-refresh`
+  does not give it either, until a renewal of theirs is accepted or approved. The record does not wait for the group
   access: when that cannot be given, the answer says so and the next `subscription-refresh` gives it. When the record
   itself cannot be written (for instance its duration was removed from `policy.durations`), the request is kept
   (`outcome: UNRECORDED`).

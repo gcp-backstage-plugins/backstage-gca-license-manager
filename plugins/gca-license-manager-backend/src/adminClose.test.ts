@@ -10,6 +10,7 @@ import {
 } from './__testUtils__/googleRaces';
 import { holdPoolLock, waitForLockWaiters } from './__testUtils__/poolBarrier';
 import {
+  answered,
   GROUP,
   ME,
   ORDER,
@@ -494,7 +495,7 @@ describeWithDatabase('closing a request that waits (PostgreSQL 16)', () => {
       const plugin = await start();
       const { entryId } = await plugin.stored('a@example.com', 'QUEUED');
       await db.knex('subscriptions').update({ is_current: false });
-      expect((await remove(plugin, entryId)).body.outcome).toBe('CLOSED');
+      expect(answered(await remove(plugin, entryId)).outcome).toBe('CLOSED');
     });
 
     it('changes nothing while the license pool stays locked', async () => {

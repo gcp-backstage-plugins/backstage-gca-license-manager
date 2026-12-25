@@ -132,4 +132,16 @@ describe('planCredentialsReconcile', () => {
     expect(plan.revoke).toEqual(['r1@example.com', 'r2@example.com']);
     expect(plan.grant).toEqual(['g1@example.com', 'g2@example.com']);
   });
+
+  it('never gives the roles to a holder whose access is withheld, nor counts them', () => {
+    const plan = planCredentialsReconcile({
+      principals: [],
+      licensedInDb: new Set(['a@example.com', 'b@example.com']),
+      licensedInGoogle: new Set(['a@example.com', 'b@example.com']),
+      inFlight: new Set(),
+      withheld: new Set(['a@example.com']),
+      maxChanges: 1,
+    });
+    expect(plan.grant).toEqual(['b@example.com']);
+  });
 });

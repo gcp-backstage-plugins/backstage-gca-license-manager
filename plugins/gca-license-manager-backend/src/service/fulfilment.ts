@@ -54,6 +54,8 @@ export interface SubmitOptions {
    * last check and whether the access can be given. Another order current by then: `OrderChangedError`.
    */
   knownLicensed?: string;
+  /** With `knownLicensed`: the directory does not confirm the person, who is not given the access. */
+  withholdAccess?: boolean;
   /** The claim the caller already holds on the request: kept for it when the order changed. */
   held?: Date;
   /** Written with the record of the license, in its transaction. */
@@ -436,7 +438,8 @@ export class FulfilmentService {
       // Always granted, also after an earlier attempt did (the grant is idempotent): the member may have been removed
       // since, by the reconciliation while the request waited or by hand.
       // Shadow mode writes nothing: a grant recorded before it is left as it is.
-      if (!req.credentials_at || !this.options.shadowMode) {
+      const grant = !opts.withholdAccess;
+      if (grant && (!req.credentials_at || !this.options.shadowMode)) {
         await this.write(
           'gca.credentials.grant',
           email,
@@ -446,7 +449,7 @@ export class FulfilmentService {
         );
       }
       stage = 'LICENSE';
-      if (!req.credentials_at) {
+      if (grant && !req.credentials_at) {
         req.credentials_at = this.now();
         await this.knex('license_requests').where({ id }).update({
           credentials_at: req.credentials_at,
@@ -829,7 +832,7 @@ export class FulfilmentService {
     req: RequestRow,
     subscriptionId: string,
     provesAccess: boolean,
-    { actor, recordAudit }: SubmitOptions,
+    { actor, recordAudit, withholdAccess }: SubmitOptions,
   ): Promise<FulfilResult | typeof ORDER_SWITCHED> {
     const id = Number(req.id);
     const now = this.now();
@@ -863,6 +866,7 @@ export class FulfilmentService {
           request_id: id,
           source: req.origin === 'ADMIN' || approved ? 'ADMIN' : 'AUTO',
           assigned_by: assignedBy,
+          access_withheld: !!withholdAccess,
           duration_code: req.duration_code,
           assigned_at: now,
           expires_at: new Date(now.getTime() + days * 24 * 60 * 60 * 1000),

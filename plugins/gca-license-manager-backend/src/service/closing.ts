@@ -3,6 +3,9 @@
  * the license is then recorded, so that nobody is left with a license the database does not know. The rule of an
  * administrator's removal or abandon (issues #98, #99) and of a person who leaves the list (issue #143).
  *
+ * The access groups are not given with that record to a person the directory does not confirm: one it does not know,
+ * refuses, or cannot be asked about (docs/DECISIONS.md › admin-close.access-withheld).
+ *
  * The request is claimed first, as a job claims it. What Google answered holds for the order it was asked about only:
  * both the closing and the record check, under the pool lock, that it is still current, else Google is asked again.
  * The closing also checks that the claim is still this one: it lasts `CLAIM_TTL_MS`.
@@ -19,6 +22,7 @@ import {
   RequestClaimError,
   UnknownDurationError,
 } from './fulfilment';
+import type { RequestService } from './requests';
 import { logged } from './logged';
 import { inPool, PoolLockTimeoutError } from './pool';
 
@@ -40,6 +44,7 @@ export interface ClosingDeps {
   knex: Knex;
   shadowMode: boolean;
   fulfilment: Pick<FulfilmentService, 'submit' | 'licensedNow'>;
+  requests: Pick<RequestService, 'accessConfirmed'>;
   logger: LoggerService;
   now?: () => Date;
 }
@@ -51,7 +56,7 @@ export interface Closing {
   email: string;
   /** Who waits for the answer, for the call to Google. */
   api: 'ADMIN' | 'UX';
-  /** Written with the record of a license Google already gave. */
+  /** Written with the record of a license Google already gave, with whether the access was withheld. */
   audit: Parameters<AuditLog['append']>[0];
   /** What is said when shadow mode can record nothing. */
   shadowRefusal: string;
@@ -63,7 +68,8 @@ export interface Closing {
 
 export type ClosingResult =
   | { kind: 'closed' }
-  | { kind: 'recorded'; result: FulfilResult }
+  /** `accessWithheld`: the directory does not confirm the person, who was not given the access. */
+  | { kind: 'recorded'; result: FulfilResult; accessWithheld: boolean }
   /** Google gave the license and it is not recorded: the request is kept. */
   | { kind: 'unrecorded'; why: string };
 
@@ -125,13 +131,24 @@ async function record(
   claimedUntil: Date,
 ): Promise<ClosingResult | undefined> {
   try {
+    // Google's license says nothing of who the person is today.
+    const accessWithheld = !(await deps.requests.accessConfirmed(
+      closing.requestId,
+    ));
     const result = await deps.fulfilment.submit(closing.requestId, {
       from: [closing.status],
       knownLicensed: order,
       held: claimedUntil,
-      recordAudit: closing.audit,
+      withholdAccess: accessWithheld,
+      recordAudit: {
+        ...closing.audit,
+        details: {
+          ...(closing.audit.details as Record<string, unknown>),
+          ...(accessWithheld ? { accessWithheld } : {}),
+        },
+      },
     });
-    return { kind: 'recorded', result };
+    return { kind: 'recorded', result, accessWithheld };
   } catch (e) {
     if (e instanceof OrderChangedError) return undefined;
     if (e instanceof RequestClaimError) throw lost();
