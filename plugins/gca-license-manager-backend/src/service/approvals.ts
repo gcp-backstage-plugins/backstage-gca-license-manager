@@ -14,8 +14,12 @@ import type {
   DirectoryAccount,
   GcaConfig,
   RejectBody,
+  ExpiryState,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
-import { recogniseExternal } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import {
+  escalationExpiresAt,
+  recogniseExternal,
+} from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type {
   GcaApprovalHook,
   GcaDirectoryProvider,
@@ -32,8 +36,9 @@ import {
 } from './directory';
 import { externalAccountPolicy } from './externalAccounts';
 import type { FulfilmentService } from './fulfilment';
-import { PoolLockTimeoutError } from './pool';
+import { inPool, PoolLockTimeoutError } from './pool';
 import { logged } from './logged';
+import { renewalVars, renewedLicense } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
 import { auditIn } from './writes';
@@ -60,7 +65,10 @@ const REFUSED_MESSAGE =
 
 /** What the processing of an approval gave; `refusedBy` and `busy` stop the run that resumes several. */
 interface Processed {
-  answer: Pick<ApprovalResult, 'outcome' | 'message' | 'queuePosition'>;
+  answer: Pick<
+    ApprovalResult,
+    'outcome' | 'message' | 'queuePosition' | 'refusedByGoogle'
+  >;
   refusedBy?: string;
   busy?: boolean;
 }
@@ -118,7 +126,7 @@ export class ApprovalsService {
       .limit(query.limit)
       .offset(query.offset);
     return {
-      items: rows.map((r: Row) => this.toRequest(actor, r)),
+      items: await this.toRequests(actor, rows),
       total: Number(count),
       limit: query.limit,
       offset: query.offset,
@@ -144,8 +152,9 @@ export class ApprovalsService {
       .where('id', '<', id)
       .orderBy('id', 'desc')
       .limit(HISTORY_MAX);
+    const [request] = await this.toRequests(actor, [row]);
     return {
-      ...this.toRequest(actor, row),
+      ...request,
       externalSinceRequest:
         row.status === 'PENDING_ADMIN' && !row.decision
           ? await this.externalSince(row)
@@ -186,7 +195,7 @@ export class ApprovalsService {
           completed_at: at,
           updated_at: at,
         })
-        .returning('user_email');
+        .returning(['user_email', 'renewal_of']);
       if (!row) return undefined;
       await auditIn(trx).append({
         actor,
@@ -201,7 +210,12 @@ export class ApprovalsService {
         'requestRejected',
         id,
         row.user_email,
-        { at, actor, reason: body.reason },
+        {
+          at,
+          actor,
+          reason: body.reason,
+          ...(await renewalVars(trx, row)),
+        },
       );
       return row.user_email as string;
     });
@@ -245,7 +259,9 @@ export class ApprovalsService {
       .where({ user_email: waiting.user_email })
       .whereNull('ended_at')
       .first('id');
-    if (held)
+    // The license a renewal asks to extend is the one that person is expected to hold.
+    const renewed = await renewedLicense(knex, waiting);
+    if (held && !renewed)
       throw conflict(
         'this person already holds a license: reject the request instead',
       );
@@ -260,6 +276,14 @@ export class ApprovalsService {
       );
 
     const at = this.options.now?.() ?? new Date();
+    const audited = {
+      requestId: id,
+      duration,
+      requestedDuration: waiting.duration_code,
+      directory,
+      ...(becameExternal ? { externalAcknowledged: true } : {}),
+    };
+    if (renewed) return this.extend(actor, id, Number(renewed.id), audited, at);
     const userEmail = await knex.transaction(async trx => {
       const [row] = await trx(TABLE)
         .where({ id, status: 'PENDING_ADMIN' })
@@ -278,14 +302,7 @@ export class ApprovalsService {
         action: 'request.approve',
         target: row.user_email,
         dryRun: false,
-        details: {
-          requestId: id,
-          ownRequest: row.user_email === actor,
-          duration,
-          requestedDuration: waiting.duration_code,
-          directory,
-          ...(becameExternal ? { externalAcknowledged: true } : {}),
-        },
+        details: { ...audited, ownRequest: row.user_email === actor },
       });
       return row.user_email as string;
     });
@@ -293,6 +310,112 @@ export class ApprovalsService {
     await this.hook('onApproved', { requestId: id, userEmail, actor, at });
     const { answer } = await this.process(id, userEmail, actor, actor);
     return { ...(await this.detail(actor, id)), ...answer };
+  }
+
+  /**
+   * The approval of a renewal: the decision and the new end of the current license commit together, so it is extended
+   * once. No seat is taken, nothing is written at Google, the access stays as it is. Only the license the renewal was
+   * asked for is extended: still running, with the planned end it had then. Under the pool lock, taken before any
+   * row, as an order switch does.
+   */
+  private async extend(
+    actor: string,
+    id: number,
+    licenseId: number,
+    audited: Record<string, unknown> & { duration: string },
+    at: Date,
+  ): Promise<ApprovalResult> {
+    const { knex, config, notices } = this.options;
+    const { days } = config.policy.durations.find(
+      d => d.code === audited.duration,
+    )!;
+    const done = await inPool(knex, async trx => {
+      const [row] = await trx(TABLE)
+        .where({ id, status: 'PENDING_ADMIN' })
+        .whereNull('decision')
+        .update({
+          status: 'ASSIGNED',
+          decision: 'APPROVED',
+          decided_at: at,
+          decision_by: actor,
+          duration_code: audited.duration,
+          assignment_id: licenseId,
+          license_at: at,
+          // The approval e-mail is the confirmation: the step 9 e-mail is not sent again.
+          email_at: at,
+          completed_at: at,
+          updated_at: at,
+        })
+        .returning(['user_email', 'renewal_expires_at']);
+      if (!row) return undefined;
+      const license = await trx('license_assignments')
+        .where({ id: licenseId })
+        .whereNull('ended_at')
+        .forUpdate()
+        .first('expires_at');
+      // Ended since it was read: nothing is decided, the next approval assigns a new one.
+      if (!license)
+        throw conflict('the license of this renewal just ended: try again');
+      const from = new Date(license.expires_at);
+      // The purge removes it at its next run: an extension now would be announced, then lost.
+      if (from <= (this.options.now?.() ?? new Date()))
+        throw conflict(
+          'the license of this renewal has expired: once it is removed, approving assigns a new one',
+        );
+      // Renewed by someone else meanwhile (a replica of the previous version checks nothing).
+      if (from.getTime() !== new Date(row.renewal_expires_at).getTime())
+        throw conflict(
+          'this license was renewed since this renewal was asked for: reject the request, approving it would extend the license twice',
+        );
+      const to = new Date(from.getTime() + days * DAY);
+      await trx('license_assignments')
+        .where({ id: licenseId })
+        .update({ expires_at: to, duration_code: audited.duration });
+      await trx(TABLE).where({ id }).update({ renewal_expires_at: to });
+      await auditIn(trx).append({
+        actor,
+        action: 'request.approve',
+        target: row.user_email,
+        dryRun: false,
+        details: {
+          ...audited,
+          ownRequest: row.user_email === actor,
+          renewal: {
+            assignmentId: licenseId,
+            from: from.toISOString(),
+            to: to.toISOString(),
+          },
+        },
+      });
+      await notices.toRequester(trx, 'requestApproved', id, row.user_email, {
+        at,
+        actor,
+        renewal: true,
+        expiresAt: to,
+      });
+      return { userEmail: row.user_email as string, to };
+    }).catch(e => {
+      if (!(e instanceof PoolLockTimeoutError)) throw e;
+      throw new GcpCoreError(
+        'LOCKED',
+        'Many requests are being processed: nothing was decided, approve again in a minute.',
+      );
+    });
+    if (!done) throw await this.undecidable(id);
+    void notices.kick();
+    await this.hook('onApproved', {
+      requestId: id,
+      userEmail: done.userEmail,
+      actor,
+      at,
+    });
+    return {
+      ...(await this.detail(actor, id)),
+      outcome: 'ASSIGNED',
+      message: `Approved: the license now ends on ${done.to
+        .toISOString()
+        .slice(0, 10)}.`,
+    };
   }
 
   /**
@@ -359,6 +482,7 @@ export class ApprovalsService {
         ...(res.queuePosition !== undefined
           ? { queuePosition: res.queuePosition }
           : {}),
+        ...(res.refusal ? { refusedByGoogle: true } : {}),
       },
       refusedBy: res.refusal?.cause,
     };
@@ -480,6 +604,9 @@ export class ApprovalsService {
       this.options.knex.raw(
         `(select count(*) ${earlier} and e.decision = 'REJECTED') as rejected`,
       ),
+      this.options.knex.raw(
+        `(select a.expires_at from license_assignments a where a.id = ${TABLE}.renewal_of and a.ended_at is null) as renewed_until`,
+      ),
     );
   }
 
@@ -553,7 +680,25 @@ export class ApprovalsService {
       .orderBy('id');
   }
 
-  private toRequest(actor: string, r: Row): ApprovalRequest {
+  private async toRequests(
+    actor: string,
+    rows: Row[],
+  ): Promise<ApprovalRequest[]> {
+    const state: Row | undefined = this.options.config.shadowMode
+      ? undefined
+      : await this.options.knex('escalation_expiry').first();
+    const expiry = state && {
+      since: new Date(state.active_since),
+      timeoutDays: Number(state.timeout_days),
+    };
+    return rows.map(r => this.toRequest(actor, r, expiry));
+  }
+
+  private toRequest(
+    actor: string,
+    r: Row,
+    expiry: ExpiryState | undefined,
+  ): ApprovalRequest {
     const snapshot: Row | null = r.dir_snapshot_json;
     const said: boolean | undefined =
       snapshot?.isExternal ??
@@ -570,7 +715,18 @@ export class ApprovalsService {
       status: r.status,
       source: r.origin === 'IMPORT' ? 'imported' : 'portal',
       duration: r.duration_code,
+      renewal: r.renewal_of ? { licenseEndsAt: iso(r.renewed_until) } : null,
       escalatedAt: iso(r.escalated_at),
+      expiresAt:
+        r.status === 'PENDING_ADMIN' && !r.decision
+          ? iso(
+              escalationExpiresAt(
+                new Date(r.escalated_at ?? r.created_at),
+                this.options.config.policy.escalationTimeoutDays,
+                expiry,
+              ),
+            )
+          : null,
       escalation: {
         orgUnit: text(r.escalation_org_unit),
         project: text(r.escalation_project),

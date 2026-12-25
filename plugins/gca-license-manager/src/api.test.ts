@@ -120,6 +120,38 @@ describe('GcaLicenseManagerClient', () => {
     );
   });
 
+  // Issue #93: the filters of the list, without the search by e-mail, so that no address is in a URL.
+  it('sends the approval calls to their routes', async () => {
+    const { c, fetch } = client(async () => json(200, {}));
+    await c.listApprovals({ limit: 20, offset: 0 });
+    await c.listApprovals({
+      limit: 20,
+      offset: 20,
+      site: 'Site 1 & 2',
+      accountType: 'external',
+      from: undefined,
+    });
+    await c.getApproval(7);
+    await c.approveRequest(7, { duration: '3M', acknowledgeExternal: true });
+    await c.rejectRequest(7, { reason: 'no' });
+    const base =
+      'http://backstage.test/api/gca-license-manager/v1/admin/approvals';
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      [`${base}?limit=20&offset=0`, undefined],
+      [
+        `${base}?limit=20&offset=20&site=Site+1+%26+2&accountType=external`,
+        undefined,
+      ],
+      [`${base}/7`, undefined],
+      [`${base}/7/approve`, 'POST'],
+      [`${base}/7/reject`, 'POST'],
+    ]);
+    expect(fetch.mock.calls[3][1]?.body).toBe(
+      JSON.stringify({ duration: '3M', acknowledgeExternal: true }),
+    );
+    expect(fetch.mock.calls[4][1]?.body).toBe(JSON.stringify({ reason: 'no' }));
+  });
+
   it('keeps the details of an error, which name the codes refused', async () => {
     const details = { field: 'codes', invalid: ['x!'] };
     const { c } = client(async () =>
@@ -134,5 +166,29 @@ describe('GcaLicenseManagerClient', () => {
     await expect(
       c.addCodes({ codes: 'x!', description: '' }),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST', details });
+  });
+
+  // A proxy, a captive portal or a cut connection: whatever the status, it is not an answer of the backend.
+  it.each([
+    [
+      'a page',
+      async () => new Response('<html>Sign in</html>', { status: 200 }),
+    ],
+    [
+      'a cut answer',
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+        ),
+    ],
+  ])('gives a code to %s that answers a success', async (_, response) => {
+    const { c } = client(response);
+    await expect(c.approveRequest(7, { duration: '1M' })).rejects.toMatchObject(
+      { name: 'GcaApiError', code: 'INVALID_ANSWER', status: 200 },
+    );
   });
 });

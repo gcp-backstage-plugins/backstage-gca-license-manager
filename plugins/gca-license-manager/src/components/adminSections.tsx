@@ -6,6 +6,7 @@ import { gcaPermissions } from '@gcp-backstage/backstage-plugin-gca-license-mana
 import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { ReactNode } from 'react';
 import { CodesView } from './CodesView';
+import { RequestsView } from './RequestsView';
 
 export interface AdminSection {
   id: string;
@@ -22,6 +23,18 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     permission: gcaPermissions.allowlistManage.name,
     render: c => (
       <CodesView codeLabel={c.codeLabel} shadowMode={c.shadowMode} />
+    ),
+  },
+  {
+    id: 'requests',
+    label: 'Escalated requests',
+    permission: gcaPermissions.approvalsManage.name,
+    render: c => (
+      <RequestsView
+        durations={c.durations}
+        shadowMode={c.shadowMode}
+        rejectionEmail={c.rejectionEmail}
+      />
     ),
   },
 ];

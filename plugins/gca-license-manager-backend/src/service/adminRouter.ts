@@ -45,6 +45,8 @@ export function createAdminRouter(opts: {
   identity: UserIdentityResolver;
   codeLabel: string;
   shadowMode: boolean;
+  rejectionEmail: boolean;
+  durations: AdminCapabilities['durations'];
 }) {
   const router = Router();
 
@@ -87,6 +89,8 @@ export function createAdminRouter(opts: {
         permissions,
         codeLabel: opts.codeLabel,
         shadowMode: permissions.length > 0 && opts.shadowMode,
+        rejectionEmail: permissions.length > 0 && opts.rejectionEmail,
+        durations: permissions.length > 0 ? opts.durations : [],
       };
     }),
   );

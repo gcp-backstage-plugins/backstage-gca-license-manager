@@ -329,7 +329,12 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
       const id = await plugin.escalate();
       plugin.google.assignStatus = 401;
       const res = await plugin.approve(id);
-      expect(res.body).toMatchObject({ outcome: 'QUEUED', status: 'QUEUED' });
+      expect(res.body).toMatchObject({
+        outcome: 'QUEUED',
+        status: 'QUEUED',
+        // Issue #93: the page says it is Google's refusal, not a full pool.
+        refusedByGoogle: true,
+      });
       expect(res.body.message).toMatch(/Google refused/);
       await plugin.settled();
       expect(await mails(plugin)).toEqual(['requestApproved']);

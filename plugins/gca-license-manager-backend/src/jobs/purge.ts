@@ -3,6 +3,9 @@
  * `policy.unusedDays` (UNUSED, never an admin reservation). The dates come from the database only; Google (and the
  * optional usage provider) only give the last usage. Freed seats serve the queue.
  *
+ * Reading Google takes time: right before a removal the licenses are read again, under the pool lock, and only those
+ * still due for the same reason go (a renewal, an approval, a reservation or an order switch may have happened).
+ *
  * Behavioural oracle (ADR 0003): internal/service/purge.go:22-98 at 1cb8855.
  *
  * Notices (spec §7.4, issue #25; the oracle sends none): the removed users are told why, and the licenses kept get
@@ -12,7 +15,7 @@
  * either way, decision notifications.unreachable-recipient, and the run counts the notices left `unreachable`). That journal is purged after `retention.notificationsDays`: it must outlast the
  * largest reminder window, else a reminder is sent again (documented in config.d.ts and the example configuration).
  * A renewal that keeps the license inside the window of the reminder already sent does not repeat it (issue #49; the
- * renewals come from the `license.renew` audit rows).
+ * renewals come from the `license.renew` audit rows, and from the `request.approve` ones of an approved renewal).
  *
  * Shadow mode: a removal stays due at every run; it is reported (notice journalled SHADOW_SKIPPED, `license.unassign`
  * audited dry-run) once per license and reason, then only counted in `shadowSkipped`.
@@ -30,6 +33,7 @@ import type { GcaUsageProvider } from '@gcp-backstage/backstage-plugin-gca-licen
 import { Knex } from 'knex';
 import type { ProcurementClient } from '../procurement/client';
 import type { Notifier } from '../service/notifier';
+import { inPool } from '../service/pool';
 import type { LicenseRemoval, RemovableLicense } from '../service/removal';
 import { AUDIT_TABLE } from '../service/writes';
 import type { JobFn } from './runner';
@@ -67,8 +71,9 @@ async function lastNotices(
 }
 
 /**
- * Renewals of the given assignments made since `since` (issue #49), from the `license.renew` audit rows that
- * `RequestService.renew` appends with the extension: a renewal that keeps the license inside the window of the
+ * Renewals of the given assignments made since `since` (issue #49), from the audit rows appended with an extension:
+ * `license.renew` (`RequestService.renew`) and, for an approved renewal, the `renewal` of `request.approve`
+ * (`ApprovalsService`). A renewal that keeps the license inside the window of the
  * reminder already sent does not open it again. Only the renewals after a reminder matter, so `since` is the oldest
  * last reminder of these licenses; it bounds the scan of the audit log (append-only, never purged) through its
  * `occurred_at` index.
@@ -80,18 +85,22 @@ async function renewals(
 ): Promise<Map<number, LicenseRenewal[]>> {
   const out = new Map<number, LicenseRenewal[]>();
   if (assignmentIds.length === 0) return out;
+  type Moved = { assignmentId?: unknown; from?: unknown; to?: unknown };
   const rows: {
     occurred_at: Date;
-    details_json: { assignmentId?: unknown; from?: unknown; to?: unknown };
+    details_json: Moved & { renewal?: Moved };
   }[] = await knex(AUDIT_TABLE)
-    .where({ action: 'license.renew', dry_run: false })
+    .whereIn('action', ['license.renew', 'request.approve'])
+    .where({ dry_run: false })
     .where('occurred_at', '>', since)
-    .whereRaw(`details_json->>'assignmentId' = ANY(?)`, [
-      assignmentIds.map(String),
-    ])
+    .whereRaw(
+      `coalesce(details_json->'renewal', details_json)->>'assignmentId' = ANY(?)`,
+      [assignmentIds.map(String)],
+    )
     .select('occurred_at', 'details_json');
   for (const r of rows) {
-    const { assignmentId, from, to } = r.details_json ?? {};
+    const { assignmentId, from, to } =
+      r.details_json?.renewal ?? r.details_json ?? {};
     if (typeof from !== 'string' || typeof to !== 'string') continue;
     const id = Number(assignmentId);
     const renewal = {
@@ -105,6 +114,18 @@ async function renewals(
   }
   return out;
 }
+
+/** What the removal rules read of a license. */
+const LICENSE_COLUMNS = [
+  'id',
+  'user_email',
+  'subscription_id',
+  'assigned_at',
+  'expires_at',
+  'migrated_at',
+  'last_usage_at',
+  'admin_reserved',
+];
 
 const REMOVAL_EVENTS = {
   EXPIRED: 'removedExpired',
@@ -223,16 +244,7 @@ export function createPurgeJob(opts: {
     const active = await knex('license_assignments')
       .whereNull('ended_at')
       .orderBy('id')
-      .select(
-        'id',
-        'user_email',
-        'subscription_id',
-        'assigned_at',
-        'expires_at',
-        'migrated_at',
-        'last_usage_at',
-        'admin_reserved',
-      );
+      .select(LICENSE_COLUMNS);
     // Usage counts on the current order and on the order of each record (a record can still be on the previous one,
     // issue #46). An order other than the current one that cannot be read proves no inactivity.
     const usage = new Map<string, Date>();
@@ -273,7 +285,8 @@ export function createPurgeJob(opts: {
       license: PurgeLicense;
       activity: Date;
     }[] = [];
-    for (const a of active) {
+    /** The rules applied to one row of the database, with the usage read above. */
+    const judge = (a: any) => {
       const license: PurgeLicense = {
         assignedAt: new Date(a.assigned_at),
         expiresAt: new Date(a.expires_at),
@@ -288,7 +301,13 @@ export function createPurgeJob(opts: {
         opts.unusedDays * DAY_MS,
         providerUsage.get(a.user_email),
       );
-      if (reason === 'UNUSED' && unread.has(a.subscription_id)) continue;
+      // Inactivity cannot be told on an order that was not read.
+      const unknown = reason === 'UNUSED' && unread.has(a.subscription_id);
+      return { license, reason: unknown ? null : reason, unknown };
+    };
+    for (const a of active) {
+      const { license, reason, unknown } = judge(a);
+      if (unknown) continue;
       if (!reason) {
         kept.push({
           id: Number(a.id),
@@ -345,12 +364,26 @@ export function createPurgeJob(opts: {
     let unreachable = 0;
     for (const reason of ['EXPIRED', 'UNUSED'] as const) {
       if (due[reason].length === 0) continue;
-      const r = await opts.removal.remove(
-        due[reason],
-        reason,
-        PURGE_ACTOR,
-        'JOB',
+      // Read again, under the pool lock so that a change in progress is committed first; released before Google.
+      const fresh = await inPool(knex, async trx =>
+        trx('license_assignments')
+          .whereIn(
+            'id',
+            due[reason].map(l => l.id),
+          )
+          .whereNull('ended_at')
+          .orderBy('id')
+          .select(LICENSE_COLUMNS),
       );
+      const still: RemovableLicense[] = fresh
+        .filter(a => judge(a).reason === reason)
+        .map(a => ({
+          id: Number(a.id),
+          userEmail: a.user_email,
+          subscriptionId: a.subscription_id,
+        }));
+      if (still.length === 0) continue;
+      const r = await opts.removal.remove(still, reason, PURGE_ACTOR, 'JOB');
       removed[reason] = r.removed.length;
       failed += r.failed.length;
       shadowSkipped += r.shadowSkipped.length;

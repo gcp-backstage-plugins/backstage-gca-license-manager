@@ -646,7 +646,21 @@ codes are there.
 ### Escalated requests
 
 A person refused by the directory check can ask for an exception; the request then waits for an administrator. Those
-with the permission `gca.admin.approvals.manage` read them through the REST API (the admin page is issue #93):
+with the permission `gca.admin.approvals.manage` decide on them in the *Administration* of the plugin page (view
+*Escalated requests*, `?view=admin&section=requests`) or through the REST API below.
+
+The view lists the waiting requests with filters (no search by e-mail: no address goes into a URL), opens one by its
+id, and offers *Approve* (with the duration asked or another one of `policy.durations`) and *Reject* (with a reason the
+requester reads). In shadow mode it offers *Reject* only. The line about free seats comes from the administrator's own
+`/v1/me/status`: without `gca.license.self.read`, or while Google cannot be read, it says they are not known.
+A renewal (below) is marked as one, with the day its license runs out: approving it extends that license, so no seat and
+no waiting list are mentioned. Once that license has ended, the view says that an approval gives a new one.
+
+**A lost answer** (every change made from the pages): only an error envelope of the backend with a code answered before
+any write (`INVALID_REQUEST`, `UNAUTHENTICATED`, `FORBIDDEN`, `PROJECT_OUT_OF_SCOPE`, `NOT_FOUND`, `CONFLICT`,
+`LOCKED`, `UPSTREAM_UNAVAILABLE`) means that nothing was done. After anything else (a 5xx, a page of a proxy, a
+timeout, a cut connection) the page says that it does not know, reads again and shows what is recorded. Keep your proxy
+from replacing these envelopes.
 
 **Who cannot ask**: a person a real directory (HTTP API, LDAP, Google Workspace, or a directory module of your own)
 does not find or names inactive, external people included. The directory is asked again at the escalation:
@@ -665,6 +679,10 @@ or inactive.
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
+- Each request has `expiresAt`, from when the `buffer-retry` job closes it as expired; `null` when no date can be given
+  (no expiry, shadow mode, the job has not run live yet, or the delay was shortened since its last run) and once
+  decided. `GET .../v1/admin/capabilities` gives the `durations` an approval may use (`code` and `label`), and
+  `rejectionEmail`: `false` when `notifications.events.requestRejected` is off, so that the page promises no e-mail.
 - Both show what the directory answered when the request was checked; only the detail asks it again, to say whether
   the account became external. The account
   values date from `answeredAt`: after a check that finds no account they are empty; after a check that the directory
@@ -693,7 +711,7 @@ or inactive.
 external-since-request`); the audit entry records it. `GET .../v1/admin/approvals/<id>` says so beforehand in
   `externalSinceRequest` (`true`, `false`, or `null` when the directory cannot answer or the request is not waiting).
 - While [Google refuses the plugin](#when-google-refuses-the-plugin), an approval is recorded and the request joins
-  the waiting list; the answer says so. `buffer-retry` takes up one unprocessed approval per run then, and is reported
+  the waiting list; the answer says so (`refusedByGoogle: true`). `buffer-retry` takes up one unprocessed approval per run then, and is reported
   `FAILED`.
 - Approving also answers `409` when the person already holds a license, and in shadow mode, where nothing can be
   approved: the request keeps waiting.
@@ -712,6 +730,43 @@ external-since-request`); the audit entry records it. `GET .../v1/admin/approval
   delays run side by side (a rolling change), the count can restart several times: requests only expire later.
   Replicas that keep different delays for good would never expire anything: give them all the same. A request checked before going live does not send its alert again: read the
   waiting list when you go live.
+
+### Renewals
+
+`POST /api/gca-license-manager/v1/me/renew` (`gca.license.self.request`, inside `policy.renewalWindowDays`, any
+duration of the form) applies the checks of a request: the directory is asked, then the eligibility rules, the
+authorised code and the external-account settings included. Your own rules receive the answers stored with the request
+of the license (the holder's last answers when that one has none: a license moved by an order switch or imported); the
+training is not attested again.
+
+- Accepted: the license is extended from its planned end (`outcome: RENEWED`, audit `license.renew`).
+- A license past its planned end is not extended anymore, even before the `purge` job removed it: `409`, at a renewal
+  as at an approval.
+- Refused (`DIRECTORY_KO`): the license is unchanged until its planned end. The holder reads the reason on
+  _My License_ and may escalate or withdraw, as for a request; a person the directory no longer has, or names inactive,
+  cannot escalate. Somebody who got the license by exception is refused unless they became eligible since, and an
+  external account is refused every time.
+- The directory cannot answer, or gives no status (`DIRECTORY_UNAVAILABLE`): nothing changes, nothing is removed, try
+  again later.
+- While an escalated renewal waits, another renewal answers `409`. Approving it extends the current license by the
+  duration approved, once: no new license, no seat taken, nothing written at Google, one `request.approve` audit entry
+  (with `details.renewal`) and one `requestApproved` e-mail. Rejected or expired, the license is as it was. Shadow mode
+  is as for any escalation.
+- An approval answers `409`, and nothing is decided, when the license was renewed since the renewal was asked for (a
+  replica of the previous version during an upgrade): reject the request.
+- The license ends or is removed while the escalation waits: an approval then assigns a new license, as for a new
+  request. When an order switch cannot seat the holder, the escalation is closed instead: the holder is already in the
+  waiting list for a new license of a full period, and the e-mail that says so tells them their renewal request is
+  closed.
+- The lists and the detail of the administrators mark these requests: `renewal.licenseEndsAt` is until when the
+  license runs (`null` once it ended), and `renewal` is `null` for any other request. `GET .../v1/me/status` gives the
+  holder's in `activeLicense.renewalRequest`, its state in `outcome` (`REFUSED`, `PENDING_ADMIN`, `APPROVED`,
+  `REJECTED`, `EXPIRED`).
+
+**Upgrading**: before this version a renewal was accepted without any check. From this one, holders who are not
+eligible today, exceptions included, are refused at their next renewal and have to escalate: tell your
+administrators. A migration adds two columns to `license_requests`; replicas of the previous version keep renewing
+without checks until they are replaced.
 
 ### Start checks of a live plugin
 

@@ -31,8 +31,8 @@
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
 Backstage. **Built today**: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer,
 and the jobs that follow a renewed order, reconcile the access groups, reclaim idle seats and record deviations.
-Administrators have a page for the authorised codes; the rest is a REST API: reading, approving and rejecting
-escalations, running a job.
+Administrators have pages for the authorised codes and for the escalated requests (approve or reject); running a job
+is a REST API.
 **Planned, not built**: **Assign / reserve**, transfers, back-port and re-date (their rules
 exist as tested engines that nothing calls yet), the other admin pages, the inventory, CSV exports and KPIs. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see
@@ -65,11 +65,11 @@ Rows marked *planned* are not built yet.
 |---|---|
 | Request | On *My License*, the developer attests the training, picks a duration and answers the questions |
 | Directory check | Account status, format and authorisation of the eligibility code, business unit, then the adopter's own rules. A directory that does not answer is not a refusal: the developer tries again |
-| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators manage the authorised codes on a page, and read, approve or reject escalations through the REST API; an escalation nobody decides on expires |
+| Not eligible | The reason is shown. The developer may escalate or close the request. Administrators manage the authorised codes, and approve or reject escalations, on the administration pages; an escalation nobody decides on expires |
 | Seat check | The developer submits the accepted request. It gets a seat when one is free in the Google pool and nobody is waiting; otherwise it joins the **waiting list**, which a job serves in order |
 | Shadow mode check | **On by default**: nothing is written to Google, the request is closed and the developer is told; requests already waiting stay in the list |
 | Two writes to Google | In live mode: the user joins the access groups, then the license is assigned. After a timeout, a 429 or a 5xx, the request goes to the **recovery buffer**, keeps its seat, and a job tries again |
-| License active | *My License* shows the end date; renewal opens a configurable time before it |
+| License active | *My License* shows the end date; renewal opens a configurable time before it, with the same checks as a request: refused, the license runs to its end and the holder may escalate |
 | Hourly purge | In live mode, removes expired licenses and those without recent use (never an admin reservation for lack of use), then has the waiting list served at once |
 
 ### What it is made of
@@ -81,7 +81,7 @@ Rows marked *planned* are not built yet.
 
 | Part | Role | Talks to |
 |---|---|---|
-| `plugins/gca-license-manager` | Frontend: the *My License* page and its REST client | The backend, as the signed-in user; imports `-common` |
+| `plugins/gca-license-manager` | Frontend: the *My License* page, the administration pages and their REST client | The backend, as the signed-in user; imports `-common` |
 | `plugins/gca-license-manager-backend` | REST API, scheduled jobs, Google client and its simulator, database migrations | PostgreSQL, Google, gcp-core; imports `-common`, offers the extension points of `-node` |
 | `plugins/gca-license-manager-common` | Contracts, permissions, configuration reader, pure engines, e-mail texts | No service: a pure library |
 | `plugins/gca-license-manager-node` | Extension points: directory, eligibility rules, access, usage, notifications, approval hooks, external grants (registered, not read yet) | Used by the adopter's modules |

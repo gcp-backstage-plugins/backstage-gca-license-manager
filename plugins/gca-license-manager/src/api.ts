@@ -2,7 +2,7 @@
  * REST client of the backend's end-user and administration routes (`/api/gca-license-manager/v1/me/*` and
  * `/v1/admin/*`, spec §9.2), through the discovery and the authenticated fetch of the host app. Errors carry the code
  * and details of the gcp-core error envelope `{ error: { code, message, details? } }`, `HTTP_<status>` without one,
- * or `NETWORK` when the backend was not reached.
+ * `NETWORK` without an answer, or `INVALID_ANSWER` for a success that cannot be read.
  */
 import {
   createApiRef,
@@ -13,14 +13,31 @@ import {
   AddCodesResult,
   AdminCapabilities,
   AllowedCodesPage,
+  ApprovalDetail,
+  ApprovalResult,
+  ApprovalsPage,
+  ApprovalsQuery,
+  ApproveBody,
   DirectoryCheckBody,
   EscalateBody,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
   MeStatus,
+  RejectBody,
   RemoveCodesResult,
   RenewBody,
   RequestResult,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+
+/**
+ * Paging, sort and filters of the waiting requests. The search by e-mail of the route is left out on purpose: it
+ * would put an address in a URL.
+ *
+ * @public
+ */
+export type ApprovalsListQuery = Partial<
+  Omit<ApprovalsQuery, 'search' | 'limit' | 'offset'>
+> &
+  Pick<ApprovalsQuery, 'limit' | 'offset'>;
 
 /** @public */
 export interface GcaLicenseManagerApi {
@@ -42,6 +59,11 @@ export interface GcaLicenseManagerApi {
     description: string;
   }): Promise<AddCodesResult>;
   removeCodes(codes: string[]): Promise<RemoveCodesResult>;
+  /** A page of the escalated requests waiting for a decision. */
+  listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage>;
+  getApproval(id: number): Promise<ApprovalDetail>;
+  approveRequest(id: number, body: ApproveBody): Promise<ApprovalResult>;
+  rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail>;
 }
 
 /** @public */
@@ -127,6 +149,25 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
     return this.post('/v1/admin/allowlist/remove', { codes });
   }
 
+  listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query))
+      if (value !== undefined) params.set(key, String(value));
+    return this.call(`/v1/admin/approvals?${params}`);
+  }
+
+  getApproval(id: number): Promise<ApprovalDetail> {
+    return this.call(`/v1/admin/approvals/${id}`);
+  }
+
+  approveRequest(id: number, body: ApproveBody): Promise<ApprovalResult> {
+    return this.post(`/v1/admin/approvals/${id}/approve`, body);
+  }
+
+  rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail> {
+    return this.post(`/v1/admin/approvals/${id}/reject`, body);
+  }
+
   private post<T>(path: string, body: unknown): Promise<T> {
     return this.call(path, {
       method: 'POST',
@@ -148,7 +189,17 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
         e instanceof Error ? e.message : String(e),
       );
     }
-    if (res.ok) return (await res.json()) as T;
+    if (res.ok) {
+      try {
+        return (await res.json()) as T;
+      } catch (e) {
+        throw new GcaApiError(
+          'INVALID_ANSWER',
+          e instanceof Error ? e.message : String(e),
+          res.status,
+        );
+      }
+    }
     let code = `HTTP_${res.status}`;
     let message = res.statusText || code;
     let details: Record<string, unknown> | undefined;
