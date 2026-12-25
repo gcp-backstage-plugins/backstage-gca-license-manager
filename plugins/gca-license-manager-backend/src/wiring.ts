@@ -257,6 +257,7 @@ export function createGcaServices(opts: {
     hooks: extensions.hooks,
     notifier,
     adminAlerts,
+    credentials,
     audit,
     logger,
     now: opts.now,

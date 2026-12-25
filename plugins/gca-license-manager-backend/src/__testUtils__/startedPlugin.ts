@@ -76,6 +76,10 @@ export function fakeGoogle() {
     refuseFor: new Map<string, number>(),
     /** Every e-mail an assignment was asked for. */
     assignCalls: [] as string[],
+    /** Google does not say who is licensed. */
+    enumerateDown: false,
+    /** Runs before the licensed users are answered. */
+    onEnumerate: undefined as undefined | (() => Promise<unknown>),
   };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
@@ -125,10 +129,13 @@ export function fakeGoogle() {
         state.licensed.delete(u);
       return json({});
     }
-    if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`))
+    if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`)) {
+      if (state.enumerateDown) return new Response('{}', { status: 503 });
+      await state.onEnumerate?.();
       return json({
         licensedUsers: [...state.licensed].map(username => ({ username })),
       });
+    }
     return new Response('{}', { status: 404 });
   });
   return state;
@@ -147,6 +154,8 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** Runs once a lookup is asked, before it is answered. */
+    onLookup: undefined as undefined | ((email: string) => Promise<unknown>),
     /** E-mails the directory does not know. */
     gone: new Set<string>(),
     /** Attributes added to every account. */
@@ -158,6 +167,7 @@ export function fakeDirectory(id = 'hr-system') {
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
+    await state.onLookup?.(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
     if (state.gone.has(email)) return undefined;

@@ -1,7 +1,8 @@
 /**
  * Closes a request that waits, in the waiting list or the recovery buffer, unless Google already licenses its user:
  * the license is then recorded, so that nobody is left with a license the database does not know. The rule of an
- * administrator's removal or abandon (issues #98, #99) and of a person who leaves the list (issue #143).
+ * administrator's removal or abandon (issues #98, #99), of a person who leaves the list (issue #143) and of a
+ * directory refusal (issue #145).
  *
  * The access groups are not given with that record to a person the directory does not confirm: one it does not know,
  * refuses, or cannot be asked about (docs/DECISIONS.md › admin-close.access-withheld).
@@ -11,6 +12,7 @@
  * The closing also checks that the claim is still this one: it lasts `CLAIM_TTL_MS`.
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
+import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
@@ -21,6 +23,7 @@ import {
   OrderChangedError,
   RequestClaimError,
   UnknownDurationError,
+  WithheldBecause,
 } from './fulfilment';
 import type { RequestService } from './requests';
 import { logged } from './logged';
@@ -44,7 +47,8 @@ export interface ClosingDeps {
   knex: Knex;
   shadowMode: boolean;
   fulfilment: Pick<FulfilmentService, 'submit' | 'licensedNow'>;
-  requests: Pick<RequestService, 'accessConfirmed'>;
+  requests: Pick<RequestService, 'accessAnswer'>;
+  credentials: Pick<GcaCredentialsProvider, 'id' | 'listPrincipals'>;
   logger: LoggerService;
   now?: () => Date;
 }
@@ -55,7 +59,7 @@ export interface Closing {
   status: 'QUEUED' | 'BUFFERED';
   email: string;
   /** Who waits for the answer, for the call to Google. */
-  api: 'ADMIN' | 'UX';
+  api: 'ADMIN' | 'UX' | 'JOB';
   /** Written with the record of a license Google already gave, with whether the access was withheld. */
   audit: Parameters<AuditLog['append']>[0];
   /** What is said when shadow mode can record nothing. */
@@ -66,10 +70,16 @@ export interface Closing {
   close: (trx: Knex.Transaction, at: Date) => Promise<void>;
 }
 
+export interface Withheld {
+  why: WithheldBecause;
+  /** Whether the person is in the access groups already; `unmanaged`: the plugin manages none. */
+  held: 'yes' | 'no' | 'unknown' | 'unmanaged';
+}
+
 export type ClosingResult =
   | { kind: 'closed' }
-  /** `accessWithheld`: the directory does not confirm the person, who was not given the access. */
-  | { kind: 'recorded'; result: FulfilResult; accessWithheld: boolean }
+  /** `withheld`: the directory does not confirm the person, who was not given the access. */
+  | { kind: 'recorded'; result: FulfilResult; withheld?: Withheld }
   /** Google gave the license and it is not recorded: the request is kept. */
   | { kind: 'unrecorded'; why: string };
 
@@ -132,23 +142,31 @@ async function record(
 ): Promise<ClosingResult | undefined> {
   try {
     // Google's license says nothing of who the person is today.
-    const accessWithheld = !(await deps.requests.accessConfirmed(
-      closing.requestId,
-    ));
+    const answer = await deps.requests.accessAnswer(closing.requestId);
+    const withheld =
+      answer === 'confirmed'
+        ? undefined
+        : { why: answer, held: await holds(deps, closing.email) };
     const result = await deps.fulfilment.submit(closing.requestId, {
       from: [closing.status],
       knownLicensed: order,
       held: claimedUntil,
-      withholdAccess: accessWithheld,
+      withholdAccess: withheld?.why,
       recordAudit: {
         ...closing.audit,
         details: {
           ...(closing.audit.details as Record<string, unknown>),
-          ...(accessWithheld ? { accessWithheld } : {}),
+          ...(withheld
+            ? {
+                accessWithheld: true,
+                directory: withheld.why,
+                accessAlreadyHeld: withheld.held,
+              }
+            : {}),
         },
       },
     });
-    return { kind: 'recorded', result, accessWithheld };
+    return { kind: 'recorded', result, withheld };
   } catch (e) {
     if (e instanceof OrderChangedError) return undefined;
     if (e instanceof RequestClaimError) throw lost();
@@ -165,6 +183,20 @@ async function record(
           ? `the duration asked, ${e.duration}, is not offered anymore (policy.durations)`
           : 'the record failed',
     };
+  }
+}
+
+async function holds(
+  deps: ClosingDeps,
+  email: string,
+): Promise<Withheld['held']> {
+  if (deps.credentials.id === 'none') return 'unmanaged';
+  try {
+    const principals = await deps.credentials.listPrincipals();
+    return principals.some(p => p.email === email) ? 'yes' : 'no';
+  } catch (e) {
+    deps.logger.warn(`access groups not read: ${logged(e)}`);
+    return 'unknown';
   }
 }
 

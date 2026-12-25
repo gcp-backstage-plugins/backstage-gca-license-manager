@@ -74,6 +74,9 @@ export function createBufferRetryJob(opts: {
         if (check.result !== 'ready') {
           // Refused: closed. Otherwise kept as it is, no attempt counted.
           if (check.result === 'refused') add('refused');
+          else if (check.result === 'licensed') add('ASSIGNED');
+          else if (check.result === 'unasked') add('keptGoogleUnread');
+          else if (check.result === 'unrecorded') add('keptUnrecorded');
           else if (check.result === 'no-code') add('keptNoEligibilityCode');
           else add('unchecked');
           continue;

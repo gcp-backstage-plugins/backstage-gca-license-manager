@@ -17,7 +17,7 @@ import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
-import { closeUnlessLicensed } from './closing';
+import { closeUnlessLicensed, Withheld } from './closing';
 import type { FulfilmentService } from './fulfilment';
 import { logged } from './logged';
 import type { NoticeOutbox } from './noticeOutbox';
@@ -64,7 +64,7 @@ export interface EntryDeps {
   fulfilment: FulfilmentService;
   requests: Pick<
     RequestService,
-    'afterFulfilment' | 'recheckRequest' | 'accessConfirmed'
+    'afterFulfilment' | 'recheckRequest' | 'accessAnswer'
   >;
   credentials: GcaCredentialsProvider;
   audit: AuditLog;
@@ -83,8 +83,24 @@ export async function openEntry(knex: Knex, kind: EntryKind, id: number) {
   return entry as { id: string; request_id: string; user_email: string };
 }
 
-const ACCESS_WITHHELD =
-  ' Their group access was not given: the directory does not confirm this account (unknown, refused, or not answering). Check it.';
+/** What the administrator reads of the group access of a person the directory did not confirm. */
+export function withheldSentence({ why, held }: Withheld): string {
+  const cause =
+    why === 'unanswered'
+      ? 'this account could not be checked (no answer from the directory or an eligibility rule, or no eligibility code is allowed yet)'
+      : 'the directory does not confirm this account (unknown or refused)';
+  if (held === 'unmanaged')
+    return ` The plugin manages no group access (credentials.mode: none), and ${cause}: check this account.`;
+  const next =
+    why === 'unanswered'
+      ? ' The subscription refresh asks again and gives it once the directory confirms this account.'
+      : ' Check it.';
+  if (held === 'yes')
+    return ` Nothing was given, as ${cause}, but they already hold the group access and keep it: check this account, and remove the access by hand if they should not have it.`;
+  if (held === 'unknown')
+    return ` Their group access was not given here, as ${cause}; whether they already hold it could not be read: check the groups.${next}`;
+  return ` Their group access was not given: ${cause}.${next}`;
+}
 const ACCESS_PENDING =
   ' The project access could not be given yet: the next subscription refresh gives it.';
 
@@ -168,7 +184,7 @@ export async function closeEntry(
       outcome: 'LICENSED',
       message: `Google had already given this license: it is now recorded, and nothing was closed.${
         done.result.accessPending ? ACCESS_PENDING : ''
-      }${done.accessWithheld ? ACCESS_WITHHELD : ''}`,
+      }${done.withheld ? withheldSentence(done.withheld) : ''}`,
     };
   }
   await takeBackAccess(deps, email, actor);

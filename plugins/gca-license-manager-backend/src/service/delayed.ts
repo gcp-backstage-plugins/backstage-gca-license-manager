@@ -25,6 +25,7 @@ import {
   closeEntry,
   EntryDeps,
   openEntry,
+  withheldSentence,
 } from './adminClose';
 import {
   FulfilResult,
@@ -32,6 +33,7 @@ import {
   UnknownDurationError,
 } from './fulfilment';
 import { PoolLockTimeoutError } from './pool';
+import type { Recheck } from './requests';
 import { auditExport, auditIn } from './writes';
 import { blockers } from './waiting';
 
@@ -49,6 +51,17 @@ const SAID: Record<FulfilResult['outcome'], string> = {
 };
 const REFUSED_BY_GOOGLE =
   'Google refused the access of the license manager: the request is kept. Check the permissions of its identity.';
+
+/** Why *Retry now* tried nothing. */
+function keptMessage(check: Recheck): string {
+  if (check.result === 'no-code')
+    return 'No eligibility code is allowed yet: the request is kept and nothing was tried.';
+  if (check.result === 'unasked')
+    return 'The directory check now refuses this request, but Google cannot say whether it already gave this license: it is kept, try again later.';
+  if (check.result === 'unrecorded')
+    return `Google has already given this license and it could not be recorded: ${check.why}. The request is kept.`;
+  return 'The request could not be checked: it is kept and nothing was tried.';
+}
 
 export class DelayedService {
   constructor(
@@ -143,15 +156,19 @@ export class DelayedService {
           'The directory check now refuses this request: it is closed and the person is told.',
       };
     }
+    if (check.result === 'licensed') {
+      this.deps.onSeatFreed();
+      const { withheld } = check.recorded ?? {};
+      return {
+        outcome: 'ASSIGNED',
+        message: `The directory check now refuses this request, but Google had already given this license: it is now recorded, and nothing was closed.${
+          withheld ? withheldSentence(withheld) : ''
+        }`,
+      };
+    }
     if (check.result !== 'ready') {
       await knex.transaction(trx => auditIn(trx).append(audit('kept')));
-      return {
-        outcome: 'KEPT',
-        message:
-          check.result === 'no-code'
-            ? 'No eligibility code is allowed yet: the request is kept and nothing was tried.'
-            : 'The request could not be checked: it is kept and nothing was tried.',
-      };
+      return { outcome: 'KEPT', message: keptMessage(check) };
     }
 
     let res: FulfilResult;
