@@ -127,6 +127,14 @@ describeWithDatabase('administrators CSV exports (PostgreSQL 16)', () => {
         escalated_at: new Date(at),
         decision: 'REJECTED',
       });
+      // Approved and still being processed: not waiting for a decision anymore.
+      await db.knex('license_requests').insert({
+        user_email: 'approved@example.com',
+        status: 'PENDING_ADMIN',
+        duration_code: '1M',
+        escalated_at: new Date(at),
+        decision: 'APPROVED',
+      });
     }
 
     it('gives every waiting request, safe against formulas, and is audited', async () => {
@@ -143,6 +151,7 @@ describeWithDatabase('administrators CSV exports (PostgreSQL 16)', () => {
       expect(rows[0]).toContain('p00@example.com,2030-01-01T00:00:00.000Z,');
       expect(rows[0]).toContain(",'=1+1,");
       expect(res.text).not.toContain('done@example.com');
+      expect(res.text).not.toContain('approved@example.com');
       expect(await audits('request.export')).toEqual([
         expect.objectContaining({
           actor: ME,
@@ -199,6 +208,86 @@ describeWithDatabase('administrators CSV exports (PostgreSQL 16)', () => {
       const res = await plugin.get('/admin/approvals.csv', OTHER);
       expect(res.status).toBe(403);
       expect(await audits('request.export')).toEqual([]);
+    });
+  });
+
+  describe.each([
+    ['queue', 'queue.export', 'gca-waiting-list.csv', 'Position'],
+    ['buffer', 'buffer.export', 'gca-delayed-requests.csv', 'User'],
+  ])('GET /v1/admin/%s.csv', (list, action, filename, first) => {
+    /** Two entries, as the list holds them. */
+    async function entries() {
+      for (const email of ['a@example.com', 'b@example.com']) {
+        const [{ id }] = await db
+          .knex('license_requests')
+          .insert({
+            user_email: email,
+            status: list === 'queue' ? 'QUEUED' : 'BUFFERED',
+            duration_code: '1M',
+            dir_outcome: 'OK',
+          })
+          .returning('id');
+        await db.knex(`${list}_entries`).insert({
+          request_id: id,
+          user_email: email,
+          ...(list === 'queue' ? {} : { stage: 'LICENSE' }),
+        });
+      }
+    }
+
+    it('is audited with its filters, and takes the semicolon', async () => {
+      const plugin = await start();
+      await entries();
+      const res = await plugin.get(`/admin/${list}.csv?delimiter=%3B`);
+      expect(res.status).toBe(200);
+      expect(res.headers['content-disposition']).toContain(filename);
+      expect(lines(res.text)).toHaveLength(3);
+      expect(lines(res.text)[0].split(';')[0]).toBe(first);
+      expect(await audits(action)).toEqual([
+        expect.objectContaining({
+          actor: ME,
+          details_json: { rows: 2, delimiter: ';', filters: {} },
+        }),
+      ]);
+    });
+
+    it('keeps the comma by default and records the filters', async () => {
+      const plugin = await start();
+      await entries();
+      const query = list === 'queue' ? 'source=portal' : 'state=PENDING';
+      const res = await plugin.get(`/admin/${list}.csv?${query}`);
+      expect(lines(res.text)[0]).toContain(`${first},`);
+      const [audit] = await audits(action);
+      expect(audit.details_json).toEqual({
+        rows: 2,
+        delimiter: ',',
+        filters: Object.fromEntries([query.split('=')]),
+      });
+    });
+
+    it.each(['delimiter=%7C', 'search=a', 'limit=5'])(
+      'refuses %s',
+      async query => {
+        const plugin = await start();
+        const res = await plugin.get(`/admin/${list}.csv?${query}`);
+        expect(res.status).toBe(400);
+        expect(await audits(action)).toEqual([]);
+      },
+    );
+
+    it('gives nothing when the audit entry cannot be written', async () => {
+      const plugin = await start();
+      await entries();
+      await failAuditOf(db.knex, action);
+      const res = await plugin.get(`/admin/${list}.csv`);
+      expect(res.status).toBe(500);
+      expect(res.text).not.toContain('a@example.com');
+    });
+
+    it('writes no entry without the permission', async () => {
+      const plugin = await start({ denied: ['gca.admin.queue.manage'] });
+      expect((await plugin.get(`/admin/${list}.csv`)).status).toBe(403);
+      expect(await audits(action)).toEqual([]);
     });
   });
 });

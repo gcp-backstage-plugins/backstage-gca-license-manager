@@ -18,7 +18,6 @@ import {
   ESCALATION_REASON_MAX,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import {
-  CsvExportButton,
   EmptyState,
   StatusChip,
 } from '@gcp-backstage/backstage-plugin-gcp-core-react';
@@ -36,6 +35,7 @@ import {
   ReadState,
 } from './format';
 import { LoadError } from './LoadError';
+import { CsvExport } from './CsvExport';
 import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
 
@@ -428,9 +428,7 @@ export function EntriesView<T extends Entry>(props: {
               />
             </Box>
           ))}
-          {url ? (
-            <CsvExportButton url={url} filename={props.exportName} />
-          ) : null}
+          {url ? <CsvExport url={url} filename={props.exportName} /> : null}
         </Flex>
         {list}
       </Flex>

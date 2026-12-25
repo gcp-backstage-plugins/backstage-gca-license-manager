@@ -55,11 +55,17 @@ export type ApprovalsExportFilters = Omit<
 >;
 
 /** @public */
-export type QueueListQuery = QueueExportQuery &
+export type QueueExportFilters = Omit<QueueExportQuery, 'delimiter'>;
+
+/** @public */
+export type BufferExportFilters = Omit<BufferExportQuery, 'delimiter'>;
+
+/** @public */
+export type QueueListQuery = QueueExportFilters &
   Pick<QueueQuery, 'limit' | 'offset'>;
 
 /** @public */
-export type BufferListQuery = BufferExportQuery &
+export type BufferListQuery = BufferExportFilters &
   Pick<BufferQuery, 'limit' | 'offset'>;
 
 /** @public */
@@ -96,14 +102,14 @@ export interface GcaLicenseManagerApi {
   /** Removes a waiting request; its user reads the reason. */
   removeWaiting(id: number, body: CloseBody): Promise<CloseResult>;
   /** Where the CSV file of the waiting list is, for a download with the user's credentials. */
-  waitingExportUrl(filters: QueueExportQuery): Promise<string>;
+  waitingExportUrl(filters: QueueExportFilters): Promise<string>;
   /** A page of the delayed requests, then of the abandoned ones. */
   listDelayed(query: BufferListQuery): Promise<DelayedPage>;
   /** Retries one delayed request now. */
   retryDelayed(id: number): Promise<RetryResult>;
   /** Abandons a delayed request; its user reads the reason. */
   abandonDelayed(id: number, body: CloseBody): Promise<CloseResult>;
-  delayedExportUrl(filters: BufferExportQuery): Promise<string>;
+  delayedExportUrl(filters: BufferExportFilters): Promise<string>;
 }
 
 /** @public */
@@ -229,7 +235,7 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
     return `${await this.baseUrl()}/v1/admin/approvals.csv${search(filters)}`;
   }
 
-  async waitingExportUrl(filters: QueueExportQuery): Promise<string> {
+  async waitingExportUrl(filters: QueueExportFilters): Promise<string> {
     return `${await this.baseUrl()}/v1/admin/queue.csv${search(filters)}`;
   }
 
@@ -245,7 +251,7 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
     return this.post(`/v1/admin/buffer/${id}/abandon`, body);
   }
 
-  async delayedExportUrl(filters: BufferExportQuery): Promise<string> {
+  async delayedExportUrl(filters: BufferExportFilters): Promise<string> {
     return `${await this.baseUrl()}/v1/admin/buffer.csv${search(filters)}`;
   }
 

@@ -23,10 +23,9 @@ import {
   GcpCoreError,
   toCsv,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import { createDatabaseAuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
 import { isRealSource } from './checkSource';
-import { AUDIT_TABLE, auditIn, SIMULATOR_ACTOR } from './writes';
+import { auditExport, auditIn, SIMULATOR_ACTOR } from './writes';
 
 const TABLE = 'allowed_eligibility_codes';
 
@@ -124,12 +123,9 @@ export class AllowlistService {
         ],
         { delimiter },
       );
-      await createDatabaseAuditLog({ knex, table: AUDIT_TABLE }).append({
-        actor,
-        action: 'allowlist.export',
-        target: 'eligibility codes',
-        dryRun: false,
-        details: { rows: items.length, delimiter },
+      await auditExport(knex, actor, 'allowlist.export', 'eligibility codes', {
+        rows: items.length,
+        delimiter,
       });
       return file;
     });
