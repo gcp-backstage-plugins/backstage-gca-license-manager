@@ -68,38 +68,6 @@ describe('the CSV export of the administration tables', () => {
     expect(window.localStorage.getItem(CSV_DELIMITER_KEY)).toBe(';');
   });
 
-  it('keeps the choice when the browser refuses its storage', async () => {
-    const refuse = () => {
-      throw new Error('refused');
-    };
-    jest.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse);
-    jest.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse);
-    const api = adminApi();
-    await renderInTestApp(
-      <TestApiProvider
-        apis={[
-          [gcaLicenseManagerApiRef, api],
-          [fetchApiRef, { fetch: fetch as any }],
-        ]}
-      >
-        <WaitingView shadowMode={false} closeEmail />
-      </TestApiProvider>,
-    );
-    await choose(/Semicolon/);
-    // The control is drawn anew once the address of the new filters is known.
-    fireEvent.click(
-      await screen.findByRole('button', { name: /Waiting for/ }),
-    );
-    fireEvent.click(await screen.findByRole('option', { name: /seat/i }));
-    await waitFor(() =>
-      expect(api.waitingExportUrl).toHaveBeenLastCalledWith({
-        waitingFor: 'seat',
-      }),
-    );
-    expect(await separator()).toHaveTextContent('Semicolon');
-    jest.restoreAllMocks();
-  });
-
   it('ignores a stored value that is not a separator', async () => {
     window.localStorage.setItem(CSV_DELIMITER_KEY, '|');
     await render(table);
@@ -119,5 +87,49 @@ describe('the CSV export of the administration tables', () => {
     await render(view);
     expect(await separator()).toHaveTextContent('Semicolon');
     expect(await fetched()).toContain('delimiter=%3B');
+  });
+
+  // Last: the page then keeps the choice.
+  it('keeps the choice when the browser refuses its storage', async () => {
+    // The browser refuses the storage of the choice.
+    const { getItem, setItem } = Storage.prototype;
+    jest
+      .spyOn(Storage.prototype, 'getItem')
+      .mockImplementation(function read(this: Storage, key: string) {
+        if (key === CSV_DELIMITER_KEY) throw new Error('refused');
+        return getItem.call(this, key);
+      });
+    jest
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function write(
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (key === CSV_DELIMITER_KEY) throw new Error('refused');
+        setItem.call(this, key, value);
+      });
+    const api = adminApi();
+    await renderInTestApp(
+      <TestApiProvider
+        apis={[
+          [gcaLicenseManagerApiRef, api],
+          [fetchApiRef, { fetch: fetch as any }],
+        ]}
+      >
+        <WaitingView shadowMode={false} closeEmail />
+      </TestApiProvider>,
+    );
+    await choose(/Semicolon/);
+    // The control is drawn anew once the address of the new filters is known.
+    fireEvent.click(await screen.findByRole('button', { name: /Waiting for/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /seat/i }));
+    await waitFor(() =>
+      expect(api.waitingExportUrl).toHaveBeenLastCalledWith({
+        waitingFor: 'seat',
+      }),
+    );
+    expect(await separator()).toHaveTextContent('Semicolon');
+    jest.restoreAllMocks();
   });
 });

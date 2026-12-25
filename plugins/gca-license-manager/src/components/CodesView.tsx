@@ -475,19 +475,6 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
   } else {
     list = (
       <Flex direction="column" gap="2">
-        <Flex
-          align="center"
-          justify="between"
-          gap="3"
-          style={{ flexWrap: 'wrap' }}
-        >
-          <Text as="p" variant="body-large" weight="bold">
-            Authorized codes
-          </Text>
-          {csvUrl ? (
-            <CsvExport url={csvUrl} filename="gca-approved-codes.csv" />
-          ) : null}
-        </Flex>
         <Text as="p" id="gca-codes-keys" variant="body-small" color="secondary">
           With the keyboard: Tab into the table, then use the arrow keys to
           reach Remove.
@@ -681,6 +668,20 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
             description={readAgain(listState)}
           />
         ) : null}
+        {/* Above the list, so that it stays, with what it says of a failure, while a page loads. */}
+        <Flex
+          align="end"
+          justify="between"
+          gap="3"
+          style={{ flexWrap: 'wrap' }}
+        >
+          <Text as="p" variant="body-large" weight="bold">
+            Authorized codes
+          </Text>
+          {csvUrl ? (
+            <CsvExport url={csvUrl} filename="gca-approved-codes.csv" />
+          ) : null}
+        </Flex>
         {list}
       </Flex>
       {confirming ? (
