@@ -15,7 +15,7 @@
 import { PRIORITY_BUFFERED } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { Knex } from 'knex';
-import type { FulfilmentService } from '../service/fulfilment';
+import { FulfilmentService, RequestClaimError } from '../service/fulfilment';
 import { errorText } from '../service/logText';
 import type { RequestService } from '../service/requests';
 import { accessRefusedError, noCodeWarning } from './queue';
@@ -96,6 +96,11 @@ export function createBufferRetryJob(opts: {
         await opts.requests.afterFulfilment(e.user_email, res, {});
         add(res.outcome);
       } catch (err) {
+        // Taken by another worker: nothing was done for it, and nothing is counted against it.
+        if (err instanceof RequestClaimError) {
+          add('busy');
+          continue;
+        }
         // One entry never stops the others (oracle: jobs.go:83-87).
         opts.logger.error(
           `buffer retry of request ${e.request_id}: ${errorText(err)}`,

@@ -159,6 +159,7 @@ interface RequestRow {
   dir_provider_at: Date | null;
   dir_checked_at: Date | null;
   admin_reservation: boolean;
+  processing_until: Date | null;
   reserved_at: Date | null;
   reserved_order: string | null;
   credentials_at: Date | null;
@@ -295,9 +296,10 @@ export class FulfilmentService {
       keepClaim = e instanceof OrderChangedError && !!opts.held;
       throw e;
     } finally {
+      // Only its own claim: another worker may have taken the request since.
       if (!keepClaim)
         await this.knex('license_requests')
-          .where({ id: requestId })
+          .where({ id: requestId, processing_until: req.processing_until })
           .update({ processing_until: null });
     }
   }
@@ -412,6 +414,7 @@ export class FulfilmentService {
       } catch (err) {
         // A busy pool changes nothing: recording a buffer would itself need the lock (defect class 3).
         if (err instanceof PoolLockTimeoutError) throw err;
+        if (err instanceof RequestClaimError) throw err;
         // A refusal from an order replaced meanwhile says nothing about the new one.
         if (!isRetryable(err) && (await this.switchedFrom(current.id)))
           return ORDER_SWITCHED;
@@ -427,6 +430,9 @@ export class FulfilmentService {
     const provesAccess = !alreadyLicensed;
     let stage: BufferStage = 'CREDENTIALS';
     try {
+      // Asked again after the waits above: a claim lasts `CLAIM_TTL_MS`. The claim a caller holds is left as it is:
+      // it only has a license recorded, and checks its claim by its value.
+      if (!opts.held) await this.holdClaim(req);
       // Always granted, also after an earlier attempt did (the grant is idempotent): the member may have been removed
       // since, by the reconciliation while the request waited or by hand.
       // Shadow mode writes nothing: a grant recorded before it is left as it is.
@@ -448,6 +454,8 @@ export class FulfilmentService {
         });
       }
       if (!alreadyLicensed) {
+        // Just before the assignment, after the wait on the group.
+        await this.holdClaim(req);
         await this.write(
           'gca.license.assign',
           email,
@@ -457,6 +465,12 @@ export class FulfilmentService {
         );
       }
     } catch (err) {
+      // Lost, or the pool busy: nothing is counted against a request another worker may hold.
+      if (
+        err instanceof RequestClaimError ||
+        err instanceof PoolLockTimeoutError
+      )
+        throw err;
       if (err instanceof ShadowSkipped) stage = err.stage;
       if (err instanceof ShadowSkipped)
         return {
@@ -472,6 +486,26 @@ export class FulfilmentService {
       return this.failed(req, stage, err, opts);
     }
     return this.persist(req, current.id, provesAccess, opts);
+  }
+
+  /**
+   * Under the pool lock: the request still carries the claim of this run, which starts again, so that nothing else
+   * acts on it during the call that follows. Else another worker took it (`RequestClaimError`).
+   */
+  private async holdClaim(req: RequestRow): Promise<void> {
+    const id = Number(req.id);
+    const until = new Date(this.now().getTime() + CLAIM_TTL_MS);
+    const held = await inPool(
+      this.knex,
+      trx =>
+        trx('license_requests')
+          .where({ id, processing_until: req.processing_until })
+          .whereIn('status', FULFILLABLE)
+          .update({ processing_until: until }),
+      this.options.lockWaitMs,
+    );
+    if (held !== 1) throw new RequestClaimError(id);
+    req.processing_until = until;
   }
 
   /** Whether `failed` would end the request, or only count towards it (a waiting one it would move). */
@@ -551,11 +585,19 @@ export class FulfilmentService {
         }
       : await this.toQueue(req, opts.priority ?? PRIORITY_NORMAL);
     await inPool(this.knex, trx =>
-      trx('license_requests').where({ id }).update({
-        reserved_at: null,
-        credentials_at: null,
-        updated_at: this.now(),
-      }),
+      // Only while this run holds it, or once it moved it (which frees the claim).
+      trx('license_requests')
+        .where({ id })
+        .where(q =>
+          q
+            .where({ processing_until: req.processing_until })
+            .orWhereNull('processing_until'),
+        )
+        .update({
+          reserved_at: null,
+          credentials_at: null,
+          updated_at: this.now(),
+        }),
     );
     return { ...result, message: ACCESS_REFUSED_MESSAGE, refusal };
   }
@@ -686,14 +728,18 @@ export class FulfilmentService {
     );
   }
 
-  /** Guarded transition: only from a fulfillable status, else the transaction rolls back. */
+  /**
+   * Guarded transition: only from a fulfillable status, else the transaction rolls back. With `claim`, only while the
+   * request carries it: a worker that lost it decides nothing. The record of a license Google gave asks for none.
+   */
   private async transition(
     trx: Knex.Transaction,
     id: number,
     update: Record<string, unknown>,
+    claim?: Date,
   ): Promise<void> {
     const n = await trx('license_requests')
-      .where({ id })
+      .where(claim ? { id, processing_until: claim } : { id })
       .whereIn('status', FULFILLABLE)
       .update({ ...update, processing_until: null });
     if (n !== 1) throw new RequestClaimError(id);
@@ -765,11 +811,14 @@ export class FulfilmentService {
           )) <= 0
         )
           return true;
-        await trx('license_requests').where({ id: requestId }).update({
-          reserved_at: this.now(),
-          reserved_order: subscriptionId,
-          updated_at: this.now(),
-        });
+        const held = await trx('license_requests')
+          .where({ id: requestId, processing_until: req.processing_until })
+          .update({
+            reserved_at: this.now(),
+            reserved_order: subscriptionId,
+            updated_at: this.now(),
+          });
+        if (held !== 1) throw new RequestClaimError(requestId);
         return false;
       },
       this.options.lockWaitMs,
@@ -882,14 +931,19 @@ export class FulfilmentService {
       await trx('buffer_entries')
         .where({ request_id: id, status: 'PENDING' })
         .update({ status: 'DONE', resolved_at: now });
-      await this.transition(trx, id, {
-        status: 'QUEUED',
-        reserved_at: null,
-        // Nothing keeps a waiting person in the group: the step is to be done again.
-        credentials_at: null,
-        queued_at: trx.raw('coalesce(queued_at, ?)', [now]),
-        updated_at: now,
-      });
+      await this.transition(
+        trx,
+        id,
+        {
+          status: 'QUEUED',
+          reserved_at: null,
+          // Nothing keeps a waiting person in the group: the step is to be done again.
+          credentials_at: null,
+          queued_at: trx.raw('coalesce(queued_at, ?)', [now]),
+          updated_at: now,
+        },
+        req.processing_until!,
+      );
     });
     const waiting = await this.knex('queue_entries')
       .where({ status: 'WAITING' })
@@ -942,18 +996,28 @@ export class FulfilmentService {
         await trx('buffer_entries')
           .where({ request_id: id, status: 'PENDING' })
           .update({ status: 'ABANDONED', resolved_at: now });
-        await this.transition(trx, id, {
-          status: 'FAILED',
-          completed_at: now,
-          failure_reason: `${stage}: retries exhausted after ${n} attempts (${error})`,
-          updated_at: now,
-        });
+        await this.transition(
+          trx,
+          id,
+          {
+            status: 'FAILED',
+            completed_at: now,
+            failure_reason: `${stage}: retries exhausted after ${n} attempts (${error})`,
+            updated_at: now,
+          },
+          req.processing_until!,
+        );
       } else {
-        await this.transition(trx, id, {
-          status: 'BUFFERED',
-          buffered_at: trx.raw('coalesce(buffered_at, ?)', [now]),
-          updated_at: now,
-        });
+        await this.transition(
+          trx,
+          id,
+          {
+            status: 'BUFFERED',
+            buffered_at: trx.raw('coalesce(buffered_at, ?)', [now]),
+            updated_at: now,
+          },
+          req.processing_until!,
+        );
       }
       return n;
     });
@@ -986,21 +1050,21 @@ export class FulfilmentService {
   ): Promise<FulfilResult> {
     const id = Number(req.id);
     const now = this.now();
-    if (!(cause instanceof ShadowSkipped)) {
-      this.options.logger.error(
-        `request ${id} failed at ${stage}: ${errorText(cause)}`,
-      );
-    }
     await this.knex.transaction(async trx => {
       await lockPool(trx);
-      await this.transition(trx, id, {
-        status: 'FAILED',
-        completed_at: now,
-        failure_reason: `${stage}: ${
-          cause instanceof Error ? cause.message : String(cause)
-        }`,
-        updated_at: now,
-      });
+      await this.transition(
+        trx,
+        id,
+        {
+          status: 'FAILED',
+          completed_at: now,
+          failure_reason: `${stage}: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+          updated_at: now,
+        },
+        req.processing_until!,
+      );
       await trx('buffer_entries')
         .where({ request_id: id, status: 'PENDING' })
         .update({ status: 'ABANDONED', resolved_at: now });
@@ -1008,6 +1072,11 @@ export class FulfilmentService {
         .where({ request_id: id, status: 'WAITING' })
         .update({ status: 'CANCELLED', left_at: now });
     });
+    if (!(cause instanceof ShadowSkipped)) {
+      this.options.logger.error(
+        `request ${id} failed at ${stage}: ${errorText(cause)}`,
+      );
+    }
     return {
       outcome: 'FAILED',
       requestId: id,

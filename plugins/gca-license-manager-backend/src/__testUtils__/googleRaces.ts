@@ -8,7 +8,7 @@ export const NEW_ORDER = 'billingAccounts/BA/orders/order-2';
  * Holds the answer of the next call to Google whose URL holds `part`, until `release`. The answer is the one Google
  * had when it was asked.
  */
-export function holdAnswer(part: string) {
+export function holdAnswer(part: string | RegExp) {
   const google = jest.mocked(global.fetch).getMockImplementation()!;
   let release!: () => void;
   let reached!: () => void;
@@ -16,7 +16,9 @@ export function holdAnswer(part: string) {
   const arrived = new Promise<void>(resolve => (reached = resolve));
   let once = true;
   jest.mocked(global.fetch).mockImplementation(async (input, init) => {
-    if (!once || !String(input).includes(part)) return google(input, init);
+    const url = String(input);
+    const meant = typeof part === 'string' ? url.includes(part) : part.test(url);
+    if (!once || !meant) return google(input, init);
     once = false;
     const answer = await google(input, init);
     reached();
