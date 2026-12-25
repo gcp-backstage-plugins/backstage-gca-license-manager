@@ -27,6 +27,7 @@ import { ChoiceField } from './ChoiceField';
 import { DecisionDialog } from './DecisionDialogs';
 import { Fact, Facts } from './Facts';
 import { FieldAlert } from './FieldAlert';
+import { useTellLeftOutcome } from './LeftOutcomes';
 import {
   changedNothing,
   errorText,
@@ -116,6 +117,26 @@ function ActionDialog<T extends Entry>(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ErrorText>();
   const inFlight = useRef(false);
+  // The view may be left while the action runs: its outcome is then told by the page.
+  const tellLeft = useTellLeftOutcome();
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  const told = (notice: Notice) => {
+    if (shown.current) props.onDone(notice);
+    else
+      tellLeft({
+        kind: notice.kind,
+        title: `Request of ${entry.userEmail}: ${notice.title}`,
+        description: notice.unknown
+          ? 'Check it in the list before you act again.'
+          : notice.description,
+      });
+  };
   const field = useRef<HTMLDivElement>(null);
   const focusField = () => field.current?.querySelector('textarea')?.focus();
   useEffect(() => {
@@ -140,11 +161,11 @@ function ActionDialog<T extends Entry>(props: {
     setBusy(true);
     setError(undefined);
     try {
-      props.onDone(await action.run(entry, text));
+      told(await action.run(entry, text));
     } catch (e) {
       const failure = errorText(e);
-      if (staysOpen(failure)) setError(failure);
-      else props.onDone(failureNotice(failure));
+      if (shown.current && staysOpen(failure)) setError(failure);
+      else told(failureNotice(failure));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -229,12 +250,14 @@ export function EntriesView<T extends Entry>(props: {
     if (notice) noticeRef.current?.focus();
   }, [notice]);
 
-  const [url, setUrl] = useState<string>();
+  // The address of the export of the filters shown, never of earlier ones.
+  const [exported, setExported] = useState<{ of: object; url: string }>();
+  const url = exported?.of === chosen ? exported.url : undefined;
   useEffect(() => {
     let open = true;
     exportUrl(chosen).then(
-      next => open && setUrl(next),
-      () => open && setUrl(undefined),
+      next => open && setExported({ of: chosen, url: next }),
+      () => open && setExported(undefined),
     );
     return () => {
       open = false;

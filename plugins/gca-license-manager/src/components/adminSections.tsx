@@ -43,13 +43,17 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     id: 'waiting',
     label: 'Waiting list',
     permission: gcaPermissions.queueManage.name,
-    render: c => <WaitingView shadowMode={c.shadowMode} />,
+    render: c => (
+      <WaitingView shadowMode={c.shadowMode} closeEmail={c.closeEmail} />
+    ),
   },
   {
     id: 'delayed',
     label: 'Delayed requests',
     permission: gcaPermissions.queueManage.name,
-    render: c => <DelayedView shadowMode={c.shadowMode} />,
+    render: c => (
+      <DelayedView shadowMode={c.shadowMode} closeEmail={c.closeEmail} />
+    ),
   },
 ];
 

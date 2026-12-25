@@ -6,10 +6,10 @@ import { WaitingView } from './WaitingView';
 
 type Api = ReturnType<typeof adminApi>;
 
-const render = (api: Api, shadowMode = false) =>
+const render = (api: Api, shadowMode = false, closeEmail = true) =>
   renderInTestApp(
     <TestApiProvider apis={[[gcaLicenseManagerApiRef, api]]}>
-      <WaitingView shadowMode={shadowMode} />
+      <WaitingView shadowMode={shadowMode} closeEmail={closeEmail} />
     </TestApiProvider>,
   );
 
@@ -112,9 +112,7 @@ describe('the waiting list view', () => {
       .mockRejectedValueOnce(
         new GcaApiError('UPSTREAM_UNAVAILABLE', 'Google cannot say', 503),
       )
-      .mockRejectedValue(
-        new GcaApiError('CONFLICT', 'already served', 409),
-      );
+      .mockRejectedValue(new GcaApiError('CONFLICT', 'already served', 409));
     const api = adminApi({ removeWaiting });
     await render(api);
     fireEvent.change(await openRemove(), { target: { value: 'x' } });
@@ -134,5 +132,18 @@ describe('the waiting list view', () => {
     await render(adminApi(), true);
     await openRemove();
     expect(dialog()).toHaveTextContent('in shadow mode no e-mail is sent');
+  });
+
+  it('promises no e-mail when the adopter switched it off', async () => {
+    await render(adminApi(), false, false);
+    await openRemove();
+    expect(dialog()).toHaveTextContent('no e-mail is sent');
+    expect(dialog()).not.toHaveTextContent('and in an e-mail');
+  });
+
+  it('says that a license Google already gave is recorded instead', async () => {
+    await render(adminApi());
+    await openRemove();
+    expect(dialog()).toHaveTextContent('recorded instead');
   });
 });

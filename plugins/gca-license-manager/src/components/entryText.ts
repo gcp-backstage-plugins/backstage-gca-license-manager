@@ -32,10 +32,18 @@ export const WAITING_WORDS: Record<WaitingFor, string> = {
 
 /** What a removal or an abandon answered, as told on the list read again. */
 export const closeNotice = (result: CloseResult) => ({
-  kind:
-    result.outcome === 'CLOSED' ? ('success' as const) : ('info' as const),
+  kind: result.outcome === 'CLOSED' ? ('success' as const) : ('info' as const),
   title: result.message,
 });
+
+/** What a dialog says of the e-mail that tells the person why. */
+export function toldBy(shadowMode: boolean, closeEmail: boolean): string {
+  if (shadowMode)
+    return 'The person will read the reason on My license; in shadow mode no e-mail is sent.';
+  if (!closeEmail)
+    return 'The person will read the reason on My license; no e-mail is sent.';
+  return 'The person will read the reason on My license and in an e-mail.';
+}
 
 export const DELAYED_WORDS: Record<DelayedFor, string> = {
   'next-retry': 'The next automatic retry',

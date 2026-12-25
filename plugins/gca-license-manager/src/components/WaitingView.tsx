@@ -8,6 +8,7 @@ import {
   closeNotice,
   PRIORITY_WORDS,
   SOURCE_WORDS,
+  toldBy,
   WAITING_WORDS,
 } from './entryText';
 import { day } from './format';
@@ -17,7 +18,10 @@ const serving = (e: WaitingEntry) =>
     ? 'Passed over for now'
     : `Number ${e.servingPosition}`;
 
-export function WaitingView(props: { shadowMode: boolean }) {
+export function WaitingView(props: {
+  shadowMode: boolean;
+  closeEmail: boolean;
+}) {
   const api = useApi(gcaLicenseManagerApiRef);
   const load = useCallback(
     ({
@@ -86,9 +90,10 @@ export function WaitingView(props: { shadowMode: boolean }) {
           destructive: true,
           reasonLabel: 'Reason for the removal',
           consequences: () =>
-            props.shadowMode
-              ? 'The request is closed. The person will read the reason on My license; in shadow mode no e-mail is sent. They would have to ask again.'
-              : 'The request is closed. The person will read the reason on My license and in an e-mail. They would have to ask again.',
+            `The request is closed. If Google already gave the license, it is recorded instead. ${toldBy(
+              props.shadowMode,
+              props.closeEmail,
+            )} They would have to ask again.`,
           run: async (e, reason) =>
             closeNotice(await api.removeWaiting(e.id, { reason })),
         },

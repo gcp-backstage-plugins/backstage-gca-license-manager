@@ -6,10 +6,10 @@ import { DelayedView } from './DelayedView';
 
 type Api = ReturnType<typeof adminApi>;
 
-const render = (api: Api, shadowMode = false) =>
+const render = (api: Api, shadowMode = false, closeEmail = true) =>
   renderInTestApp(
     <TestApiProvider apis={[[gcaLicenseManagerApiRef, api]]}>
-      <DelayedView shadowMode={shadowMode} />
+      <DelayedView shadowMode={shadowMode} closeEmail={closeEmail} />
     </TestApiProvider>,
   );
 
@@ -81,10 +81,9 @@ describe('the delayed requests view', () => {
     const api = adminApi();
     await render(api);
     fireEvent.click(await screen.findByRole('button', { name: ABANDON }));
-    fireEvent.change(
-      within(dialog()).getByLabelText(/Reason for abandoning/),
-      { target: { value: 'Asked by mistake' } },
-    );
+    fireEvent.change(within(dialog()).getByLabelText(/Reason for abandoning/), {
+      target: { value: 'Asked by mistake' },
+    });
     fireEvent.click(
       within(dialog()).getByRole('button', { name: 'Abandon the request' }),
     );
@@ -102,5 +101,29 @@ describe('the delayed requests view', () => {
       await screen.findByRole('button', { name: ABANDON }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: RETRY })).toBeNull();
+  });
+
+  it.each([
+    [28, false],
+    [29, true],
+  ])('says at %d attempts of 30 whether this is the last', async (n, last) => {
+    await render(
+      adminApi({
+        listDelayed: jest.fn(async () =>
+          delayedPage([delayedEntry({ attempts: n })]),
+        ),
+      }),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: RETRY }));
+    expect(dialog().textContent?.includes('This is the last attempt')).toBe(
+      last,
+    );
+  });
+
+  it('promises no e-mail when the adopter switched it off', async () => {
+    await render(adminApi(), false, false);
+    fireEvent.click(await screen.findByRole('button', { name: ABANDON }));
+    expect(dialog()).toHaveTextContent('no e-mail is sent');
+    expect(dialog()).not.toHaveTextContent('and in an e-mail');
   });
 });

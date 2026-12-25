@@ -6,7 +6,7 @@ import { useCallback } from 'react';
 import { gcaLicenseManagerApiRef } from '../api';
 import { STATUSES } from './approvalText';
 import { Action, EntriesView } from './EntriesView';
-import { closeNotice, DELAYED_WORDS, STAGE_WORDS } from './entryText';
+import { closeNotice, DELAYED_WORDS, STAGE_WORDS, toldBy } from './entryText';
 import { Fact } from './Facts';
 import { day, plural } from './format';
 
@@ -27,8 +27,11 @@ function facts(e: DelayedEntry): Fact[] {
   return rows;
 }
 
-export function DelayedView(props: { shadowMode: boolean }) {
-  const { shadowMode } = props;
+export function DelayedView(props: {
+  shadowMode: boolean;
+  closeEmail: boolean;
+}) {
+  const { shadowMode, closeEmail } = props;
   const api = useApi(gcaLicenseManagerApiRef);
   const load = useCallback(
     ({
@@ -54,7 +57,11 @@ export function DelayedView(props: { shadowMode: boolean }) {
       `The step that failed is tried again at once. It counts as an attempt: the request fails after ${plural(
         e.maxAttempts,
         'attempt',
-      )}.`,
+      )}.${
+        e.attempts + 1 >= e.maxAttempts
+          ? ' This is the last attempt: if Google does not answer it, the request is closed as failed.'
+          : ''
+      }`,
     run: async e => {
       const result = await api.retryDelayed(e.id);
       return {
@@ -70,9 +77,10 @@ export function DelayedView(props: { shadowMode: boolean }) {
     destructive: true,
     reasonLabel: 'Reason for abandoning',
     consequences: () =>
-      `The request is closed and its seat given back. If Google already gave the license, it is recorded instead. The person will read the reason on My license${
-        shadowMode ? '; in shadow mode no e-mail is sent.' : ' and in an e-mail.'
-      }`,
+      `The request is closed and its seat given back. If Google already gave the license, it is recorded instead. ${toldBy(
+        shadowMode,
+        closeEmail,
+      )}`,
     run: async (e, reason) =>
       closeNotice(await api.abandonDelayed(e.id, { reason })),
   };

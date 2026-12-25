@@ -9,6 +9,7 @@ import { useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { gcaLicenseManagerApiRef } from '../api';
 import { AdminPage } from './AdminPage';
+import { LeftOutcomes } from './LeftOutcomes';
 import { ADMIN_SECTIONS, AdminSection, allowedSections } from './adminSections';
 import { MyLicensePage } from './MyLicensePage';
 import { useLoad } from './useLoad';
@@ -22,7 +23,7 @@ export function GcaLicensePlugin(props: { sections?: AdminSection[] }) {
   const read = useCallback(() => api.getCapabilities(), [api]);
   const { data, error, reload } = useLoad(read);
   return (
-    <>
+    <LeftOutcomes>
       {allowedSections(sections, data).length > 0 ? (
         <Box as="nav" aria-label="License pages" px="5" pt="4">
           <Flex gap="2">
@@ -46,6 +47,6 @@ export function GcaLicensePlugin(props: { sections?: AdminSection[] }) {
       ) : (
         <MyLicensePage />
       )}
-    </>
+    </LeftOutcomes>
   );
 }
