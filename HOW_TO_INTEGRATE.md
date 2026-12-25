@@ -408,6 +408,43 @@ install: the one of [README › Install](README.md#install), or the one of the p
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
    `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
+**To go back to an older commit**: a version older than the database does not start (`The migration directory is
+corrupt`). Stop every replica, back the database up, then, in the database of this plugin (by default Backstage's
+`backstage_plugin_gca-license-manager`), run the block of each migration the older version does not have, newest first.
+What the dropped columns held is lost. A version without `license_assignments.access_withheld` gives the group access to
+the holders it was withheld from: check the audit rows with `accessWithheld` first ([The waiting list](#the-waiting-list)).
+
+```sql
+-- 20261229000000_order_switch_state (#151)
+ALTER TABLE license_requests DROP COLUMN access_withheld;
+DELETE FROM knex_migrations WHERE name = '20261229000000_order_switch_state.js';
+```
+
+```sql
+-- 20261228000000_access_asked_email_claim (#148)
+ALTER TABLE license_requests DROP COLUMN email_claimed_until;
+ALTER TABLE license_assignments DROP COLUMN access_asked_at, DROP COLUMN access_unanswered;
+DELETE FROM knex_migrations WHERE name = '20261228000000_access_asked_email_claim.js';
+```
+
+```sql
+-- 20261227100000_access_withheld (#142)
+ALTER TABLE license_assignments DROP COLUMN access_withheld;
+DELETE FROM knex_migrations WHERE name = '20261227100000_access_withheld.js';
+```
+
+```sql
+-- 20261227000000_closed_by_admin (#142)
+ALTER TABLE license_requests DROP COLUMN closed_by, DROP COLUMN close_reason;
+DELETE FROM knex_migrations WHERE name = '20261227000000_closed_by_admin.js';
+```
+
+```sql
+-- 20261226000000_renewal (#137)
+ALTER TABLE license_requests DROP COLUMN renewal_of, DROP COLUMN renewal_expires_at;
+DELETE FROM knex_migrations WHERE name = '20261226000000_renewal.js';
+```
+
 **To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's
 root `package.json` at the new commit, run `yarn install`; database migrations run when the backend starts. Read
 _To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass.
