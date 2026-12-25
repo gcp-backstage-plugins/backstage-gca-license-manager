@@ -233,7 +233,11 @@ describeWithDatabase('migrations (PostgreSQL 16)', () => {
         .returning('id');
       return id;
     };
-    const switched = async (email: string, withheld: boolean) => {
+    const switched = async (
+      email: string,
+      withheld: boolean,
+      over: Record<string, unknown> = {},
+    ) => {
       const origin = await add({
         user_email: email,
         status: 'ASSIGNED',
@@ -250,10 +254,18 @@ describeWithDatabase('migrations (PostgreSQL 16)', () => {
         status: 'QUEUED',
         origin: 'MIGRATION',
         created_at: at,
+        ...over,
       });
     };
     const kept = await switched('kept@example.com', true);
     const other = await switched('other@example.com', false);
+    // Not made by the switch that ended this record.
+    const later = await switched('later@example.com', true, {
+      created_at: '2030-04-02T00:00:00Z',
+    });
+    const closed = await switched('closed@example.com', true, {
+      status: 'ABANDONED',
+    });
     await knex.migrate.up({ ...options, name });
     const read = (id: number) =>
       knex('license_requests')
@@ -263,7 +275,8 @@ describeWithDatabase('migrations (PostgreSQL 16)', () => {
       access_withheld: true,
       form_answers_json: { team: 'core' },
     });
-    expect((await read(other))?.access_withheld).toBe(false);
+    for (const id of [other, later, closed])
+      expect((await read(id))?.access_withheld).toBe(false);
   });
 
   it('rolls back and migrates again cleanly', async () => {
