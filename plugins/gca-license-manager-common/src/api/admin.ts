@@ -25,6 +25,14 @@ export const pageQueryShape = (maxLimit: number) => ({
 /** `GET /v1/admin/allowlist`. */
 export const allowlistQuerySchema = z.strictObject(pageQueryShape(1000));
 
+/** Separator of a CSV export (spec §9.2). */
+export const CSV_DELIMITERS = [';', ','] as const;
+const delimiter = z.enum(CSV_DELIMITERS).default(',');
+
+/** `GET /v1/admin/allowlist.csv`: every code, so no paging. */
+export const allowlistExportSchema = z.strictObject({ delimiter });
+export type AllowlistExportQuery = z.infer<typeof allowlistExportSchema>;
+
 /**
  * `POST /v1/admin/allowlist`: one or several codes separated by commas, semicolons or white space
  * (oracle: internal/service/admin.go:694-699), with one description.
@@ -121,11 +129,7 @@ const facet = z
   // eslint-disable-next-line no-control-regex
   .regex(/^[^\u0000-\u001F\u007F]*$/, 'holds a control character');
 
-/**
- * `GET /v1/admin/approvals`: paging, sort and filters of spec §5.1. An unknown parameter is refused.
- */
-export const approvalsQuerySchema = z.strictObject({
-  ...pageQueryShape(APPROVALS_PAGE_MAX),
+const approvalsFilters = {
   sort: z.enum(['escalatedAt', 'email', 'duration']).default('escalatedAt'),
   order: z.enum(['asc', 'desc']).default('asc'),
   /** Part of the requester's e-mail. */
@@ -143,8 +147,23 @@ export const approvalsQuerySchema = z.strictObject({
   /** Escalation date range, both days included (UTC). */
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
+};
+
+/**
+ * `GET /v1/admin/approvals`: paging, sort and filters of spec §5.1. An unknown parameter is refused.
+ */
+export const approvalsQuerySchema = z.strictObject({
+  ...pageQueryShape(APPROVALS_PAGE_MAX),
+  ...approvalsFilters,
 });
 export type ApprovalsQuery = z.infer<typeof approvalsQuerySchema>;
+
+/** `GET /v1/admin/approvals.csv`: the filters and the order of the list, every matching row. */
+export const approvalsExportSchema = z.strictObject({
+  ...approvalsFilters,
+  delimiter,
+});
+export type ApprovalsExportQuery = z.infer<typeof approvalsExportSchema>;
 
 export interface ApprovalDecision {
   decision: 'APPROVED' | 'REJECTED';

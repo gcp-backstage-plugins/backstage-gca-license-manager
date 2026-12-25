@@ -16,7 +16,9 @@ import {
 import {
   addCodesBodySchema,
   AdminCapabilities,
+  allowlistExportSchema,
   allowlistQuerySchema,
+  approvalsExportSchema,
   approvalsQuerySchema,
   approveBodySchema,
   bufferExportSchema,
@@ -125,6 +127,13 @@ export function createAdminRouter(opts: {
     allowlist,
     handle(req => opts.allowlist.list(parse(allowlistQuerySchema, req.query))),
   );
+  router.get(
+    '/v1/admin/allowlist.csv',
+    allowlist,
+    csv('gca-approved-codes.csv', (req, actor) =>
+      opts.allowlist.csv(actor, parse(allowlistExportSchema, req.query)),
+    ),
+  );
   router.post(
     '/v1/admin/allowlist',
     allowlist,
@@ -154,6 +163,13 @@ export function createAdminRouter(opts: {
         res.locals.actor,
         parse(approvalsQuerySchema, req.query),
       ),
+    ),
+  );
+  router.get(
+    '/v1/admin/approvals.csv',
+    approvals,
+    csv('gca-escalated-requests.csv', (req, actor) =>
+      opts.approvals.csv(actor, parse(approvalsExportSchema, req.query)),
     ),
   );
   router.get(

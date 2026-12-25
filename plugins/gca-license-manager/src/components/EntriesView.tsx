@@ -36,6 +36,7 @@ import {
   ReadState,
 } from './format';
 import { LoadError } from './LoadError';
+import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
 
 export const ENTRIES_PAGE_SIZE = 20;
@@ -250,19 +251,7 @@ export function EntriesView<T extends Entry>(props: {
     if (notice) noticeRef.current?.focus();
   }, [notice]);
 
-  // The address of the export of the filters shown, never of earlier ones.
-  const [exported, setExported] = useState<{ of: object; url: string }>();
-  const url = exported?.of === chosen ? exported.url : undefined;
-  useEffect(() => {
-    let open = true;
-    exportUrl(chosen).then(
-      next => open && setExported({ of: chosen, url: next }),
-      () => open && setExported(undefined),
-    );
-    return () => {
-      open = false;
-    };
-  }, [exportUrl, chosen]);
+  const url = useExportUrl(exportUrl, chosen);
 
   // The last entries of the last page are gone: show the page before.
   useEffect(() => {

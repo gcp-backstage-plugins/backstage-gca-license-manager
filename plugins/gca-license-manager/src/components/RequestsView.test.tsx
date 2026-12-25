@@ -1227,3 +1227,21 @@ it('keeps addresses out of the browser storage', async () => {
   expect(window.location.href).not.toContain('@');
   set.mockRestore();
 });
+
+describe('the CSV file of the escalated requests (#97)', () => {
+  it('is offered with the filters applied, never a search', async () => {
+    const api = adminApi();
+    await render(api);
+    expect(await findButton('Export CSV')).toBeInTheDocument();
+    expect(api.approvalsExportUrl).toHaveBeenLastCalledWith({});
+    fireEvent.click(button('More filters'));
+    fireEvent.change(screen.getByLabelText('Site'), {
+      target: { value: 'Lyon' },
+    });
+    fireEvent.click(button('Apply filters'));
+    await waitFor(() =>
+      expect(api.approvalsExportUrl).toHaveBeenLastCalledWith({ site: 'Lyon' }),
+    );
+    expect(await findButton('Export CSV')).toBeInTheDocument();
+  });
+});
