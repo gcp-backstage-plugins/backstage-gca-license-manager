@@ -778,8 +778,12 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       project: 'Project B',
       reason: 'I still need it for the migration',
     });
+    // Eligible again, so that the check of that run keeps them in the list.
+    s.directory.code = 'ENG1';
     s.newOrder(1);
     await s.run('subscription-refresh');
+    // The switch starts a `queue` run, which checks the displaced holder again: it is let end.
+    await s.settled();
     expect(
       await db.knex('license_requests').where({ id }).first(),
     ).toMatchObject({ status: 'ABANDONED', decision: null });
