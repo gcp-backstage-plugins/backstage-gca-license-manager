@@ -17,6 +17,8 @@ requests do not conflict:
 Use the headings of [CHANGELOG.md](../CHANGELOG.md) that apply: **Added**, **Changed**, **Fixed**, **To do when you
 upgrade**. A security fix is said in neutral words, never how to use the flaw.
 
+A link in an entry is relative to this folder (`../HOW_TO_INTEGRATE.md#…`); drop the `../` when folding.
+
 **Folding.** The pull request that moves the recommended commit (README › Install) moves these lines into
 [CHANGELOG.md](../CHANGELOG.md) under the date, updates README › What's new, and deletes the files. Lines folded
 there describe the code of the commit recommended.
