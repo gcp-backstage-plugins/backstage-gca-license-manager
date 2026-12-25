@@ -216,6 +216,7 @@ export function createGcaServices(opts: {
     retentionDays: config.retention.notificationsDays,
     logger,
   });
+  const late: { requests?: RequestService } = {};
   const fulfilment = new FulfilmentService({
     knex,
     procurement,
@@ -227,6 +228,8 @@ export function createGcaServices(opts: {
     bufferMaxAttempts: config.policy.bufferMaxAttempts,
     now: opts.now,
     adminAlerts,
+    // The request service is built below: it needs the fulfilment.
+    accessAnswer: id => late.requests!.accessAnswer(id),
   });
   let directory = extensions.directory;
   if (!directory)
@@ -268,6 +271,7 @@ export function createGcaServices(opts: {
       now: opts.now,
     }),
   });
+  late.requests = requests;
   const entries = {
     knex,
     config,

@@ -1,6 +1,8 @@
 // An order switch against everything that writes a license record (issue #46), through the started plugin. Every
 // interleaving is forced: the switch runs inside the Google call it must overtake, or the pool lock is held until the
 // other side is known to wait on it. Nothing sleeps.
+import type { GcaEligibilityRule } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import knexFactory from 'knex';
 import {
@@ -10,6 +12,7 @@ import {
 } from './__testUtils__/poolBarrier';
 import {
   CHECK,
+  CHECKED,
   fakeDirectory,
   GROUP,
   ME,
@@ -140,19 +143,35 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     await db.drop();
   });
 
-  async function setup() {
+  async function setup(options: { rules?: GcaEligibilityRule[] } = {}) {
     const google = fakeOrders();
     const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
     const directory = fakeDirectory();
     // Wired before the start: gcp-core keeps the write methods it was given.
-    const hooks = { duringRemoval: async () => {} };
+    const hooks = {
+      duringRemoval: async () => {},
+      /** Refuses every member added to the group. */
+      refuseAdd: false,
+    };
     const removeMember = groups.removeMember.bind(groups);
     groups.removeMember = async (group, member) => {
       await hooks.duringRemoval();
       return removeMember(group, member);
     };
+    const addMember = groups.addMember.bind(groups);
+    groups.addMember = async (group, member) => {
+      if (hooks.refuseAdd)
+        throw new GcpCoreError('FORBIDDEN', 'not allowed on the group', {
+          status: 403,
+          operation: 'memberships.create',
+        });
+      return addMember(group, member);
+    };
     const replica = async () => {
-      const p = await startPlugin({ knex: db.knex }, { directory, groups });
+      const p = await startPlugin(
+        { knex: db.knex, ...options },
+        { directory, groups },
+      );
       stops.push(p.stop);
       return p;
     };
@@ -845,4 +864,173 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     }
     expect(await s.records(OTHER)).toHaveLength(0);
   }, 30_000);
+
+  describe('keeps the state of the record it replaces', () => {
+    /**
+     * OTHER's license is recorded from Google as `access_withheld`, then does not fit in the new order: it ends and
+     * OTHER waits again, until a seat is free.
+     */
+    async function replaced(
+      prepare: (
+        s: Awaited<ReturnType<typeof setup>>,
+      ) => Promise<void> = async () => {},
+      options: Parameters<typeof setup>[0] = {},
+    ) {
+      const s = await setup(options);
+      s.google.orders.get(ORDER)!.seats = 0;
+      expect(await s.submit(await s.request(OTHER), OTHER)).toMatchObject({
+        outcome: 'QUEUED',
+      });
+      await s.settled();
+      s.google.orders.get(ORDER)!.seats = 5;
+      s.google.orders.get(ORDER)!.licensed.set(OTHER, undefined);
+      s.directory.noCode.add(OTHER);
+      const entry = await db.knex('queue_entries').first('id');
+      const removal = await s
+        .post(`/admin/queue/${entry.id}/remove`)
+        .send({ reason: 'Not needed' });
+      expect(removal.body.outcome).toBe('LICENSED');
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      await prepare(s);
+      // One seat on the new order, kept by a reserved license.
+      await s.holder(ME, ORDER, { admin_reserved: true });
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      await s.settled();
+      expect(await s.records(OTHER)).toEqual([]);
+      s.google.orders.get(NEXT)!.seats = 5;
+      return s;
+    }
+    const serve = async (s: Awaited<ReturnType<typeof setup>>) => {
+      await s.run('subscription-refresh');
+      await s.run('queue');
+      await s.settled();
+    };
+
+    it('when the directory still does not confirm the person', async () => {
+      const s = await replaced();
+      await serve(s);
+      await s.run('subscription-refresh');
+      expect(await s.records(OTHER)).toMatchObject([
+        { subscription_id: NEXT, access_withheld: true },
+      ]);
+      expect(await s.members()).not.toContain(OTHER);
+    });
+
+    it('through a delayed assignment too', async () => {
+      const s = await replaced();
+      s.google.orders.get(NEXT)!.refusing = true;
+      await serve(s);
+      s.google.orders.get(NEXT)!.refusing = false;
+      await s.run('buffer-retry');
+      await s.settled();
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      expect(await s.members()).not.toContain(OTHER);
+    });
+
+    it('and lifts it once the directory, asked again, confirms the person', async () => {
+      const s = await replaced();
+      s.directory.noCode.delete(OTHER);
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+
+    it('does not count a license given without the group write as proof of access', async () => {
+      const s = await replaced();
+      // Ahead of OTHER, someone who can be served: every group write is refused.
+      const at = new Date(Date.now() + 1000);
+      const [{ id }] = await db
+        .knex('license_requests')
+        .insert({
+          user_email: 'next.person@example.com',
+          status: 'QUEUED',
+          duration_code: '1M',
+          dir_outcome: 'OK',
+          ...CHECKED,
+          queued_at: at,
+        })
+        .returning('id');
+      await db.knex('queue_entries').insert({
+        request_id: id,
+        user_email: 'next.person@example.com',
+        enqueued_at: at,
+        priority: 20,
+      });
+      s.hooks.refuseAdd = true;
+      for (let i = 0; i < 4; i++) {
+        await s.run('queue').catch(() => {});
+        await s.settled();
+      }
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      expect(await db.knex('access_refusals')).not.toEqual([]);
+      // Nothing shows that the refusal is about this person.
+      expect(
+        await db.knex('queue_entries').where({ request_id: id }).first(),
+      ).toMatchObject({ status: 'WAITING', refusal_proven_at: null });
+      expect(
+        await db.knex('license_requests').where({ id }).first(),
+      ).toMatchObject({ status: 'QUEUED' });
+    });
+
+    it('asks with the answers stored with the request of the record', async () => {
+      let strict = false;
+      const s = await replaced(
+        async () => {
+          await db
+            .knex('license_requests')
+            .update({ form_answers_json: JSON.stringify({ team: 'core' }) });
+          strict = true;
+        },
+        {
+          rules: [
+            {
+              id: 'team',
+              order: 100,
+              evaluate: async ({ formAnswers }) => ({
+                eligible: !strict || formAnswers.team === 'core',
+              }),
+            },
+          ],
+        },
+      );
+      s.directory.noCode.delete(OTHER);
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+    });
+
+    it('and reads an approval carried over as such', async () => {
+      const s = await replaced(async () => {
+        await db
+          .knex('license_requests')
+          .update({ decision: 'APPROVED', decision_by: ME });
+      });
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+
+    it('and asks again later when the directory does not answer', async () => {
+      const s = await replaced();
+      s.directory.noCode.delete(OTHER);
+      s.directory.down = true;
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: true, access_unanswered: true },
+      ]);
+      expect(await s.members()).not.toContain(OTHER);
+      s.directory.down = false;
+      await s.run('subscription-refresh');
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+  });
 });

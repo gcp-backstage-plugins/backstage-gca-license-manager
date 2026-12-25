@@ -150,6 +150,11 @@ export interface FulfilmentOptions {
   lockWaitMs?: number;
   /** Where the administrators are told of a refused access; without it, only the error log. */
   adminAlerts?: Pick<NoticeOutbox, 'alert'>;
+  /**
+   * Asks the directory about the person of a request that keeps `access_withheld` (`RequestService.accessAnswer`);
+   * without it the state is kept.
+   */
+  accessAnswer?: (requestId: number) => Promise<'confirmed' | WithheldBecause>;
   /** Whether Google already licenses the user on the order (pool snapshot); unknown = false. */
   isLicensed?: (subscriptionId: string, email: string) => Promise<boolean>;
 }
@@ -170,6 +175,8 @@ interface RequestRow {
   processing_until: Date | null;
   reserved_at: Date | null;
   reserved_order: string | null;
+  /** Kept from the license record this request replaces. */
+  access_withheld: boolean;
   credentials_at: Date | null;
   queued_at: Date | null;
   buffered_at: Date | null;
@@ -447,8 +454,17 @@ export class FulfilmentService {
       req.reserved_order = current.id;
     }
 
-    // Both writes are made here, unless Google already licenses the user.
-    const provesAccess = !alreadyLicensed;
+    // A request that replaces a record keeps its state: the directory is asked again before anything is given. With
+    // `knownLicensed` the caller has just asked.
+    let { withholdAccess } = opts;
+    if (req.access_withheld && !known && !this.options.shadowMode) {
+      const answer = (await this.options.accessAnswer?.(id)) ?? 'unanswered';
+      withholdAccess = answer === 'confirmed' ? undefined : answer;
+    }
+    const kept: SubmitOptions = { ...opts, withholdAccess };
+
+    // Both writes are made here, unless Google already licenses the user or the group is not written.
+    const provesAccess = !alreadyLicensed && !withholdAccess;
     let stage: BufferStage = 'CREDENTIALS';
     try {
       // Asked again after the waits above: a claim lasts `CLAIM_TTL_MS`. The claim a caller holds is left as it is:
@@ -457,7 +473,7 @@ export class FulfilmentService {
       // Always granted, also after an earlier attempt did (the grant is idempotent): the member may have been removed
       // since, by the reconciliation while the request waited or by hand.
       // Shadow mode writes nothing: a grant recorded before it is left as it is.
-      const grant = !opts.withholdAccess;
+      const grant = !withholdAccess;
       if (grant && (!req.credentials_at || !this.options.shadowMode)) {
         await this.write(
           'gca.credentials.grant',
@@ -504,10 +520,10 @@ export class FulfilmentService {
         return ORDER_SWITCHED;
       // Google licenses the user: the request never ends without its record.
       if (alreadyLicensed && (known || (await this.wouldEnd(req, err, opts))))
-        return this.recordWithoutAccess(req, current.id, err, opts);
+        return this.recordWithoutAccess(req, current.id, err, kept);
       return this.failed(req, stage, err, opts);
     }
-    return this.persist(req, current.id, provesAccess, opts);
+    return this.persist(req, current.id, provesAccess, kept);
   }
 
   /**
