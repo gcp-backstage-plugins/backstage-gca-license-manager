@@ -26,6 +26,7 @@ export const GCA_EVENTS = [
   'adminNewEscalation',
   'requestFailed',
   'adminAccessRefused',
+  'adminAccessLeftOut',
   'requestCancelled',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
@@ -61,6 +62,8 @@ export interface NotificationVars {
   delayed?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
+  /** The license holders an administrator alert is about. */
+  holders?: string[];
   /** The last administrator alert of this kind sent to this address within the hour. */
   lastAlert?: boolean;
 }
@@ -77,6 +80,25 @@ const block = (s?: string) =>
     .split(/\r\n|\r|\n|\u2028|\u2029/)
     .map(l => `    ${l}`)
     .join('\n');
+
+/** How many holders one alert names. */
+const HOLDERS_NAMED = 20;
+
+function adminAccessLeftOut(v: NotificationVars): [string, string[]] {
+  const holders = v.holders ?? [];
+  const more = holders.length - HOLDERS_NAMED;
+  return [
+    'Gemini Code Assist: access not given back to license holders',
+    [
+      'These license holders miss an access group and are not added to it: the directory does not confirm them since its last re-check.',
+      ...holders.slice(0, HOLDERS_NAMED).map(h => `    ${inline(h)}`),
+      more > 0
+        ? `and ${more} more (audit action license.access.left_out).`
+        : '',
+      'Have their directory record corrected, or check whether they should keep their license.',
+    ],
+  ];
+}
 
 function adminEscalation(v: NotificationVars): [string, string[]] {
   const who = `${inline(v.requester)}${
@@ -342,6 +364,8 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
       return adminEscalation(v);
     case 'adminAccessRefused':
       return adminAccessRefused(v);
+    case 'adminAccessLeftOut':
+      return adminAccessLeftOut(v);
     case 'removedSubscription':
       return [
         'Your Gemini Code Assist license was not renewed: you are in the waiting list',

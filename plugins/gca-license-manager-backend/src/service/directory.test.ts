@@ -5,6 +5,7 @@ import {
 import { createSimulatedDirectoryProvider } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   createSimulatedDirectory,
+  departure,
   DirectoryUnavailableError,
   fromGcpCoreDirectory,
   lookupWithTimeout,
@@ -159,5 +160,16 @@ describe('the external flag of a gcp-core account', () => {
     );
     const account = await directory.lookupUser('jane@example.com');
     expect(account?.isExternal).toBe(expected);
+  });
+});
+
+describe('departure', () => {
+  // An adopter who lists INACTIVE as allowed: that status is no departure then (issue #135).
+  it('is not read from a status the adopter allows', () => {
+    const account = { status: 'INACTIVE' };
+    expect(departure(account, 'hr-system', ['ACTIVE'])).toBe('inactive');
+    expect(
+      departure(account, 'hr-system', ['ACTIVE', 'INACTIVE']),
+    ).toBeUndefined();
   });
 });

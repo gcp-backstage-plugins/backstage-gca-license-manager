@@ -58,6 +58,15 @@ answers that are not standing rules.
 
 Not asked to the operator.
 
+- `approvals.no-status`: an account without a status gets "try again later" at its own check, and an administrator can
+  approve its escalated request, the audit recording its status as `unknown`: what the code does today (#135).
+- `reconciliation.last-check`: a holder the last re-check did not confirm is put back in the access groups only when
+  the directory, asked again, confirms them as a closing would: an account it knows and does not name inactive for one
+  an administrator approved, an accepted check for the others; no eligibility code allowed yet is not a refusal, and
+  gcp-core's catalog not listing someone proves nothing. While it does not answer, the last re-check stands. Access
+  still held is not removed by this; the ones refused are counted at each run and told to the administrators once
+  (#124).
+
 - `accounts.one-match`: an account is external as soon as one pattern, the suffix, the directory flag or one rule matches (#117).
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
 - `renewal.answers`: the adopter's rules get at a renewal the answers stored with the request of the license, or the

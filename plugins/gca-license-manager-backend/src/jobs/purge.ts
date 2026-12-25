@@ -167,6 +167,17 @@ export function createPurgeJob(opts: {
 }): JobFn {
   const now = opts.now ?? (() => new Date());
 
+  const running = (id: number) =>
+    opts
+      .knex('license_assignments')
+      .where({ id })
+      .whereNull('ended_at')
+      .first('expires_at');
+  async function stillEndsOn(id: number, expiresAt: Date): Promise<boolean> {
+    const a = await running(id);
+    return !!a && new Date(a.expires_at).getTime() === expiresAt.getTime();
+  }
+
   async function sendNotices(
     notices: PurgeNotices,
     kept: {
@@ -202,7 +213,9 @@ export function createPurgeJob(opts: {
         k.license.assignedAt,
         renewed.get(k.id) ?? [],
       );
-      if (reminder) {
+      // The licenses were read before Google was: a renewal or a removal made since leaves this reminder untrue. The
+      // next run tells what is left to tell.
+      if (reminder && (await stillEndsOn(k.id, k.license.expiresAt))) {
         const status = await notices.notifier.notify('expiryReminder', {
           email: k.email,
           at,
@@ -222,7 +235,8 @@ export function createPurgeJob(opts: {
         },
         at,
       );
-      if (warning) {
+      // Ended while Google was read: nothing left to warn about.
+      if (warning && (await running(k.id))) {
         const status = await notices.notifier.notify('idleWarning', {
           email: k.email,
           at,

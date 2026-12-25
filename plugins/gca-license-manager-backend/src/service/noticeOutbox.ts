@@ -7,7 +7,8 @@
  * group read, and a stop loses nothing (the next pass, after the `queue` and `buffer-retry` jobs or a new notice, sends
  * it). Claiming a row is one conditional update that also sets its next attempt, so two replicas never send it at once.
  * A delivery that fails is tried again later and later for `NOTICE_DAYS`. A pass sends to `SENDS_AT_ONCE` addresses at
- * once, starts nothing after `PASS_MS`, and stops waiting for one delivery after `SEND_WAIT_MS`.
+ * once, starts nothing after `PASS_MS`, and stops waiting for one delivery after `SEND_WAIT_MS`. When the plugin stops,
+ * no delivery is started anymore and the stop waits for the pass in hand, so that nothing writes to a closed database.
  *
  * Bound: at most `ALERTS_PER_HOUR` e-mails of one event to one administrator within an hour, counted in the journal
  * (the last one says so).
@@ -35,6 +36,8 @@ const DAY_MS = 24 * HOUR_MS;
 const SENDS_AT_ONCE = 5;
 const PASS_MS = 60 * 1000;
 const SEND_WAIT_MS = 30 * 1000;
+/** How long a stop waits for the pass in hand. */
+export const STOP_WAIT_MS = 10 * 1000;
 const ROWS_PER_PASS = 500;
 /** A delivery to try again; any other journal status is final. */
 const RETRIED = ['FAILED', 'UNREACHABLE'];
@@ -52,6 +55,8 @@ export interface NoticeOutboxOptions {
   retentionDays: number;
   /** How long a pass waits for one delivery (default `SEND_WAIT_MS`). */
   sendWaitMs?: number;
+  /** How long a stop waits for the pass in hand (default `STOP_WAIT_MS`). */
+  stopWaitMs?: number;
   logger: LoggerService;
 }
 
@@ -70,6 +75,7 @@ const now = () => new Date(Date.now());
 export class NoticeOutbox {
   private running?: Promise<void>;
   private again = false;
+  private stopped = false;
 
   constructor(private readonly options: NoticeOutboxOptions) {}
 
@@ -180,9 +186,10 @@ export class NoticeOutbox {
 
   /** Sends what is due, without the caller waiting; one pass at a time in this process. */
   kick(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     this.again = true;
     this.running ??= (async () => {
-      while (this.again) {
+      while (this.again && !this.stopped) {
         this.again = false;
         await this.pass();
       }
@@ -191,13 +198,32 @@ export class NoticeOutbox {
     return this.running;
   }
 
+  /** Starts nothing more, and waits for the pass in hand. What is left is sent after the next start. */
+  async stop(waitMs?: number): Promise<void> {
+    this.stopped = true;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.running,
+      new Promise<void>(resolve => {
+        timer = setTimeout(
+          resolve,
+          waitMs ?? this.options.stopWaitMs ?? STOP_WAIT_MS,
+        );
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+
   /** One pass. Never throws. */
   async pass(): Promise<void> {
     const deadline = Date.now() + PASS_MS;
     try {
       await this.recordApprovals();
       await this.recordFailures();
-      for (const row of await this.due(['ADMINS'])) await this.expand(row);
+      for (const row of await this.due(['ADMINS'])) {
+        if (this.stopped) return;
+        await this.expand(row);
+      }
       // One address after the other for its own messages (the hourly bound), several addresses at once.
       const byAddress = new Map<string, Row[]>();
       for (const row of await this.due(['REQUESTER', 'ADMIN'])) {
@@ -209,7 +235,7 @@ export class NoticeOutbox {
       const worker = async () => {
         for (let rows = queue.shift(); rows; rows = queue.shift())
           for (const row of rows) {
-            if (Date.now() >= deadline) return;
+            if (this.stopped || Date.now() >= deadline) return;
             await this.deliver(row);
           }
       };

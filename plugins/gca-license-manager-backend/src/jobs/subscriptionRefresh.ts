@@ -49,16 +49,23 @@ import {
   ProcurementClient,
   ProcurementError,
 } from '../procurement/client';
+import type { MembershipLister } from '../service/credentials';
+import type { Judgment } from '../service/requests';
 import type { Notifier } from '../service/notifier';
 import { lockPool } from '../service/pool';
 import { UNASSIGN_CHUNK } from '../service/removal';
-import { auditIn, guardedShadowWrite } from '../service/writes';
-import { APPROVAL_SOURCE, recordedSource } from '../service/checkSource';
+import { AUDIT_TABLE, auditIn, guardedShadowWrite } from '../service/writes';
+import {
+  APPROVAL_SOURCE,
+  confirmedByCheck,
+  recordedSource,
+} from '../service/checkSource';
 import type { JobFn } from './runner';
 
 export const REFRESH_ACTOR = 'system:subscription-refresh';
 export const ACCESS_ASK_BOUND = 20;
 export const ACCESS_SILENCE_LIMIT = 5;
+export const LEFT_OUT_ACTION = 'license.access.left_out';
 
 type AuditEntry = Parameters<AuditLog['append']>[0];
 
@@ -110,8 +117,19 @@ export interface SubscriptionRefreshOptions {
   askAccess?: (
     requestId: number,
   ) => Promise<'confirmed' | 'refused' | 'unanswered'>;
+  /** Judges a holder the last re-check did not confirm (`RequestService.holderAnswer`). */
+  askHolder?: (assignmentId: number) => Promise<Judgment>;
+  /** Tells the administrators who was left out of the access groups, once per license. */
+  tellLeftOut?: (holders: string[]) => Promise<void>;
   /** Called at the end of every successful run: the queue is served with the new counters. */
   onRefreshed?: () => void;
+}
+
+/** A holder of a license the last directory re-check did not confirm. */
+interface Flagged {
+  assignmentId: number;
+  email: string;
+  askedAt: number;
 }
 
 /** A holder put in the waiting list, and whether their renewal request was closed with it. */
@@ -768,6 +786,7 @@ export function createSubscriptionRefreshJob(
             access_asked_at: at,
             access_unanswered: a.answer === 'unanswered',
             access_withheld: a.answer !== 'confirmed',
+            ...(a.answer === 'confirmed' ? confirmedByCheck(trx) : {}),
           });
         if (n !== 1 || a.answer !== 'confirmed') return false;
         await auditIn(trx).append({
@@ -803,6 +822,9 @@ export function createSubscriptionRefreshJob(
       last_usage_at: Date | null;
       subscription_id: string;
       access_withheld: boolean;
+      dir_check_result: string | null;
+      ineligible_reason: string | null;
+      access_asked_at: Date | null;
     }> = await knex('license_assignments')
       .whereNull('ended_at')
       .select(
@@ -811,6 +833,9 @@ export function createSubscriptionRefreshJob(
         'last_usage_at',
         'subscription_id',
         'access_withheld',
+        'dir_check_result',
+        'ineligible_reason',
+        'access_asked_at',
       );
     const flight = await inFlight(at);
     const plan = planReconcile({
@@ -898,6 +923,21 @@ export function createSubscriptionRefreshJob(
       seated,
       flight,
       new Set(active.filter(a => a.access_withheld).map(a => a.user_email)),
+      // Whom the last re-check that answered did not confirm: a failed lookup keeps the reason of the one before it.
+      active
+        .filter(
+          a =>
+            !a.access_withheld &&
+            (a.dir_check_result === 'INELIGIBLE' ||
+              a.ineligible_reason !== null),
+        )
+        .map(a => ({
+          assignmentId: Number(a.id),
+          email: a.user_email,
+          askedAt: a.access_asked_at
+            ? new Date(a.access_asked_at).getTime()
+            : 0,
+        })),
     );
     return {
       reconcile: {
@@ -927,27 +967,95 @@ export function createSubscriptionRefreshJob(
     return !!claimed || (await inFlight(at)).has(email);
   }
 
+  /**
+   * Who of the flagged holders stays without the access: every one the directory, asked again, refuses; also those it
+   * did not answer about or not asked in this run, whose last re-check stands. At most `ACCESS_ASK_BOUND` are asked a
+   * run, the least recently asked first, none after `ACCESS_SILENCE_LIMIT` without an answer. Shadow mode asks nobody.
+   * The ones refused are told to the administrators once.
+   */
+  async function judgeFlagged(flagged: Flagged[]): Promise<Set<string>> {
+    const leftOut = new Set(flagged.map(f => f.email));
+    const ask = opts.askHolder;
+    if (!ask || opts.shadowMode) return leftOut;
+    const refused: Flagged[] = [];
+    let silent = 0;
+    for (const f of [...flagged]
+      .sort((a, b) => a.askedAt - b.askedAt || a.assignmentId - b.assignmentId)
+      .slice(0, ACCESS_ASK_BOUND)) {
+      const judged = await ask(f.assignmentId);
+      await knex('license_assignments')
+        .where({ id: f.assignmentId })
+        .update({ access_asked_at: now() });
+      silent = judged === 'unanswered' ? silent + 1 : 0;
+      if (silent >= ACCESS_SILENCE_LIMIT) break;
+      if (judged === 'refused') refused.push(f);
+      else if (judged !== 'unanswered') leftOut.delete(f.email);
+    }
+    await tellOnce(refused);
+    return leftOut;
+  }
+
+  /** The audit row of a license left out is what says that the administrators were told. */
+  async function tellOnce(refused: Flagged[]) {
+    if (refused.length === 0) return;
+    const rows: { id: string }[] = await knex(AUDIT_TABLE)
+      .where({ action: LEFT_OUT_ACTION })
+      .whereRaw(`details_json->>'assignmentId' = ANY(?)`, [
+        refused.map(f => String(f.assignmentId)),
+      ])
+      .select(knex.raw(`details_json->>'assignmentId' as id`));
+    const told = new Set(rows.map(r => Number(r.id)));
+    const news = refused.filter(f => !told.has(f.assignmentId));
+    for (const f of news)
+      await opts.audit.append({
+        actor: REFRESH_ACTOR,
+        action: LEFT_OUT_ACTION,
+        target: f.email,
+        dryRun: false,
+        details: { assignmentId: f.assignmentId },
+      });
+    if (news.length > 0)
+      await opts.tellLeftOut?.(news.map(f => f.email).sort());
+  }
+
   /** Best effort: a failure shows in the summary, never fails the run (oracle: subscription.go:440-501). */
   async function reconcileCredentials(
     licensedInDb: Set<string>,
     licensedInGoogle: Set<string>,
     flight: Set<string>,
     withheld: Set<string>,
+    flagged: Flagged[],
   ): Promise<Record<string, unknown>> {
     if (opts.credentials.id === 'none') return { unmanaged: true };
     let principals;
+    // A provider of several groups also says who misses one of them.
+    let partial: ReadonlyMap<string, () => Promise<void>> = new Map();
     try {
-      principals = await opts.credentials.listPrincipals();
+      const provider = opts.credentials as GcaCredentialsProvider &
+        Partial<MembershipLister>;
+      if (provider.listMemberships)
+        ({ principals, partial } = await provider.listMemberships());
+      else principals = await provider.listPrincipals();
     } catch (e) {
       logger.error(`credentials groups not listed: ${String(e)}`);
       return { error: true };
     }
+    // The flagged holders who would be given something: the others are not asked about.
+    const members = new Set(principals.map(p => p.email));
+    const leftOut = await judgeFlagged(
+      flagged.filter(
+        f =>
+          licensedInGoogle.has(f.email) &&
+          (!members.has(f.email) || partial.has(f.email)),
+      ),
+    );
     const plan = planCredentialsReconcile({
       principals,
       licensedInDb,
       licensedInGoogle,
       inFlight: flight,
-      withheld,
+      partial: new Set(partial.keys()),
+      withheld: new Set([...withheld, ...leftOut]),
       maxChanges: opts.maxCredentialChanges,
     });
     if (opts.shadowMode) {
@@ -973,11 +1081,16 @@ export function createSubscriptionRefreshJob(
         revoked: 0,
         granted: 0,
         shadowSkipped: plan.revoke.length + plan.grant.length,
+        leftOut: leftOut.size,
       };
     }
+    const revoke = (email: string) => () =>
+      opts.credentials.revokeAccess(email);
+    const grant = (email: string) => () => opts.credentials.grantAccess(email);
     const call = async (
       action: 'credentials.revoke' | 'credentials.grant',
       email: string,
+      write: () => Promise<void>,
     ) => {
       try {
         await guardedShadowWrite({
@@ -988,10 +1101,7 @@ export function createSubscriptionRefreshJob(
           target: email,
           actor: REFRESH_ACTOR,
           reason: 'credentials reconciliation',
-          write: () =>
-            action === 'credentials.revoke'
-              ? opts.credentials.revokeAccess(email)
-              : opts.credentials.grantAccess(email),
+          write,
         });
         return true;
       } catch {
@@ -1004,22 +1114,25 @@ export function createSubscriptionRefreshJob(
     let kept = 0;
     for (const e of plan.revoke) {
       if (await entitled(e)) kept++;
-      else if (await call('credentials.revoke', e)) {
+      else if (await call('credentials.revoke', e, revoke(e))) {
         revoked++;
         // Served between the look and the removal: the access is given back.
-        if (await entitled(e)) await call('credentials.grant', e);
+        if (await entitled(e)) await call('credentials.grant', e, grant(e));
       }
     }
     for (const e of plan.grant) {
       // The license may have ended while the calls above waited.
       if (!(await entitled(e))) kept++;
-      else if (await call('credentials.grant', e)) granted++;
+      // A member of some groups is added to the ones they miss, and to those alone.
+      else if (await call('credentials.grant', e, partial.get(e) ?? grant(e)))
+        granted++;
     }
     return {
       members: principals.length,
       revoked,
       granted,
       failed: plan.revoke.length + plan.grant.length - kept - revoked - granted,
+      leftOut: leftOut.size,
     };
   }
 

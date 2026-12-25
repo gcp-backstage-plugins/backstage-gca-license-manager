@@ -51,6 +51,7 @@ import {
   needsNewCheck,
   recordedSource,
   APPROVAL_SOURCE,
+  confirmedByCheck,
 } from './checkSource';
 import {
   externalAccountPolicy,
@@ -99,6 +100,8 @@ const RENEWAL_WAITING =
   'Your renewal is waiting for an administrator: your license is unchanged until then.';
 const LICENSE_CHANGED =
   'The license changed meanwhile, please refresh the page.';
+const POOL_BUSY =
+  'Many requests are being processed: nothing was changed, try again in a minute.';
 const OTHER_REQUEST_OPEN = 'A request of yours is already in progress.';
 const CHECK_AGAIN =
   'The directory check of this request cannot be used anymore: check your eligibility again.';
@@ -149,6 +152,9 @@ const iso = (d: Date | string | null | undefined) =>
   d ? new Date(d).toISOString() : null;
 const conflict = (message: string, details?: Record<string, unknown>) =>
   new GcpCoreError('CONFLICT', message, details);
+/** A 409 about a renewal: `details.reason` says which case, for a page that words it itself. */
+const notRenewed = (reason: string, message: string) =>
+  conflict(message, { reason });
 
 export interface RequestServiceOptions {
   knex: Knex;
@@ -172,6 +178,13 @@ export interface RequestServiceOptions {
 
 type Row = Record<string, any>;
 
+export type Judgment =
+  | 'confirmed'
+  | 'refused'
+  | 'unanswered'
+  | 'unjudged'
+  | 'unproven';
+
 const NOT_IN_CATALOG_REASON =
   'Your account was not found in the catalog. Your request is kept until it is found again or an administrator decides.';
 
@@ -191,6 +204,8 @@ function toldWithheld({ why, held }: Withheld): string {
     return ' Your eligibility could not be confirmed. Contact an administrator.';
   if (held === 'yes')
     return ' Your eligibility could not be confirmed: the project access you already have is unchanged. Contact an administrator.';
+  if (held === 'partial')
+    return ' Your eligibility could not be confirmed: the part of the project access you already have is unchanged. Contact an administrator.';
   if (why === 'unanswered')
     return ' Your access to the projects is not given yet: your eligibility could not be checked. It is checked again automatically.';
   if (held === 'unknown')
@@ -594,7 +609,7 @@ export class RequestService {
     let id: number;
     if (!open) {
       try {
-        const [row] = await inPool(this.knex, trx =>
+        const [row] = await this.inUserPool(trx =>
           trx('license_requests')
             .insert({
               user_email: email,
@@ -622,7 +637,7 @@ export class RequestService {
 
     const checked = await this.assess(email, v.answers, body.trainingAck);
     const { outcome, decision } = checked;
-    await inPool(this.knex, trx =>
+    await this.inUserPool(trx =>
       trx('license_requests')
         .where({ id })
         .whereIn('status', ['DRAFT', 'DIRECTORY_KO'])
@@ -851,7 +866,7 @@ export class RequestService {
       external: this.recognise(email, account),
     };
     // A check recorded meanwhile is newer than this lookup's subject: it is left as it is.
-    await inPool(this.knex, trx =>
+    await this.inUserPool(trx =>
       trx('license_requests')
         .where({
           id: r.id,
@@ -1192,7 +1207,7 @@ export class RequestService {
     if (before.status === 'DIRECTORY_KO' && !this.escalationBlock(before))
       await this.lookUpBeforeEscalating(email, before);
     const now = this.now();
-    const n = await inPool(this.knex, async trx => {
+    const n = await this.inUserPool(async trx => {
       // Read and written under the row lock: a check made meanwhile is the one that counts.
       const r = await trx('license_requests').where({ id }).forUpdate().first();
       if (r.status === 'DIRECTORY_KO') this.refuseEscalation(r);
@@ -1236,7 +1251,7 @@ export class RequestService {
   async withdraw(email: string, id: number): Promise<RequestResult> {
     await this.owned(email, id);
     const now = this.now();
-    const n = await inPool(this.knex, trx =>
+    const n = await this.inUserPool(trx =>
       trx('license_requests')
         .where({ id })
         .whereIn('status', ['DRAFT', 'DIRECTORY_KO'])
@@ -1293,10 +1308,42 @@ export class RequestService {
   }
 
   /**
-   * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
-   * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
-   * writes nothing. `unanswered`: the check could not be made (no answer from the directory, a rule that threw, no
-   * eligibility code allowed yet) and may be made again; every other doubt is `refused`.
+   * The one judgment of a person who is to be given, or given back, the access, on the directory asked now. It writes
+   * nothing.
+   * - `confirmed`: a check accepts them, or, once an administrator approved them, an account it still knows and does
+   *   not name inactive;
+   * - `unanswered`: no answer from the directory, or an adopter's rule threw;
+   * - `unjudged`: no eligibility code is allowed yet, for an account it has and does not name inactive;
+   * - `unproven`: gcp-core's catalog does not list them, which proves nothing (decision directory.sources);
+   * - `refused`: every other case.
+   */
+  private async judge(
+    email: string,
+    answers: Record<string, string>,
+    trainingCompleted: boolean,
+    approved: boolean,
+  ): Promise<Judgment> {
+    const checked = await this.assess(email, answers, trainingCompleted);
+    const stays =
+      !!checked.account &&
+      !departure(
+        checked.account,
+        this.directorySource,
+        this.policy.eligibility.allowedAccountStatuses,
+      );
+    if (approved ? stays : checked.outcome === 'OK') return 'confirmed';
+    if (checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus)
+      return 'unanswered';
+    if (!checked.account && this.directorySource === CATALOG_SOURCE)
+      return 'unproven';
+    return stays && !(await this.allowedCodes().first())
+      ? 'unjudged'
+      : 'refused';
+  }
+
+  /**
+   * Whether the person of a request is confirmed as one to give the access to (`judge`). A new access asks for a
+   * confirmation: what proves nothing is `refused`, and what was not judged may be asked again (`unanswered`).
    */
   async accessAnswer(
     requestId: number,
@@ -1305,38 +1352,59 @@ export class RequestService {
       .where({ id: requestId })
       .first();
     try {
-      const checked = await this.assess(
+      const judged = await this.judge(
         r.user_email,
         r.form_answers_json ?? {},
         r.origin === 'MIGRATION' || r.training_ack,
+        // An order switch carries an approval as the source of the check.
+        r.decision === 'APPROVED' || r.dir_provider === APPROVAL_SOURCE,
       );
-      const silent =
-        checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus;
-      // An order switch carries an approval as the source of the check.
-      const confirmed =
-        r.decision === 'APPROVED' || r.dir_provider === APPROVAL_SOURCE
-          ? !!checked.account &&
-            !departure(
-              checked.account,
-              this.directorySource,
-              this.policy.eligibility.allowedAccountStatuses,
-            )
-          : checked.outcome === 'OK';
-      if (confirmed) return 'confirmed';
-      if (silent) return 'unanswered';
-      // With no code allowed yet, a person the directory has and does not name inactive has not been judged.
-      const unjudged =
-        !!checked.account &&
-        !departure(
-          checked.account,
-          this.directorySource,
-          this.policy.eligibility.allowedAccountStatuses,
-        ) &&
-        !(await this.allowedCodes().first());
-      return unjudged ? 'unanswered' : 'refused';
+      if (judged === 'unjudged') return 'unanswered';
+      return judged === 'unproven' ? 'refused' : judged;
     } catch (e) {
       this.options.logger.warn(
         `request ${requestId}: the access is not confirmed, the check threw ${
+          (e as Error)?.name
+        }`,
+      );
+      return 'unanswered';
+    }
+  }
+
+  /**
+   * The same judgment of the holder of a license, for the access the reconciliation gives back. An administrator
+   * approved them when the request of the license, or a renewal of it, was approved.
+   */
+  async holderAnswer(assignmentId: number): Promise<Judgment> {
+    const a: Row = await this.knex('license_assignments')
+      .where({ id: assignmentId })
+      .first();
+    const approval = await this.knex('license_requests')
+      .where(q =>
+        q
+          .where(own =>
+            own
+              .where({ id: a.request_id ?? 0 })
+              .where(how =>
+                how
+                  .where({ decision: 'APPROVED' })
+                  .orWhere({ dir_provider: APPROVAL_SOURCE }),
+              ),
+          )
+          .orWhere({ renewal_of: a.id, decision: 'APPROVED' }),
+      )
+      .first('id');
+    try {
+      // The training was attested for the license: not asked again (as at a directory re-check).
+      return await this.judge(
+        a.user_email,
+        await this.answersOfLicense(a),
+        true,
+        !!approval,
+      );
+    } catch (e) {
+      this.options.logger.warn(
+        `license ${assignmentId}: the holder is not judged, the check threw ${
           (e as Error)?.name
         }`,
       );
@@ -1459,7 +1527,8 @@ export class RequestService {
       .where({ user_email: email })
       .whereNull('ended_at')
       .first();
-    if (!a) throw conflict('You do not hold an active license.');
+    if (!a)
+      throw notRenewed('no-license', 'You do not hold an active license.');
     const code = body.duration ?? a.duration_code;
     const duration = this.policy.durations.find(d => d.code === code);
     if (!duration)
@@ -1471,14 +1540,17 @@ export class RequestService {
     const now = this.now();
     const expiresAt = new Date(a.expires_at);
     // The purge removes an expired license at its next run: it is not extended meanwhile.
-    if (expiresAt <= now) throw conflict(RENEWAL_EXPIRED);
+    if (expiresAt <= now) throw notRenewed('license-expired', RENEWAL_EXPIRED);
     const opensAt =
       expiresAt.getTime() - this.policy.renewalWindowDays * DAY_MS;
     if (now.getTime() < opensAt)
-      throw conflict(`Renewal opens on ${dayOf(new Date(opensAt))}.`);
+      throw notRenewed(
+        'renewal-not-open',
+        `Renewal opens on ${dayOf(new Date(opensAt))}.`,
+      );
     // Asked before the lookup, and again under lock: whoever an administrator has is not checked again.
     if (await this.renewalWaiting(this.knex, a.id))
-      throw conflict(RENEWAL_WAITING);
+      throw notRenewed('renewal-waiting', RENEWAL_WAITING);
 
     const answers = await this.answersOfLicense(a);
     // The training was attested for the license: not asked again (as at a directory re-check).
@@ -1494,7 +1566,7 @@ export class RequestService {
       return this.refuseRenewal(a, code, answers, checked);
     const next = new Date(expiresAt.getTime() + duration.days * DAY_MS);
     // The extension and its audit row commit together (defect class 2).
-    await inPool(this.knex, async trx => {
+    await this.inUserPool(async trx => {
       // Requests before the license, as a decision locks them. An earlier refused attempt is over.
       await trx('license_requests')
         .where({ user_email: email, renewal_of: a.id })
@@ -1505,9 +1577,11 @@ export class RequestService {
           failure_reason: 'Closed: the license was renewed',
           updated_at: now,
         });
-      if (await this.renewalWaiting(trx, a.id)) throw conflict(RENEWAL_WAITING);
+      if (await this.renewalWaiting(trx, a.id))
+        throw notRenewed('renewal-waiting', RENEWAL_WAITING);
       // Expired while it was checked, or while the pool was busy.
-      if (expiresAt <= this.now()) throw conflict(RENEWAL_EXPIRED);
+      if (expiresAt <= this.now())
+        throw notRenewed('license-expired', RENEWAL_EXPIRED);
       const n = await trx('license_assignments')
         .where({ id: a.id, expires_at: a.expires_at })
         .whereNull('ended_at')
@@ -1516,8 +1590,9 @@ export class RequestService {
           expires_at: next,
           duration_code: code,
           access_withheld: false,
+          ...confirmedByCheck(trx),
         });
-      if (n !== 1) throw conflict(LICENSE_CHANGED);
+      if (n !== 1) throw notRenewed('license-changed', LICENSE_CHANGED);
       await auditIn(trx).append({
         actor: email,
         action: 'license.renew',
@@ -1536,6 +1611,14 @@ export class RequestService {
       outcome: 'RENEWED',
       message: `Your license now ends on ${dayOf(next)}.`,
     };
+  }
+
+  /** What a person does waits for the pool lock like a decision does: still busy, it says so (`LOCKED`). */
+  private inUserPool<T>(fn: (trx: Knex.Transaction) => Promise<T>) {
+    return inPool(this.knex, fn).catch(e => {
+      if (!(e instanceof PoolLockTimeoutError)) throw e;
+      throw new GcpCoreError('LOCKED', POOL_BUSY);
+    });
   }
 
   private renewalWaiting(db: Knex, licenseId: number) {
@@ -1584,23 +1667,23 @@ export class RequestService {
     };
     let id: number;
     try {
-      id = await inPool(this.knex, async trx => {
+      id = await this.inUserPool(async trx => {
         const open: Row | undefined = await trx('license_requests')
           .where({ user_email: email })
           .whereIn('status', [...OPEN_REQUEST_STATUSES])
           .forUpdate()
           .first();
         if (open && open.status !== 'DRAFT' && open.status !== 'DIRECTORY_KO')
-          throw conflict(
-            open.renewal_of ? RENEWAL_WAITING : OTHER_REQUEST_OPEN,
-          );
+          throw open.renewal_of
+            ? notRenewed('renewal-waiting', RENEWAL_WAITING)
+            : notRenewed('other-request-open', OTHER_REQUEST_OPEN);
         // Extended or ended since the lookup: this refusal is about nothing anymore.
         const unchanged = await trx('license_assignments')
           .where({ id: a.id, expires_at: a.expires_at })
           .whereNull('ended_at')
           .forUpdate()
           .first('id');
-        if (!unchanged) throw conflict(LICENSE_CHANGED);
+        if (!unchanged) throw notRenewed('license-changed', LICENSE_CHANGED);
         if (open) {
           await trx('license_requests').where({ id: open.id }).update(fields);
           return Number(open.id);
@@ -1613,7 +1696,7 @@ export class RequestService {
     } catch (e) {
       // Another attempt wrote its refusal at the same moment.
       if ((e as { code?: string }).code === '23505')
-        throw conflict(OTHER_REQUEST_OPEN);
+        throw notRenewed('other-request-open', OTHER_REQUEST_OPEN);
       throw e;
     }
     return {

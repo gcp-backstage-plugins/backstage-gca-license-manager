@@ -1,6 +1,13 @@
 // A license found at Google for a person the directory does not confirm: it is recorded, and their group access is
 // not given, whoever closed the request. Through the started plugin, live (review of #142). ME administers, OTHER asks.
-import { answered, GROUP, ME, OTHER } from './__testUtils__/startedPlugin';
+import {
+  answered,
+  GROUP,
+  ME,
+  OTHER,
+  StartOptions,
+} from './__testUtils__/startedPlugin';
+import { ADMINS } from './__testUtils__/escalations';
 import {
   createTestDatabase,
   describeWithDatabase,
@@ -24,8 +31,8 @@ describeWithDatabase(
       await db.drop();
     });
 
-    async function start() {
-      const plugin = await startWithWaiting(db.knex);
+    async function start(options: Partial<StartOptions> = {}) {
+      const plugin = await startWithWaiting(db.knex, options);
       started.push(plugin);
       return plugin;
     }
@@ -178,6 +185,33 @@ describeWithDatabase(
           expect(res.body.message).not.toMatch(/was not given/);
           expect(await members(plugin)).toContain(OTHER);
         });
+      },
+    );
+
+    // A member of some of the groups holds part of the access: neither "yes" nor "no".
+    it.each(['Remove', 'leaving'] as const)(
+      '%s, of a person in some of the groups only, says so',
+      async how => {
+        const plugin = await start({
+          config: {
+            roles: { adminGroups: [ADMINS] },
+            credentials: {
+              mode: 'cloud-identity-groups',
+              groups: [GROUP, 'gca-more@example.com'],
+            },
+          },
+        });
+        const at = await plugin.queue();
+        await plugin.groups.removeMember('gca-more@example.com', OTHER);
+        await plugin.groups.addMember(GROUP, OTHER);
+        plugin.google.licensed.add(OTHER);
+        plugin.directory.noCode.add(OTHER);
+        const res = await close(plugin, how, at.entryId);
+        expect(res.body.message).toMatch(/part of the (group|project) access/);
+        const [audit] = await db
+          .knex('gca_audit_log')
+          .whereRaw("details_json->>'accessWithheld' = 'true'");
+        expect(audit.details_json.accessAlreadyHeld).toBe('partial');
       },
     );
 

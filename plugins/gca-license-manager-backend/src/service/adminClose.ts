@@ -97,6 +97,8 @@ export function withheldSentence({ why, held }: Withheld): string {
       : ' Check it.';
   if (held === 'yes')
     return ` Nothing was given, as ${cause}, but they already hold the group access and keep it: check this account, and remove the access by hand if they should not have it.`;
+  if (held === 'partial')
+    return ` Nothing was given, as ${cause}, but they already hold part of the group access and keep it: check this account, and remove that part by hand if they should not have it.`;
   if (held === 'unknown')
     return ` Their group access was not given here, as ${cause}; whether they already hold it could not be read: check the groups.${next}`;
   return ` Their group access was not given: ${cause}.${next}`;

@@ -39,6 +39,7 @@ import {
   DirectoryUnavailableError,
   lookupWithTimeout,
 } from './directory';
+import { confirmedByCheck } from './checkSource';
 import { externalAccountPolicy } from './externalAccounts';
 import type { FulfilmentService } from './fulfilment';
 import { inPool, PoolLockTimeoutError } from './pool';
@@ -135,7 +136,8 @@ function renewalOf(r: Record<string, any>): ApprovalRequest['renewal'] {
 const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
 const like = (s: string) => `%${s.replace(/[\\%_]/g, '\\$&')}%`;
 
-const conflict = (message: string) => new GcpCoreError('CONFLICT', message);
+const conflict = (message: string, details?: Record<string, unknown>) =>
+  new GcpCoreError('CONFLICT', message, details);
 const notFound = () =>
   new GcpCoreError('NOT_FOUND', 'no such escalated request');
 
@@ -435,24 +437,32 @@ export class ApprovalsService {
         .first('expires_at');
       // Ended since it was read: nothing is decided, the next approval assigns a new one.
       if (!license)
-        throw conflict('the license of this renewal just ended: try again');
+        throw conflict('the license of this renewal just ended: try again', {
+          reason: 'license-ended',
+        });
       const from = new Date(license.expires_at);
       // The purge removes it at its next run: an extension now would be announced, then lost.
       if (from <= (this.options.now?.() ?? new Date()))
         throw conflict(
           'the license of this renewal has expired: once it is removed, approving assigns a new one',
+          { reason: 'license-expired' },
         );
       // Renewed by someone else meanwhile (a replica of the previous version checks nothing).
       if (from.getTime() !== new Date(row.renewal_expires_at).getTime())
         throw conflict(
           'this license was renewed since this renewal was asked for: reject the request, approving it would extend the license twice',
+          { reason: 'license-renewed' },
         );
       const to = new Date(from.getTime() + days * DAY);
-      await trx('license_assignments').where({ id: licenseId }).update({
-        expires_at: to,
-        duration_code: audited.duration,
-        access_withheld: false,
-      });
+      await trx('license_assignments')
+        .where({ id: licenseId })
+        .update({
+          expires_at: to,
+          duration_code: audited.duration,
+          access_withheld: false,
+          // The administrator's decision is a confirmation of the holder.
+          ...confirmedByCheck(trx),
+        });
       await trx(TABLE).where({ id }).update({ renewal_expires_at: to });
       await auditIn(trx).append({
         actor,

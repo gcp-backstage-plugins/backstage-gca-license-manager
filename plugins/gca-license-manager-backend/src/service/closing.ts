@@ -26,6 +26,7 @@ import {
   WithheldBecause,
 } from './fulfilment';
 import type { RequestService } from './requests';
+import type { MembershipLister } from './credentials';
 import { logged } from './logged';
 import { inPool, PoolLockTimeoutError } from './pool';
 
@@ -72,8 +73,8 @@ export interface Closing {
 
 export interface Withheld {
   why: WithheldBecause;
-  /** Whether the person is in the access groups already; `unmanaged`: the plugin manages none. */
-  held: 'yes' | 'no' | 'unknown' | 'unmanaged';
+  /** Whether the person is in the access groups already, `partial`: in some only; `unmanaged`: none is managed. */
+  held: 'yes' | 'partial' | 'no' | 'unknown' | 'unmanaged';
 }
 
 export type ClosingResult =
@@ -192,7 +193,14 @@ async function holds(
 ): Promise<Withheld['held']> {
   if (deps.credentials.id === 'none') return 'unmanaged';
   try {
-    const principals = await deps.credentials.listPrincipals();
+    const provider = deps.credentials as ClosingDeps['credentials'] &
+      Partial<MembershipLister>;
+    if (provider.listMemberships) {
+      const { principals, partial } = await provider.listMemberships();
+      if (partial.has(email)) return 'partial';
+      return principals.some(p => p.email === email) ? 'yes' : 'no';
+    }
+    const principals = await provider.listPrincipals();
     return principals.some(p => p.email === email) ? 'yes' : 'no';
   } catch (e) {
     deps.logger.warn(`access groups not read: ${logged(e)}`);

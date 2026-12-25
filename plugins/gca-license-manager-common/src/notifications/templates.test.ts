@@ -138,3 +138,17 @@ it('names the access stage "project access" in the e-mails, never credentials', 
     expect(text).not.toMatch(/credentials/i);
   }
 });
+
+describe('the alert about holders left out of the access groups', () => {
+  it('names them, at most twenty, and counts the others', () => {
+    const holders = Array.from({ length: 23 }, (_, i) => `h${i}@example.com`);
+    const r = renderNotification(
+      'adminAccessLeftOut',
+      { email: 'a@example.com', at, toAdmin: true, holders },
+      { userGuide: '' },
+    );
+    expect(r.text).toContain('h19@example.com');
+    expect(r.text).not.toContain('h20@example.com');
+    expect(r.text).toContain('and 3 more');
+  });
+});

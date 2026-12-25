@@ -1,5 +1,6 @@
 // A renewal applies the checks of a request, through the started plugin, live (issue #95). ME administers, OTHER holds.
 import { ADMIN, startWithEscalations } from './__testUtils__/escalations';
+import { holdPoolLock } from './__testUtils__/poolBarrier';
 import {
   CHECK,
   GROUP,
@@ -300,6 +301,7 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
           .update({ status: 'PENDING_ADMIN', escalated_at: new Date() });
       const res = await renew(plugin);
       expect(res.status).toBe(409);
+      expect(res.body.error.details.reason).toBe('renewal-waiting');
       expect(await ends()).toBe(before);
     });
 
@@ -577,6 +579,7 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
           FOR EACH ROW EXECUTE FUNCTION end_it();`);
       const res = await plugin.approve(id);
       expect(res.status).toBe(409);
+      expect(res.body.error.details.reason).toBe('license-ended');
       expect(await row(id)).toMatchObject({
         status: 'PENDING_ADMIN',
         decision: null,
@@ -836,6 +839,204 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
         expect(plugin.google.licensed).toContain(OTHER);
       },
       30_000,
+    );
+  });
+
+  // Issue #140: a busy pool is said as such, and every refusal names its reason.
+  describe('the answer of a refusal', () => {
+    const idle = async (): Promise<unknown> => undefined;
+    const reason = async (res: Promise<{ status: number; body: any }>) => {
+      const { status, body } = await res;
+      return [status, body.error?.details?.reason];
+    };
+
+    it.each(['extension', 'refusal'] as const)(
+      'answers LOCKED while the pool stays busy (%s)',
+      async path => {
+        const { plugin, before } = await holding();
+        if (path === 'refusal') plugin.directory.code = 'XXX999';
+        const lock = await holdPoolLock(db.knex);
+        const res = await renew(plugin);
+        await lock.release();
+        expect(res.status).toBe(423);
+        expect(res.body.error).toMatchObject({ code: 'LOCKED' });
+        expect(res.body.error.message).toMatch(/try again/);
+        expect(await ends()).toBe(before);
+        expect(await requests()).toHaveLength(1);
+      },
+      30_000,
+    );
+
+    it.each(['escalate', 'withdraw'] as const)(
+      'answers LOCKED to %s a refused renewal while the pool stays busy',
+      async act => {
+        const { plugin } = await holding();
+        plugin.directory.code = 'XXX999';
+        const id = (await renew(plugin)).body.requestId;
+        const lock = await holdPoolLock(db.knex);
+        const res =
+          act === 'escalate'
+            ? await escalateIt(plugin, id)
+            : await plugin.post(`/me/requests/${id}/withdraw`, OTHER);
+        await lock.release();
+        expect(res.status).toBe(423);
+        expect((await row(id)).status).toBe('DIRECTORY_KO');
+      },
+      30_000,
+    );
+
+    it.each([
+      ['license-changed', false],
+      ['license-changed', true],
+      ['other-request-open', true],
+    ] as const)(
+      'names what happened while it was checked: %s (refused: %s)',
+      async (name, refuse) => {
+        const state = { run: idle };
+        const { plugin, before } = await holding({
+          rules: [
+            {
+              id: 'meanwhile',
+              order: 1,
+              async evaluate() {
+                await state.run();
+                return refuse && state.run !== idle
+                  ? { eligible: false, reasonCode: 'OWN', message: 'No.' }
+                  : { eligible: true };
+              },
+            },
+          ],
+        });
+        state.run =
+          name === 'license-changed'
+            ? () =>
+                db
+                  .knex('license_assignments')
+                  .update({ expires_at: new Date(before + DAY) })
+            : () =>
+                db.knex('license_requests').insert({
+                  user_email: OTHER,
+                  status: 'QUEUED',
+                  duration_code: '1M',
+                });
+        expect(await reason(renew(plugin))).toEqual([409, name]);
+      },
+    );
+
+    it('names why a renewal cannot be made', async () => {
+      const { plugin, before } = await holding();
+      const set = (expiresAt: number) =>
+        db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({ expires_at: new Date(expiresAt) });
+      await set(Date.now() + 300 * DAY);
+      expect(await reason(renew(plugin))).toEqual([409, 'renewal-not-open']);
+      await set(Date.now() - 1000);
+      expect(await reason(renew(plugin))).toEqual([409, 'license-expired']);
+      await set(before);
+      await waiting(plugin);
+      expect(await reason(renew(plugin))).toEqual([409, 'renewal-waiting']);
+      await end();
+      expect(await reason(renew(plugin))).toEqual([409, 'no-license']);
+    });
+
+    it('names why an approved renewal cannot extend the license', async () => {
+      const { plugin, before } = await holding();
+      const id = await waiting(plugin);
+      const set = (expiresAt: number) =>
+        db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({ expires_at: new Date(expiresAt) });
+      await set(before + DAY);
+      expect(await reason(plugin.approve(id))).toEqual([
+        409,
+        'license-renewed',
+      ]);
+      await set(Date.now() - 1000);
+      expect(await reason(plugin.approve(id))).toEqual([
+        409,
+        'license-expired',
+      ]);
+    });
+  });
+
+  // Issue #140: the purge reads Google after the licenses, then reminds.
+  describe('the expiry reminder', () => {
+    const due = async (plugin: Plugin) => {
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({
+          assigned_at: new Date(Date.now() - 100 * DAY),
+          expires_at: new Date(Date.now() + 5 * DAY),
+          last_usage_at: new Date(),
+        });
+      plugin.state.sent.length = 0;
+    };
+    const reminders = async (plugin: Plugin) =>
+      (await mails(plugin)).filter(m => m.event === 'expiryReminder');
+
+    it('is sent for a license about to end', async () => {
+      const { plugin } = await holding();
+      await due(plugin);
+      expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
+      expect(await reminders(plugin)).toHaveLength(1);
+    });
+
+    it.each(['still held', 'ended during the run'])(
+      'warns of inactivity only a license %s',
+      async how => {
+        const { plugin } = await holding();
+        await db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({
+            assigned_at: new Date(Date.now() - 100 * DAY),
+            expires_at: new Date(Date.now() + 100 * DAY),
+            last_usage_at: new Date(Date.now() - 6 * DAY),
+          });
+        plugin.state.sent.length = 0;
+        const google = jest.mocked(global.fetch);
+        const answer = google.getMockImplementation()!;
+        let done = false;
+        google.mockImplementation(async (input, init) => {
+          if (!done && String(input).includes('enumerateLicensedUsers')) {
+            done = true;
+            if (how !== 'still held') await end();
+          }
+          return answer(input, init);
+        });
+        expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
+        expect(
+          (await mails(plugin)).filter(m => m.event === 'idleWarning'),
+        ).toHaveLength(how === 'still held' ? 1 : 0);
+      },
+    );
+
+    it.each(['renewal', 'removal'] as const)(
+      'is not sent when a %s overtook the run',
+      async way => {
+        const { plugin } = await holding();
+        await due(plugin);
+        const google = jest.mocked(global.fetch);
+        const answer = google.getMockImplementation()!;
+        let done: string | undefined;
+        google.mockImplementation(async (input, init) => {
+          if (!done && String(input).includes('enumerateLicensedUsers')) {
+            done = 'overtaking';
+            done =
+              way === 'renewal'
+                ? (await renew(plugin)).body.outcome
+                : String(await end());
+          }
+          return answer(input, init);
+        });
+        expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
+        expect(done).toBe(way === 'renewal' ? 'RENEWED' : '1');
+        expect(await reminders(plugin)).toEqual([]);
+      },
     );
   });
 });

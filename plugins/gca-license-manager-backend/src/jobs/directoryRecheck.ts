@@ -179,7 +179,11 @@ export function createDirectoryRecheckJob(
           outcome.driftFields.length === 0
             ? null
             : knex.raw('coalesce(drift_detected_at, ?)', [at]),
-        ineligible_reason: outcome.ineligibleReason || null,
+        // Kept through a later failed lookup: never empty for a refusal, whatever an adopter's rule says.
+        ineligible_reason:
+          outcome.result === 'INELIGIBLE'
+            ? outcome.ineligibleReason || 'Not eligible.'
+            : null,
         // A license without a baseline (assigned without directory data) adopts the current values.
         site: knex.raw('coalesce(site, ?)', [current.site || null]),
         business_unit: knex.raw('coalesce(business_unit, ?)', [

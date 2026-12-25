@@ -420,7 +420,8 @@ corrupt`). Do this first, while the current version still runs:
 
 Then stop every replica and back up the database of this plugin (by default Backstage's
 `backstage_plugin_gca-license-manager`). Run the query above again: a job may have held a request while you removed it.
-If somebody who should not have the access is still there, start the current version again and remove the request.
+If somebody who should not have the access is still there, start the current version again and remove the request,
+then back up again: the backup taken before is out of date.
 Before the blocks below, list the licenses held without the group access:
 
 ```sql
@@ -586,6 +587,10 @@ account is external as soon as **one** pattern or **one** rule matches. With not
 > them a license. If your contractors are not in the directory, add them there first (or they can get no license).
 > gcp-core's `catalog` mode blocks nobody for being absent. An external person who is present and active is still never
 > approved automatically.
+>
+> With `google-workspace`, an address outside `googleWorkspace.domains` is not "not found" but an error: such a person
+> is told to try again in a few minutes, every time, and is never checked. List the domains of your external people too,
+> if their accounts are in your Workspace.
 
 ```yaml
 gcaLicenseManager:
@@ -680,7 +685,9 @@ approvals API) is what its check found; a request that no check judged is read f
 
 **After a change of these settings**, requests already waiting are served as they were checked, like a removed
 eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
-removed, and reserved licenses are not re-checked. A request validated but not yet submitted, whose address a pattern
+removed, and reserved licenses are not re-checked. `subscription-refresh` asks the directory again before it puts a
+holder flagged `INELIGIBLE` back in a target group (at most 20 people a run, not in shadow mode): see
+[Access given back](#access-given-back). A request validated but not yet submitted, whose address a pattern
 now covers, cannot be submitted: it has to be validated again. A request that no real directory had checked is checked
 with the current settings.
 
@@ -901,7 +908,8 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   it does, nothing is closed: the license is recorded (`outcome: LICENSED`). The group access is given only if the
   directory, asked then, confirms the person (after an approved escalation: still knows them and does not name them
   inactive). Else the license is recorded without it: the answer and the audit row say so, and say whether the person
-  already holds the access, which they then keep (nothing takes it from a license holder: remove it by hand if needed).
+  already holds the access, in full or in part (`accessAlreadyHeld`: `yes`, `partial`, `no`, `unknown`, `unmanaged`),
+  which they then keep (nothing takes it from a license holder: remove it by hand if needed).
   When the check **could not be made** (no answer from the directory, an eligibility rule that threw, no eligibility
   code allowed yet), `subscription-refresh` asks again (at most 20 people a run, the least recently
   asked first, none after five in a row without an answer) and gives the access once they are confirmed (audit
@@ -1000,6 +1008,26 @@ your own is checked for the authentication only. If you replace `clients.cloudId
 `gcpCore.clients.mode: google` (your client keeps priority; the other gcp-core clients you did not replace then call
 Google). In such a setup, a grant that gcp-core refuses at run time (for example `CONFIG_INVALID` from its shadow
 boundary) keeps the request waiting, as any [refused access](#when-google-refuses-the-plugin).
+
+### Access given back
+
+`subscription-refresh` puts a license holder back in the target group they miss. For a holder the last monthly re-check
+did not confirm (`INELIGIBLE`), it first judges them on the directory as it is now:
+
+| The directory now says | Request or renewal accepted automatically | Approved by an administrator (exception, external account) |
+|---|---|---|
+| Eligible | put back | put back |
+| Refused by an eligibility rule, a code not allowed, an external account | left out | put back |
+| No eligibility code allowed yet | put back | put back |
+| Inactive (`http`, `ldap`, `google-workspace`, your module) | left out | left out |
+| Not found (the same sources) | left out | left out |
+| `catalog`: not found | put back | put back |
+| `catalog`: a label that says inactive | left out | put back |
+| No answer, or not asked in this run | left out (the last re-check stands) | left out until it answers |
+
+Access still held is never removed by this. The summary of each run counts the holders left out (`credentials.leftOut`).
+Those the directory refuses are e-mailed to the administrators once per license (`adminAccessLeftOut`, audit
+`license.access.left_out`). In shadow mode nobody is asked or told.
 
 ### When Google refuses the plugin
 

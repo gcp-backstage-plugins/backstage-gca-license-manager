@@ -133,6 +133,28 @@ describe('planCredentialsReconcile', () => {
     expect(plan.grant).toEqual(['g1@example.com', 'g2@example.com']);
   });
 
+  it('grants a member of only some of the groups, within the same cap', () => {
+    const principals = [
+      { email: 'anna.kept@example.com', role: 'MEMBER' as const },
+    ];
+    expect(planCredentialsReconcile({ ...base, principals }).grant).toEqual([]);
+    expect(
+      planCredentialsReconcile({
+        ...base,
+        principals,
+        partial: new Set(['anna.kept@example.com', 'stray.member@example.com']),
+      }).grant,
+    ).toEqual(['anna.kept@example.com']);
+    expect(
+      planCredentialsReconcile({
+        ...base,
+        principals,
+        partial: new Set(['anna.kept@example.com']),
+        maxChanges: 0,
+      }).grant,
+    ).toEqual([]);
+  });
+
   it('never gives the roles to a holder whose access is withheld, nor counts them', () => {
     const plan = planCredentialsReconcile({
       principals: [],

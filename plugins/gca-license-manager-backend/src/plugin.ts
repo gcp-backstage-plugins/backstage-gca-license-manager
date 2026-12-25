@@ -33,6 +33,7 @@ import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
 import { createAdminRouter } from './service/adminRouter';
 import { DelayedService } from './service/delayed';
+import { STOP_WAIT_MS } from './service/noticeOutbox';
 import { createMeRouter } from './service/meRouter';
 import { WaitingService } from './service/waiting';
 import { createGcaServices, seedSimulation } from './wiring';
@@ -168,6 +169,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         userInfo: coreServices.userInfo,
         catalog: catalogServiceRef,
         gcpCore: gcpCoreServiceRef,
+        lifecycle: coreServices.lifecycle,
       },
       async init({
         httpRouter,
@@ -182,6 +184,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         userInfo,
         catalog,
         gcpCore,
+        lifecycle,
       }) {
         const settings = readGcaConfig(
           config.getOptional(GCA_LICENSE_MANAGER_CONFIG_ROOT),
@@ -286,6 +289,22 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           services,
           extensions,
           logger,
+        });
+        // What goes on after an answer, the queue run of a freed seat then the e-mails, ends before the database
+        // closes; one limit for both.
+        lifecycle.addShutdownHook(async () => {
+          const started = Date.now();
+          let timer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            jobs.settled(),
+            new Promise<void>(resolve => {
+              timer = setTimeout(resolve, STOP_WAIT_MS);
+            }),
+          ]);
+          clearTimeout(timer);
+          await services.adminAlerts.stop(
+            Math.max(0, STOP_WAIT_MS - (Date.now() - started)),
+          );
         });
         await scheduleJobs({ scheduler, runner, jobs: settings.config.jobs });
         const identity = createUserIdentityResolver({

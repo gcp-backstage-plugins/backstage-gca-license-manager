@@ -273,6 +273,40 @@ describeWithDatabase('escalation of a person who left (PostgreSQL 16)', () => {
     });
   });
 
+  // Issue #135: the guards of the escalation that no test saw.
+  describe('the guards of the lookup', () => {
+    it('leaves alone a check recorded while the directory was asked', async () => {
+      const plugin = await start();
+      plugin.directory.noCode.add(OTHER);
+      const { requestId } = await check(plugin);
+      gone(plugin);
+      // A newer check, made while the lookup of the escalation is on its way.
+      const newer = new Date(Date.now() + 1000);
+      plugin.directory.onLookup = async () => {
+        plugin.directory.onLookup = undefined;
+        await db
+          .knex('license_requests')
+          .where({ id: requestId })
+          .update({ dir_checked_at: newer, dir_provider_at: newer });
+      };
+      expect((await escalate(plugin, requestId)).status).toBe(200);
+      expect(await row(requestId)).toMatchObject({
+        status: 'PENDING_ADMIN',
+        dir_reason_code: 'CODE_MISSING',
+      });
+    });
+
+    it('asks a catalog nothing, and does not wait for it', async () => {
+      const plugin = await start({ directoryId: 'catalog' });
+      plugin.directory.noCode.add(OTHER);
+      const { requestId } = await check(plugin);
+      const asked = plugin.directory.lookups.length;
+      plugin.directory.down = true;
+      expect((await escalate(plugin, requestId)).status).toBe(200);
+      expect(plugin.directory.lookups).toHaveLength(asked);
+    });
+  });
+
   describe('the directory that made the check', () => {
     const simulated = { directoryId: 'simulated' };
 
