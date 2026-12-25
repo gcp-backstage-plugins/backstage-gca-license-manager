@@ -463,8 +463,8 @@ export class FulfilmentService {
     }
     const kept: SubmitOptions = { ...opts, withholdAccess };
 
-    // Both writes are made here, unless Google already licenses the user.
-    const provesAccess = !alreadyLicensed;
+    // Both writes are made here, unless Google already licenses the user or the group is not written.
+    const provesAccess = !alreadyLicensed && !withholdAccess;
     let stage: BufferStage = 'CREDENTIALS';
     try {
       // Asked again after the waits above: a claim lasts `CLAIM_TTL_MS`. The claim a caller holds is left as it is:

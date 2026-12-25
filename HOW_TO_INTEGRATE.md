@@ -804,7 +804,9 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   `license.access.confirmed`). When it **answered** (unknown, inactive, no status, or refused by a check), the access
   stays withheld until a renewal of theirs is accepted or approved, or an administrator adds it to the group by hand.
   An order switch keeps the state of the record it replaces: the request it makes for a license that does not fit
-  carries `access_withheld`, and the directory is asked again before the access is given.
+  carries `access_withheld`, and the directory is asked again before the access is given. A replica of an earlier
+  version does not read it in its `queue` and `buffer-retry` jobs either: stop the earlier replicas before an order
+  changes.
   During a rolling upgrade, a replica of an earlier version can still give a withheld access at its own
   `subscription-refresh`, and this version then leaves it: once all replicas are upgraded, check the audit rows with
   `accessWithheld` and remove what should not be there. A record made by an earlier replica is not asked again. The

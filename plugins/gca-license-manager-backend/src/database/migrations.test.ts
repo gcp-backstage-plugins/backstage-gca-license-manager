@@ -219,6 +219,53 @@ describeWithDatabase('migrations (PostgreSQL 16)', () => {
     );
   });
 
+  it('gives the requests an order switch made earlier the state of their record', async () => {
+    const options = {
+      directory: MIGRATIONS_DIRECTORY,
+      loadExtensions: ['.js'],
+    };
+    const name = '20261229000000_order_switch_state.js';
+    await knex.migrate.down({ ...options, name });
+    const at = '2030-04-01T00:00:00Z';
+    const add = async (row: Record<string, unknown>) => {
+      const [{ id }] = await knex('license_requests')
+        .insert({ duration_code: '3M', ...row })
+        .returning('id');
+      return id;
+    };
+    const switched = async (email: string, withheld: boolean) => {
+      const origin = await add({
+        user_email: email,
+        status: 'ASSIGNED',
+        form_answers_json: JSON.stringify({ team: 'core' }),
+      });
+      await assignment(email, {
+        request_id: origin,
+        access_withheld: withheld,
+        ended_at: at,
+        end_reason: 'SUBSCRIPTION_ENDED',
+      });
+      return add({
+        user_email: email,
+        status: 'QUEUED',
+        origin: 'MIGRATION',
+        created_at: at,
+      });
+    };
+    const kept = await switched('kept@example.com', true);
+    const other = await switched('other@example.com', false);
+    await knex.migrate.up({ ...options, name });
+    const read = (id: number) =>
+      knex('license_requests')
+        .where({ id })
+        .first('access_withheld', 'form_answers_json');
+    expect(await read(kept)).toEqual({
+      access_withheld: true,
+      form_answers_json: { team: 'core' },
+    });
+    expect((await read(other))?.access_withheld).toBe(false);
+  });
+
   it('rolls back and migrates again cleanly', async () => {
     await knex.migrate.rollback(
       { directory: MIGRATIONS_DIRECTORY, loadExtensions: ['.js'] },
