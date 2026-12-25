@@ -31,7 +31,6 @@ import {
   GcpCoreError,
   toCsv,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import { createDatabaseAuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import type { Knex } from 'knex';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
@@ -47,7 +46,7 @@ import { logged } from './logged';
 import { renewalVars, renewedLicense } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
-import { AUDIT_TABLE, auditIn } from './writes';
+import { auditExport, auditIn } from './writes';
 
 const TABLE = 'license_requests';
 /** Earlier requests given with the detail. */
@@ -182,9 +181,7 @@ export class ApprovalsService {
     const rows = await this.sorted(
       this.withCounts(
         this.filtered(
-          knex(TABLE)
-            .where({ status: 'PENDING_ADMIN' })
-            .whereNull('decision'),
+          knex(TABLE).where({ status: 'PENDING_ADMIN' }).whereNull('decision'),
           asked,
         ),
       ),
@@ -194,16 +191,10 @@ export class ApprovalsService {
     const file = toCsv(requests, APPROVAL_COLUMNS, { delimiter });
     // What was searched for is part of an address: only that there was a search is kept.
     const { sort, order, search, ...filters } = asked;
-    await createDatabaseAuditLog({ knex, table: AUDIT_TABLE }).append({
-      actor,
-      action: 'request.export',
-      target: 'escalated requests',
-      dryRun: false,
-      details: {
-        rows: requests.length,
-        delimiter,
-        filters: { ...filters, ...(search ? { search: true } : {}) },
-      },
+    await auditExport(knex, actor, 'request.export', 'escalated requests', {
+      rows: requests.length,
+      delimiter,
+      filters: { ...filters, ...(search ? { search: true } : {}) },
     });
     return file;
   }

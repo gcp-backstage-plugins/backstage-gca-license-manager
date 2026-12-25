@@ -783,6 +783,11 @@ eligible today, exceptions included, are refused at their next renewal and have 
 administrators. A migration adds two columns to `license_requests`; replicas of the previous version keep renewing
 without checks until they are replaced.
 
+### CSV separator
+
+Every administration view with an *Export CSV* button has a *CSV separator* choice (comma or semicolon). The browser
+remembers it, and the four views use the same one.
+
 ### The waiting list
 
 The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
@@ -794,7 +799,8 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   `offset`. Filters: `waitingFor`, `priorityClass` (`normal`, `delayed`, `rollover`, `admin-reservation`) and `source`
   (`portal`, `imported`, `admin`, `subscription-change`). There is no search by e-mail, which would put an address in a
   URL.
-- `GET .../v1/admin/queue.csv` takes the same filters and gives every matching row.
+- `GET .../v1/admin/queue.csv` takes the same filters and gives every matching row, separated by `,` or with
+  `delimiter=;`. Each export is audited (`queue.export`: number of rows, separator and filters).
 - `POST .../v1/admin/queue/<id>/remove` with `{"reason": "..."}` (required, at most 1000 characters) removes a request.
   The requester reads the reason on _My License_ and, unless `notifications.events.requestCancelled` is `false`, in an
   e-mail; they may ask again. A `queue` run passes over a request that such an action holds, and looks at it again at
@@ -836,7 +842,7 @@ The administration page has a _Delayed requests_ view for `gca.admin.queue.manag
   abandoned ones, the latest first: `stage`, `attempts` and `maxAttempts` (`policy.bufferMaxAttempts`), `lastError`,
   dates, and `waitingFor` (`next-retry`, `google-refused`, `not-in-catalog`, `no-code`, `shadow-mode`). Filters:
   `state` (`PENDING`, `ABANDONED`) and `stage` (`CREDENTIALS`, `LICENSE`). `GET .../v1/admin/buffer.csv` gives every
-  matching row.
+  matching row, separated by `,` or with `delimiter=;`; each export is audited (`buffer.export`).
 - Both CSV files hold every matching row, without paging, and are built in memory. Abandoned requests stay in the list,
   so its file grows with time: filter on `state=PENDING` for the delayed ones only.
 - `POST .../v1/admin/buffer/<id>/retry` does at once what a `buffer-retry` run does for this entry: a new check when

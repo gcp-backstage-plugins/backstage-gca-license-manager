@@ -325,7 +325,10 @@ export const queueQuerySchema = z.strictObject({
 export type QueueQuery = z.infer<typeof queueQuerySchema>;
 
 /** `GET /v1/admin/queue.csv`: every matching row, so no paging. */
-export const queueExportSchema = z.strictObject(queueFilters);
+export const queueExportSchema = z.strictObject({
+  ...queueFilters,
+  delimiter,
+});
 export type QueueExportQuery = z.infer<typeof queueExportSchema>;
 
 /** A request waiting for a seat, as `GET /v1/admin/queue` gives it. */
@@ -389,7 +392,10 @@ export const bufferQuerySchema = z.strictObject({
 export type BufferQuery = z.infer<typeof bufferQuerySchema>;
 
 /** `GET /v1/admin/buffer.csv`: every matching row. */
-export const bufferExportSchema = z.strictObject(bufferFilters);
+export const bufferExportSchema = z.strictObject({
+  ...bufferFilters,
+  delimiter,
+});
 export type BufferExportQuery = z.infer<typeof bufferExportSchema>;
 
 /** What a delayed request waits for: the next run of `buffer-retry`, unless something stops it. */

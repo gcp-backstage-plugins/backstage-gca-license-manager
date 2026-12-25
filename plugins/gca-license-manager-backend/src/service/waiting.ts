@@ -22,6 +22,7 @@ import {
 import { toCsv } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { closeEntry, EntryDeps } from './adminClose';
 import { countingCodes } from './allowlist';
+import { auditExport } from './writes';
 import { needsNewCheck } from './checkSource';
 
 type Row = Record<string, any>;
@@ -83,17 +84,29 @@ export class WaitingService {
   }
 
   async csv(actor: string, query: QueueExportQuery): Promise<string> {
-    return toCsv(await this.matching(actor, query), [
-      { header: 'Position', key: e => e.position },
-      { header: 'Serving position', key: e => e.servingPosition ?? '' },
-      { header: 'User', key: e => e.userEmail },
-      { header: 'Priority class', key: e => e.priorityClass },
-      { header: 'Waiting since', key: e => e.waitingSince },
-      { header: 'Source', key: e => e.source },
-      { header: 'Waiting for', key: e => e.waitingFor },
-      { header: 'Duration', key: e => e.duration },
-      { header: 'Approved by', key: e => e.approvedBy ?? '' },
-    ]);
+    const { delimiter, ...filters } = query;
+    const entries = await this.matching(actor, filters);
+    const file = toCsv(
+      entries,
+      [
+        { header: 'Position', key: e => e.position },
+        { header: 'Serving position', key: e => e.servingPosition ?? '' },
+        { header: 'User', key: e => e.userEmail },
+        { header: 'Priority class', key: e => e.priorityClass },
+        { header: 'Waiting since', key: e => e.waitingSince },
+        { header: 'Source', key: e => e.source },
+        { header: 'Waiting for', key: e => e.waitingFor },
+        { header: 'Duration', key: e => e.duration },
+        { header: 'Approved by', key: e => e.approvedBy ?? '' },
+      ],
+      { delimiter },
+    );
+    await auditExport(this.deps.knex, actor, 'queue.export', 'waiting list', {
+      rows: entries.length,
+      delimiter,
+      filters,
+    });
+    return file;
   }
 
   async remove(
@@ -101,13 +114,7 @@ export class WaitingService {
     id: number,
     body: CloseBody,
   ): Promise<CloseResult> {
-    const result = await closeEntry(
-      this.deps,
-      'queue',
-      actor,
-      id,
-      body.reason,
-    );
+    const result = await closeEntry(this.deps, 'queue', actor, id, body.reason);
     this.deps.onSeatFreed();
     return result;
   }
@@ -115,7 +122,7 @@ export class WaitingService {
   /** The whole list in serving order: positions count everyone, whatever is filtered. */
   private async matching(
     actor: string,
-    query: QueueExportQuery,
+    query: Omit<QueueExportQuery, 'delimiter'>,
   ): Promise<WaitingEntry[]> {
     const rows: Row[] = await this.deps
       .knex('queue_entries as q')
