@@ -106,6 +106,7 @@ describeWithDatabase(
         const { entryId, requestId } = await plugin.buffer();
         const calls = plugin.google.assignCalls.length;
         const before = await attempts();
+        await plugin.groups.removeMember(GROUP, OTHER);
         const google = holdAnswer(ENUMERATE);
         const work = sent(
           who === 'Retry now'
@@ -120,6 +121,8 @@ describeWithDatabase(
         else expect(res.summary).not.toHaveProperty('error');
         await expectNothingAssigned(plugin, requestId, 'BUFFERED', calls);
         expect(await attempts()).toBe(before);
+        // Nor is the access given.
+        expect(await plugin.groups.listMembers(GROUP)).toEqual([]);
       },
     );
 
