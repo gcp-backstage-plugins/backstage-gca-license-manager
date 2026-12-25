@@ -31,6 +31,8 @@ Database migrations are additive and run when the backend starts.
 - A confirmation e-mail is sent by one worker at a time (#148).
 - A `queue` run goes past a request held by another action (#148).
 - An order switch keeps the state of the record it replaces (#151).
+- `subscription-refresh` stores what the directory answered only once Google has been read: a run that cannot read
+  Google stores nothing (#154).
 
 ### To do when you upgrade
 

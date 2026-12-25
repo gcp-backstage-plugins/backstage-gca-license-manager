@@ -44,7 +44,7 @@ source of truth for seats, PostgreSQL for intent, dates and history. Status: **p
 come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
 
 ```text
-8bdea2f208f8c1ce881dc36c00aed605894083cf
+c4b86484a61c3da436256b642843bec8791055fa
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
