@@ -44,15 +44,20 @@ source of truth for seats, PostgreSQL for intent, dates and history. Status: **p
 come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
 
 ```text
-7e1ef4c3d4fc93a62ac0fe8846afe62fd84edd6a
+7fae52da89236ed762568d9e4f76ca34921ba720
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
 [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it writes nothing to Google until you
 switch it off.
 
+The suite plugins and gcp-core move together: GCA license manager, Looker core admin and API allowlist at their
+recommended commits pin gcp-core `dd90eec`, and an application holds one gcp-core.
+
 ## What's new
 
+- **2026-12-25**: the plugins of the suite pin one gcp-core commit, and the _Shadow mode_ badge opens on a tap or a key
+  press ([#166](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/166)).
 - **2026-12-25**: a holder missing from one of several target groups is put back, one the monthly re-check did not
   confirm only after a new directory answer, and administrators get a new e-mail about those left out: read before you
   upgrade ([#160](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/160)).
@@ -60,8 +65,6 @@ switch it off.
 - **2026-12-25**: how to go back to an older commit ([#158](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/158)).
 - **2026-12-25**: a directory refusal no longer closes a waiting request before Google was asked about its license
   ([#148](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/148), [#151](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/151)).
-- **2026-12-25**: CSV export on the four administration views, with a comma or semicolon separator
-  ([#149](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/149), [#152](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/pull/152)).
 
 All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
