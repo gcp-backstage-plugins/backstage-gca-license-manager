@@ -152,14 +152,36 @@ describe('GcaLicenseManagerClient', () => {
     expect(fetch.mock.calls[4][1]?.body).toBe(JSON.stringify({ reason: 'no' }));
   });
 
+  // Issue #138: an address searched for is in the body of a POST, never in an address.
+  it('sends a search by e-mail in the body, never in the address', async () => {
+    const { c, fetch } = client(async () => json(200, {}));
+    await c.listApprovals({
+      limit: 20,
+      offset: 0,
+      site: 'Lyon',
+      search: 'john.doe@example.com',
+    });
+    const [[url, init]] = fetch.mock.calls;
+    expect(url).toBe(
+      'http://backstage.test/api/gca-license-manager/v1/admin/approvals/search',
+    );
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      limit: 20,
+      offset: 0,
+      site: 'Lyon',
+      search: 'john.doe@example.com',
+    });
+  });
+
   it('gives the addresses of the CSV exports, filters included (#96, #97)', async () => {
     const { c } = client(async () => json(200, {}));
     const base = 'http://backstage.test/api/gca-license-manager/v1/admin';
     expect(await c.codesExportUrl()).toBe(`${base}/allowlist.csv`);
     expect(await c.approvalsExportUrl({})).toBe(`${base}/approvals.csv`);
-    expect(
-      await c.approvalsExportUrl({ site: 'Lyon', sort: 'email' }),
-    ).toBe(`${base}/approvals.csv?site=Lyon&sort=email`);
+    expect(await c.approvalsExportUrl({ site: 'Lyon', sort: 'email' })).toBe(
+      `${base}/approvals.csv?site=Lyon&sort=email`,
+    );
   });
 
   it('keeps the details of an error, which name the codes refused', async () => {

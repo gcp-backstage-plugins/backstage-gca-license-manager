@@ -43,7 +43,8 @@ const CONSEQUENCES = 'gca-decision-text';
 export interface DecisionProps {
   /** The request as read when the dialog was opened. */
   request: ApprovalDetail;
-  onCancel: () => void;
+  /** `changed`: the request read again by the dialog differs from the one given. */
+  onCancel: (changed: boolean) => void;
   /** The request is not waiting anymore: decided, expired or withdrawn since it was read. */
   onChanged: () => void;
   /** The decision was refused, or nothing says what was done with it: the request is to be read again. */
@@ -75,6 +76,7 @@ const noun = (request: ApprovalDetail) =>
 /** What approving does: an extension takes no seat; anything else a seat or a place in the waiting list. */
 function approvalEffect(request: ApprovalDetail, seats: string): string {
   const end = renewedUntil(request);
+  if (request.renewal?.renewedSince) return renewalNote(request)!;
   if (end && Date.parse(end) > Date.now())
     return `Approving extends the license, which runs out on ${day(
       end,
@@ -135,7 +137,19 @@ function useDecision(props: DecisionProps) {
       setBusy(false);
     }
   };
-  return { api, fresh, busy, error, run, request: fresh ?? props.request };
+  const cancel = () =>
+    props.onCancel(
+      !!fresh && JSON.stringify(fresh) !== JSON.stringify(props.request),
+    );
+  return {
+    api,
+    fresh,
+    busy,
+    error,
+    run,
+    cancel,
+    request: fresh ?? props.request,
+  };
 }
 
 export function DecisionDialog(props: {
@@ -228,7 +242,7 @@ export function ApproveDialog(
   },
 ) {
   const { durations } = props;
-  const { api, fresh, busy, error, run, request } = useDecision(props);
+  const { api, fresh, busy, error, run, cancel, request } = useDecision(props);
   const asked = props.request.duration;
   const offered = durations.some(d => d.code === asked);
   const [duration, setDuration] = useState(offered ? asked : '');
@@ -272,7 +286,7 @@ export function ApproveDialog(
       ready={!!fresh}
       busy={busy}
       error={error}
-      onCancel={props.onCancel}
+      onCancel={cancel}
       onSubmit={submit}
       focusCancel
     >
@@ -349,7 +363,7 @@ export function RejectDialog(
     onDone: (request: ApprovalDetail) => void;
   },
 ) {
-  const { api, fresh, busy, error, run, request } = useDecision(props);
+  const { api, fresh, busy, error, run, cancel, request } = useDecision(props);
   const [reason, setReason] = useState('');
   const [problem, setProblem] = useState<string>();
   const field = useRef<HTMLDivElement>(null);
@@ -384,7 +398,7 @@ export function RejectDialog(
       ready={!!fresh}
       busy={busy}
       error={error}
-      onCancel={props.onCancel}
+      onCancel={cancel}
       onSubmit={submit}
     >
       <div id={CONSEQUENCES}>

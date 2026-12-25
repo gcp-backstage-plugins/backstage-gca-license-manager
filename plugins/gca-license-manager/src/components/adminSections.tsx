@@ -5,6 +5,7 @@
 import { gcaPermissions } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { ReactNode } from 'react';
+import type { GcaLicenseManagerApi } from '../api';
 import { CodesView } from './CodesView';
 import { DelayedView } from './DelayedView';
 import { RequestsView } from './RequestsView';
@@ -15,7 +16,9 @@ export interface AdminSection {
   label: string;
   /** Name of the permission that opens the view. */
   permission: string;
-  render: (capabilities: AdminCapabilities) => ReactNode;
+  /** How many items wait in the view, shown next to its name. */
+  count?: (api: GcaLicenseManagerApi) => Promise<number>;
+  render: (capabilities: AdminCapabilities, recount: () => void) => ReactNode;
 }
 
 export const ADMIN_SECTIONS: AdminSection[] = [
@@ -31,11 +34,14 @@ export const ADMIN_SECTIONS: AdminSection[] = [
     id: 'requests',
     label: 'Escalated requests',
     permission: gcaPermissions.approvalsManage.name,
-    render: c => (
+    count: async api =>
+      (await api.listApprovals({ limit: 1, offset: 0 })).total,
+    render: (c, recount) => (
       <RequestsView
         durations={c.durations}
         shadowMode={c.shadowMode}
         rejectionEmail={c.rejectionEmail}
+        onDecided={recount}
       />
     ),
   },

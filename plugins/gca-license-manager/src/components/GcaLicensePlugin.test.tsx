@@ -1,9 +1,20 @@
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
 import type { CloseResult } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
 import type { AdminSection } from './adminSections';
-import { adminApi, capabilities } from './adminTestData';
+import {
+  adminApi,
+  approval,
+  approvalsPage,
+  capabilities,
+} from './adminTestData';
 import { GcaLicensePlugin } from './GcaLicensePlugin';
 
 type Api = ReturnType<typeof adminApi>;
@@ -48,12 +59,84 @@ describe('the Administration entry', () => {
       '/?view=admin&section=requests',
     );
     expect(
-      await screen.findByRole('link', { name: 'Escalated requests' }),
+      await screen.findByRole('link', { name: /^Escalated requests/ }),
     ).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByRole('listitem')).toHaveTextContent(
       'john.doe@example.com',
     );
     expect(screen.queryByRole('link', { name: 'Approved codes' })).toBeNull();
+  });
+
+  // Issue #138: how many wait, next to the name of the view.
+  it('counts the waiting requests next to the name of the view', async () => {
+    const api = adminApi({
+      getCapabilities: jest.fn(async () =>
+        capabilities({ permissions: ['gca.admin.approvals.manage'] }),
+      ),
+      listApprovals: jest.fn(async () =>
+        approvalsPage([approval()], { total: 12 }),
+      ),
+    });
+    await render(api, '/?view=admin&section=requests');
+    expect(
+      await screen.findByRole('link', { name: 'Escalated requests (12)' }),
+    ).toBeInTheDocument();
+    expect(api.listApprovals).toHaveBeenCalledWith({ limit: 1, offset: 0 });
+  });
+
+  it('counts again after a decision, and shows no count it cannot read', async () => {
+    let waiting = 2;
+    const api = adminApi({
+      getCapabilities: jest.fn(async () =>
+        capabilities({ permissions: ['gca.admin.approvals.manage'] }),
+      ),
+      listApprovals: jest.fn(async () => {
+        if (waiting < 0) throw new GcaApiError('NETWORK', 'down');
+        return approvalsPage([approval()], { total: waiting });
+      }),
+      rejectRequest: jest.fn(async () => {
+        waiting = 1;
+        return approval({ status: 'REJECTED' });
+      }),
+    });
+    await render(api, '/?view=admin&section=requests&request=7');
+    await screen.findByRole('link', { name: 'Escalated requests (2)' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Reject…' }));
+    const dialog = screen.getByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', {
+      name: 'Reject the request',
+    });
+    await waitFor(() =>
+      expect(confirm).not.toHaveAttribute('data-pending', 'true'),
+    );
+    fireEvent.change(
+      within(dialog).getByLabelText(/Reason for the rejection/),
+      {
+        target: { value: 'no' },
+      },
+    );
+    fireEvent.click(confirm);
+    expect(
+      await screen.findByRole('link', { name: 'Escalated requests (1)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the plain name when the count cannot be read', async () => {
+    await render(
+      adminApi({
+        getCapabilities: jest.fn(async () =>
+          capabilities({ permissions: ['gca.admin.approvals.manage'] }),
+        ),
+        listApprovals: jest.fn(async () => {
+          throw new GcaApiError('NETWORK', 'down');
+        }),
+      }),
+      '/?view=admin&section=requests',
+    );
+    await screen.findByRole('button', { name: 'Retry' });
+    expect(
+      screen.getByRole('link', { name: 'Escalated requests' }),
+    ).toBeInTheDocument();
   });
 
   it('hides the escalated requests from who may not read them', async () => {
@@ -63,7 +146,7 @@ describe('the Administration entry', () => {
       await screen.findByText('You do not have permission to open this view.'),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole('link', { name: 'Escalated requests' }),
+      screen.queryByRole('link', { name: /^Escalated requests/ }),
     ).toBeNull();
     expect(api.listApprovals).not.toHaveBeenCalled();
   });
