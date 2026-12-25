@@ -99,6 +99,8 @@ const RENEWAL_WAITING =
   'Your renewal is waiting for an administrator: your license is unchanged until then.';
 const LICENSE_CHANGED =
   'The license changed meanwhile, please refresh the page.';
+const POOL_BUSY =
+  'Many requests are being processed: nothing was changed, try again in a minute.';
 const OTHER_REQUEST_OPEN = 'A request of yours is already in progress.';
 const CHECK_AGAIN =
   'The directory check of this request cannot be used anymore: check your eligibility again.';
@@ -149,6 +151,9 @@ const iso = (d: Date | string | null | undefined) =>
   d ? new Date(d).toISOString() : null;
 const conflict = (message: string, details?: Record<string, unknown>) =>
   new GcpCoreError('CONFLICT', message, details);
+/** A 409 about a renewal: `details.reason` says which case, for a page that words it itself. */
+const notRenewed = (reason: string, message: string) =>
+  conflict(message, { reason });
 
 export interface RequestServiceOptions {
   knex: Knex;
@@ -1459,7 +1464,8 @@ export class RequestService {
       .where({ user_email: email })
       .whereNull('ended_at')
       .first();
-    if (!a) throw conflict('You do not hold an active license.');
+    if (!a)
+      throw notRenewed('no-license', 'You do not hold an active license.');
     const code = body.duration ?? a.duration_code;
     const duration = this.policy.durations.find(d => d.code === code);
     if (!duration)
@@ -1471,14 +1477,17 @@ export class RequestService {
     const now = this.now();
     const expiresAt = new Date(a.expires_at);
     // The purge removes an expired license at its next run: it is not extended meanwhile.
-    if (expiresAt <= now) throw conflict(RENEWAL_EXPIRED);
+    if (expiresAt <= now) throw notRenewed('license-expired', RENEWAL_EXPIRED);
     const opensAt =
       expiresAt.getTime() - this.policy.renewalWindowDays * DAY_MS;
     if (now.getTime() < opensAt)
-      throw conflict(`Renewal opens on ${dayOf(new Date(opensAt))}.`);
+      throw notRenewed(
+        'renewal-not-open',
+        `Renewal opens on ${dayOf(new Date(opensAt))}.`,
+      );
     // Asked before the lookup, and again under lock: whoever an administrator has is not checked again.
     if (await this.renewalWaiting(this.knex, a.id))
-      throw conflict(RENEWAL_WAITING);
+      throw notRenewed('renewal-waiting', RENEWAL_WAITING);
 
     const answers = await this.answersOfLicense(a);
     // The training was attested for the license: not asked again (as at a directory re-check).
@@ -1494,7 +1503,7 @@ export class RequestService {
       return this.refuseRenewal(a, code, answers, checked);
     const next = new Date(expiresAt.getTime() + duration.days * DAY_MS);
     // The extension and its audit row commit together (defect class 2).
-    await inPool(this.knex, async trx => {
+    await this.inRenewalPool(async trx => {
       // Requests before the license, as a decision locks them. An earlier refused attempt is over.
       await trx('license_requests')
         .where({ user_email: email, renewal_of: a.id })
@@ -1505,9 +1514,11 @@ export class RequestService {
           failure_reason: 'Closed: the license was renewed',
           updated_at: now,
         });
-      if (await this.renewalWaiting(trx, a.id)) throw conflict(RENEWAL_WAITING);
+      if (await this.renewalWaiting(trx, a.id))
+        throw notRenewed('renewal-waiting', RENEWAL_WAITING);
       // Expired while it was checked, or while the pool was busy.
-      if (expiresAt <= this.now()) throw conflict(RENEWAL_EXPIRED);
+      if (expiresAt <= this.now())
+        throw notRenewed('license-expired', RENEWAL_EXPIRED);
       const n = await trx('license_assignments')
         .where({ id: a.id, expires_at: a.expires_at })
         .whereNull('ended_at')
@@ -1517,7 +1528,7 @@ export class RequestService {
           duration_code: code,
           access_withheld: false,
         });
-      if (n !== 1) throw conflict(LICENSE_CHANGED);
+      if (n !== 1) throw notRenewed('license-changed', LICENSE_CHANGED);
       await auditIn(trx).append({
         actor: email,
         action: 'license.renew',
@@ -1536,6 +1547,14 @@ export class RequestService {
       outcome: 'RENEWED',
       message: `Your license now ends on ${dayOf(next)}.`,
     };
+  }
+
+  /** A renewal waits for the pool lock like a decision does: still busy, it says so and nothing changed. */
+  private inRenewalPool<T>(fn: (trx: Knex.Transaction) => Promise<T>) {
+    return inPool(this.knex, fn).catch(e => {
+      if (!(e instanceof PoolLockTimeoutError)) throw e;
+      throw new GcpCoreError('LOCKED', POOL_BUSY);
+    });
   }
 
   private renewalWaiting(db: Knex, licenseId: number) {
@@ -1584,23 +1603,23 @@ export class RequestService {
     };
     let id: number;
     try {
-      id = await inPool(this.knex, async trx => {
+      id = await this.inRenewalPool(async trx => {
         const open: Row | undefined = await trx('license_requests')
           .where({ user_email: email })
           .whereIn('status', [...OPEN_REQUEST_STATUSES])
           .forUpdate()
           .first();
         if (open && open.status !== 'DRAFT' && open.status !== 'DIRECTORY_KO')
-          throw conflict(
-            open.renewal_of ? RENEWAL_WAITING : OTHER_REQUEST_OPEN,
-          );
+          throw open.renewal_of
+            ? notRenewed('renewal-waiting', RENEWAL_WAITING)
+            : notRenewed('other-request-open', OTHER_REQUEST_OPEN);
         // Extended or ended since the lookup: this refusal is about nothing anymore.
         const unchanged = await trx('license_assignments')
           .where({ id: a.id, expires_at: a.expires_at })
           .whereNull('ended_at')
           .forUpdate()
           .first('id');
-        if (!unchanged) throw conflict(LICENSE_CHANGED);
+        if (!unchanged) throw notRenewed('license-changed', LICENSE_CHANGED);
         if (open) {
           await trx('license_requests').where({ id: open.id }).update(fields);
           return Number(open.id);
@@ -1613,7 +1632,7 @@ export class RequestService {
     } catch (e) {
       // Another attempt wrote its refusal at the same moment.
       if ((e as { code?: string }).code === '23505')
-        throw conflict(OTHER_REQUEST_OPEN);
+        throw notRenewed('other-request-open', OTHER_REQUEST_OPEN);
       throw e;
     }
     return {

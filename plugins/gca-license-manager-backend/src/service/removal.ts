@@ -4,7 +4,8 @@
  *
  * Behavioural oracle (ADR 0003): internal/service/admin.go:346-418 at 1cb8855. Google is removed first, by order and
  * in chunks of 100; only the licenses Google released are ended in the database, so a refused or shadow-skipped
- * removal leaves the license active and the next run tries again. The credentials revocation is best effort.
+ * removal leaves the license active and the next run tries again. A license that an order switch moved meanwhile is
+ * released on its new order too before its record ends. The credentials revocation is best effort.
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { EndReason } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
@@ -17,6 +18,8 @@ import { auditIn, guardedShadowWrite } from './writes';
 
 // oracle: internal/service/admin.go:21
 export const UNASSIGN_CHUNK = 100;
+const ORDER_FOLLOWS = 3;
+const MOVED = 'the license order changed while Google was asked';
 
 export interface RemovableLicense {
   id: number;
@@ -58,12 +61,91 @@ export class LicenseRemoval {
     actor: string,
     origin: CallOrigin,
   ): Promise<RemovalResult> {
-    const { procurement, logger, audit, shadowMode, knex } = this.options;
+    const { knex } = this.options;
     const result: RemovalResult = {
       removed: [],
       failed: [],
       shadowSkipped: [],
     };
+    await this.unassign(licenses, result, reason, actor, origin);
+    // An order switch may have moved a license while Google was asked (issue #140): its seat is now on the new order,
+    // which is asked too. Bounded: an order does not change that often.
+    for (let i = 0; i < ORDER_FOLLOWS; i++) {
+      const moved = await this.movedSince(result.removed);
+      if (moved.length === 0) break;
+      const left = new Set(moved.map(l => l.id));
+      result.removed = result.removed.filter(l => !left.has(l.id));
+      await this.unassign(moved, result, reason, actor, origin);
+    }
+    for (const l of result.removed) {
+      await this.revoke(l.userEmail, actor);
+    }
+    if (result.removed.length > 0) {
+      const endedAt = this.now();
+      // The end of the assignments and their audit rows commit together (defect class 2).
+      await knex.transaction(async trx => {
+        await lockPool(trx);
+        // Moved since the last look: kept, the next removal asks its order.
+        const moved = new Set(
+          (await this.movedSince(result.removed, trx)).map(l => l.id),
+        );
+        for (const license of result.removed)
+          if (moved.has(license.id))
+            result.failed.push({ license, error: MOVED });
+        result.removed = result.removed.filter(l => !moved.has(l.id));
+        await trx('license_assignments')
+          .whereIn(
+            'id',
+            result.removed.map(l => l.id),
+          )
+          .whereNull('ended_at')
+          .update({ ended_at: endedAt, end_reason: reason, ended_by: actor });
+        const trxAudit = auditIn(trx);
+        for (const l of result.removed) {
+          await trxAudit.append({
+            actor,
+            action: 'license.remove',
+            target: l.userEmail,
+            reason,
+            dryRun: false,
+            details: { assignmentId: l.id, subscription: l.subscriptionId },
+          });
+        }
+      });
+    }
+    return result;
+  }
+
+  /** The licenses still active on another order than the one given, with that order. */
+  private async movedSince(
+    licenses: RemovableLicense[],
+    db: Knex = this.options.knex,
+  ): Promise<RemovableLicense[]> {
+    if (licenses.length === 0) return [];
+    const rows: { id: string | number; subscription_id: string }[] = await db(
+      'license_assignments',
+    )
+      .whereIn(
+        'id',
+        licenses.map(l => l.id),
+      )
+      .whereNull('ended_at')
+      .select('id', 'subscription_id');
+    const now = new Map(rows.map(r => [Number(r.id), r.subscription_id]));
+    return licenses
+      .filter(l => (now.get(l.id) ?? l.subscriptionId) !== l.subscriptionId)
+      .map(l => ({ ...l, subscriptionId: now.get(l.id)! }));
+  }
+
+  /** Asks Google to release the seats, by order and in chunks, and records the answers in `result`. */
+  private async unassign(
+    licenses: RemovableLicense[],
+    result: RemovalResult,
+    reason: EndReason,
+    actor: string,
+    origin: CallOrigin,
+  ) {
+    const { procurement, logger, audit, shadowMode } = this.options;
     const bySubscription = new Map<string, RemovableLicense[]>();
     for (const l of licenses) {
       const list = bySubscription.get(l.subscriptionId) ?? [];
@@ -97,35 +179,6 @@ export class LicenseRemoval {
         }
       }
     }
-    for (const l of result.removed) {
-      await this.revoke(l.userEmail, actor);
-    }
-    if (result.removed.length > 0) {
-      const endedAt = this.now();
-      // The end of the assignments and their audit rows commit together (defect class 2).
-      await knex.transaction(async trx => {
-        await lockPool(trx);
-        await trx('license_assignments')
-          .whereIn(
-            'id',
-            result.removed.map(l => l.id),
-          )
-          .whereNull('ended_at')
-          .update({ ended_at: endedAt, end_reason: reason, ended_by: actor });
-        const trxAudit = auditIn(trx);
-        for (const l of result.removed) {
-          await trxAudit.append({
-            actor,
-            action: 'license.remove',
-            target: l.userEmail,
-            reason,
-            dryRun: false,
-            details: { assignmentId: l.id, subscription: l.subscriptionId },
-          });
-        }
-      });
-    }
-    return result;
   }
 
   /** Best effort: a failure is logged (and visible in the credentials provider's telemetry), never fatal. */

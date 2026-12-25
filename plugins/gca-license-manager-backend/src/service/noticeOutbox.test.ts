@@ -124,6 +124,33 @@ describeWithDatabase('NoticeOutbox (PostgreSQL 16)', () => {
     expect(a.most()).toBe(5);
   });
 
+  it('starts nothing more once stopped, and leaves the rest due', async () => {
+    await write();
+    const sent: string[] = [];
+    const a = replica(sent, emails);
+    let asked = 0;
+    let stopping: Promise<void> | undefined;
+    const b = replica(sent, emails, {
+      onSend: () => {
+        if (++asked === 1) stopping = b.outbox.stop();
+      },
+    });
+    await b.outbox.kick();
+    await stopping;
+    expect(sent.length).toBeLessThanOrEqual(5);
+    const left = await db
+      .knex('notification_outbox')
+      .where({ audience: 'ADMIN' })
+      .whereNull('done_at');
+    expect(left).toHaveLength(12 - sent.length);
+    expect(left.every(r => r.attempts === 0)).toBe(true);
+    await b.outbox.kick();
+    expect(sent.length).toBeLessThanOrEqual(5);
+    // Another process takes them up.
+    await a.outbox.pass();
+    expect(new Set(sent).size).toBe(12);
+  });
+
   it('keeps the notice and says so when there is no administrator', async () => {
     await write();
     const noRecipient = jest.fn();

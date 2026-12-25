@@ -168,6 +168,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         userInfo: coreServices.userInfo,
         catalog: catalogServiceRef,
         gcpCore: gcpCoreServiceRef,
+        lifecycle: coreServices.lifecycle,
       },
       async init({
         httpRouter,
@@ -182,6 +183,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         userInfo,
         catalog,
         gcpCore,
+        lifecycle,
       }) {
         const settings = readGcaConfig(
           config.getOptional(GCA_LICENSE_MANAGER_CONFIG_ROOT),
@@ -229,6 +231,8 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           },
           logger,
         });
+        // The e-mails leave after the answer: the pass in hand ends before the database closes.
+        lifecycle.addShutdownHook(() => services.adminAlerts.stop());
         if (!database.migrations?.skip) {
           await seedSimulation(knex, settings.config, services.procurement);
         }

@@ -1,5 +1,6 @@
 // A renewal applies the checks of a request, through the started plugin, live (issue #95). ME administers, OTHER holds.
 import { ADMIN, startWithEscalations } from './__testUtils__/escalations';
+import { holdPoolLock } from './__testUtils__/poolBarrier';
 import {
   CHECK,
   GROUP,
@@ -817,6 +818,117 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
         expect(plugin.google.licensed).toContain(OTHER);
       },
       30_000,
+    );
+  });
+
+  // Issue #140: a busy pool is said as such, and every refusal names its reason.
+  describe('the answer of a refusal', () => {
+    const reason = async (res: Promise<{ status: number; body: any }>) => {
+      const { status, body } = await res;
+      return [status, body.error?.details?.reason];
+    };
+
+    it.each(['extension', 'refusal'] as const)(
+      'answers LOCKED while the pool stays busy (%s)',
+      async path => {
+        const { plugin, before } = await holding();
+        if (path === 'refusal') plugin.directory.code = 'XXX999';
+        const lock = await holdPoolLock(db.knex);
+        const res = await renew(plugin);
+        await lock.release();
+        expect(res.status).toBe(423);
+        expect(res.body.error).toMatchObject({ code: 'LOCKED' });
+        expect(res.body.error.message).toMatch(/try again/);
+        expect(await ends()).toBe(before);
+        expect(await requests()).toHaveLength(1);
+      },
+      30_000,
+    );
+
+    it('names why a renewal cannot be made', async () => {
+      const { plugin, before } = await holding();
+      const set = (expiresAt: number) =>
+        db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({ expires_at: new Date(expiresAt) });
+      await set(Date.now() + 300 * DAY);
+      expect(await reason(renew(plugin))).toEqual([409, 'renewal-not-open']);
+      await set(Date.now() - 1000);
+      expect(await reason(renew(plugin))).toEqual([409, 'license-expired']);
+      await set(before);
+      await waiting(plugin);
+      expect(await reason(renew(plugin))).toEqual([409, 'renewal-waiting']);
+      await end();
+      expect(await reason(renew(plugin))).toEqual([409, 'no-license']);
+    });
+
+    it('names why an approved renewal cannot extend the license', async () => {
+      const { plugin, before } = await holding();
+      const id = await waiting(plugin);
+      const set = (expiresAt: number) =>
+        db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({ expires_at: new Date(expiresAt) });
+      await set(before + DAY);
+      expect(await reason(plugin.approve(id))).toEqual([
+        409,
+        'license-renewed',
+      ]);
+      await set(Date.now() - 1000);
+      expect(await reason(plugin.approve(id))).toEqual([
+        409,
+        'license-expired',
+      ]);
+    });
+  });
+
+  // Issue #140: the purge reads Google after the licenses, then reminds.
+  describe('the expiry reminder', () => {
+    const due = async (plugin: Plugin) => {
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({
+          assigned_at: new Date(Date.now() - 100 * DAY),
+          expires_at: new Date(Date.now() + 5 * DAY),
+          last_usage_at: new Date(),
+        });
+      plugin.state.sent.length = 0;
+    };
+    const reminders = async (plugin: Plugin) =>
+      (await mails(plugin)).filter(m => m.event === 'expiryReminder');
+
+    it('is sent for a license about to end', async () => {
+      const { plugin } = await holding();
+      await due(plugin);
+      expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
+      expect(await reminders(plugin)).toHaveLength(1);
+    });
+
+    it.each(['renewal', 'removal'] as const)(
+      'is not sent when a %s overtook the run',
+      async way => {
+        const { plugin } = await holding();
+        await due(plugin);
+        const google = jest.mocked(global.fetch);
+        const answer = google.getMockImplementation()!;
+        let done: string | undefined;
+        google.mockImplementation(async (input, init) => {
+          if (!done && String(input).includes('enumerateLicensedUsers')) {
+            done = 'overtaking';
+            done =
+              way === 'renewal'
+                ? (await renew(plugin)).body.outcome
+                : String(await end());
+          }
+          return answer(input, init);
+        });
+        expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
+        expect(done).toBe(way === 'renewal' ? 'RENEWED' : '1');
+        expect(await reminders(plugin)).toEqual([]);
+      },
     );
   });
 });

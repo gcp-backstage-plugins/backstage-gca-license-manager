@@ -865,6 +865,53 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     expect(await s.records(OTHER)).toHaveLength(0);
   }, 30_000);
 
+  // Issue #140: the removal ends the record of an order the license has left meanwhile.
+  describe('a switch landing while a removal unassigns', () => {
+    /** ME with an expired license; the switch commits before Google answers the removal on the old order. */
+    async function removing(then: () => void = () => {}) {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      let switched = false;
+      s.google.before = async url => {
+        if (switched || !url.includes(`${ORDER}/licensePool:unassign`)) return;
+        switched = true;
+        s.newOrder();
+        await s.run('subscription-refresh');
+        then();
+      };
+      return s;
+    }
+
+    it('removes the seat of the new order too, and only then ends the record', async () => {
+      const s = await removing();
+      expect(await s.run('purge')).toMatchObject({
+        status: 'OK',
+        summary: { expired: 1, failed: 0 },
+      });
+      expect(s.google.licensed(NEXT)).toEqual([]);
+      expect(s.google.licensed(ORDER)).toEqual([]);
+      expect(await s.records()).toEqual([]);
+      expect(await s.members()).toEqual([]);
+    });
+
+    it('keeps the record and the access while the new order cannot release the seat', async () => {
+      const s = await removing(() => {
+        s.google.orders.get(NEXT)!.forbidden = true;
+      });
+      expect(await s.run('purge')).toMatchObject({
+        status: 'OK',
+        summary: { expired: 0, failed: 1 },
+      });
+      expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+      expect(await s.members()).toEqual([ME]);
+      // The next run finishes the removal.
+      s.google.orders.get(NEXT)!.forbidden = false;
+      expect(await s.run('purge')).toMatchObject({ summary: { expired: 1 } });
+      expect(s.google.licensed(NEXT)).toEqual([]);
+      expect(await s.records()).toEqual([]);
+    });
+  });
+
   describe('keeps the state of the record it replaces', () => {
     /**
      * OTHER's license is recorded from Google as `access_withheld`, then does not fit in the new order: it ends and
