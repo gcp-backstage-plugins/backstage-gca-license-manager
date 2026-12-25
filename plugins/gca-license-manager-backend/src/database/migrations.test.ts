@@ -236,7 +236,7 @@ describeWithDatabase('migrations (PostgreSQL 16)', () => {
     const switched = async (
       email: string,
       withheld: boolean,
-      request: Record<string, unknown> = {},
+      over: Record<string, unknown> = {},
     ) => {
       const origin = await add({
         user_email: email,
@@ -254,7 +254,7 @@ describeWithDatabase('migrations (PostgreSQL 16)', () => {
         status: 'QUEUED',
         origin: 'MIGRATION',
         created_at: at,
-        ...request,
+        ...over,
       });
     };
     const kept = await switched('kept@example.com', true);
