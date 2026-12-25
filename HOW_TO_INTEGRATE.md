@@ -246,8 +246,8 @@ owners refuse a MANAGER membership for the backend identity.
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
 route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
 permission of one of its views sees an *Administration* link there (today the authorised codes,
-`gca.admin.allowlist.manage`, and the escalated requests, `gca.admin.approvals.manage`), the others do not, and a direct
-visit tells them so. The page asks
+`gca.admin.allowlist.manage`, the escalated requests, `gca.admin.approvals.manage`, and the waiting list and delayed
+requests, `gca.admin.queue.manage`), the others do not, and a direct visit tells them so. The page asks
 `GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
 The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
 style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
@@ -275,7 +275,7 @@ permissions (no resource type, no conditional rule), registered through the
 | `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
 | `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
 | `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
-| `gca.admin.queue.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.queue.manage` | `update` | license administrator | The _Waiting list_ and _Delayed requests_ views of the administration: read, export, remove, abandon, and retry (which assigns a license) |
 | `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.deviations.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.notifications.read` | `read` | license administrator | Nothing yet (`🚧 Planned`) |
