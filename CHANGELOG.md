@@ -17,6 +17,10 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
 - A reference permission policy, [`templates/rbac-policy.csv`](templates/rbac-policy.csv), and a table of what each
   `gca.*` permission opens (#139).
 - A navigation entry _GCA licenses_ when the frontend plugin is discovered (#141).
+- _Escalated requests_: a search by e-mail, sent in the body of the new route `POST /v1/admin/approvals/search`, and
+  the number of waiting requests next to the name of the view (#161).
+- The playbook says how to go back to an older commit
+  ([Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github)) (#158).
 
 ### Changed
 
@@ -25,6 +29,12 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
 - A directory refusal of a waiting or delayed request asks Google first: a license it already gave is recorded, and
   while Google cannot say, the request is kept (#148).
 - Shared foundation `gcp-core` moved to commit `7f3f283` (#144).
+- A holder the last monthly re-check did not confirm (`INELIGIBLE`) and who misses a target group is put back only
+  after the directory is asked again; who is put back and who is left out is the table of
+  [Access given back](HOW_TO_INTEGRATE.md#access-given-back). Access still held is not removed by this (#160).
+- The cards of _Escalated requests_ show less; the rest is on the page of the request (#161).
+- A `409` of `POST /v1/me/renew`, and of the approval of a renewal whose license ended, expired or was renewed since,
+  names its case in `error.details.reason` (#160).
 
 ### Fixed
 
@@ -34,6 +44,14 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
 - An order switch keeps the state of the record it replaces (#151).
 - `subscription-refresh` stores what the directory answered only once Google has been read: a run that cannot read
   Google stores nothing (#154).
+- With several target groups, a holder missing from one of them is put back in it (#160).
+- A license recorded without the access says when the person holds part of it (`accessAlreadyHeld: partial`) (#160).
+- A busy license pool answers `423 LOCKED`, not a server error (#160).
+- A removal overtaken by an order switch releases the seat on the new order too before the record ends (#160).
+- No expiry reminder with an end date that changed during the purge, and no idle warning for an ended license (#160).
+- A stop of the plugin waits, ten seconds at most, for the queue run and the e-mails in hand (#160).
+- A renewal whose license was renewed since it was asked for promises no extension; _My License_ says to sign in
+  again when the session has expired (#161).
 
 ### To do when you upgrade
 
@@ -42,6 +60,17 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
 - `gca.admin.queue.manage` now opens two views and their routes: check who holds it (#142).
 - Stop the earlier replicas before an order changes. After a rolling update, check the audit rows with
   `accessWithheld` ([The waiting list](HOW_TO_INTEGRATE.md#the-waiting-list)) (#142, #148, #151).
+- New e-mail to the administrators, `adminAccessLeftOut`, **on by default**, once per license left out. To switch it
+  off: `gcaLicenseManager.notifications.events.adminAccessLeftOut: false` (#160).
+- With several target groups, the first live runs may add memberships, at most
+  `credentials.reconcileMaxChangesPerRun` people a run; a holder in a group only through a nested group gets a direct
+  membership too (#160).
+- With `google-workspace`, list in `googleWorkspace.domains` the domains of your external people who have an account
+  there: an address elsewhere is never checked (#160).
+- API clients: search the escalated requests with `POST /v1/admin/approvals/search`. `GET /v1/admin/approvals?search=`
+  still works and puts the address in the URL, so in the logs of whatever serves the request (#161).
+- API clients: handle `423 LOCKED` on a renewal, a request, an escalation and a withdrawal (#160).
+- No new migration since `c4b8648`.
 
 ## 2026-12-24
 
