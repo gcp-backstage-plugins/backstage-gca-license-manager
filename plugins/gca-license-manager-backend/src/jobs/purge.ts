@@ -167,12 +167,14 @@ export function createPurgeJob(opts: {
 }): JobFn {
   const now = opts.now ?? (() => new Date());
 
-  async function stillEndsOn(id: number, expiresAt: Date): Promise<boolean> {
-    const a = await opts
+  const running = (id: number) =>
+    opts
       .knex('license_assignments')
       .where({ id })
       .whereNull('ended_at')
       .first('expires_at');
+  async function stillEndsOn(id: number, expiresAt: Date): Promise<boolean> {
+    const a = await running(id);
     return !!a && new Date(a.expires_at).getTime() === expiresAt.getTime();
   }
 
@@ -233,7 +235,8 @@ export function createPurgeJob(opts: {
         },
         at,
       );
-      if (warning) {
+      // Ended while Google was read: nothing left to warn about.
+      if (warning && (await running(k.id))) {
         const status = await notices.notifier.notify('idleWarning', {
           email: k.email,
           at,

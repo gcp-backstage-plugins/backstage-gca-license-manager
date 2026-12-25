@@ -301,6 +301,7 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
           .update({ status: 'PENDING_ADMIN', escalated_at: new Date() });
       const res = await renew(plugin);
       expect(res.status).toBe(409);
+      expect(res.body.error.details.reason).toBe('renewal-waiting');
       expect(await ends()).toBe(before);
     });
 
@@ -578,6 +579,7 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
           FOR EACH ROW EXECUTE FUNCTION end_it();`);
       const res = await plugin.approve(id);
       expect(res.status).toBe(409);
+      expect(res.body.error.details.reason).toBe('license-ended');
       expect(await row(id)).toMatchObject({
         status: 'PENDING_ADMIN',
         decision: null,
@@ -823,6 +825,7 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
 
   // Issue #140: a busy pool is said as such, and every refusal names its reason.
   describe('the answer of a refusal', () => {
+    const idle = async (): Promise<unknown> => undefined;
     const reason = async (res: Promise<{ status: number; body: any }>) => {
       const { status, body } = await res;
       return [status, body.error?.details?.reason];
@@ -843,6 +846,62 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
         expect(await requests()).toHaveLength(1);
       },
       30_000,
+    );
+
+    it.each(['escalate', 'withdraw'] as const)(
+      'answers LOCKED to %s a refused renewal while the pool stays busy',
+      async act => {
+        const { plugin } = await holding();
+        plugin.directory.code = 'XXX999';
+        const id = (await renew(plugin)).body.requestId;
+        const lock = await holdPoolLock(db.knex);
+        const res =
+          act === 'escalate'
+            ? await escalateIt(plugin, id)
+            : await plugin.post(`/me/requests/${id}/withdraw`, OTHER);
+        await lock.release();
+        expect(res.status).toBe(423);
+        expect((await row(id)).status).toBe('DIRECTORY_KO');
+      },
+      30_000,
+    );
+
+    it.each([
+      ['license-changed', false],
+      ['license-changed', true],
+      ['other-request-open', true],
+    ] as const)(
+      'names what happened while it was checked: %s (refused: %s)',
+      async (name, refuse) => {
+        const state = { run: idle };
+        const { plugin, before } = await holding({
+          rules: [
+            {
+              id: 'meanwhile',
+              order: 1,
+              async evaluate() {
+                await state.run();
+                return refuse && state.run !== idle
+                  ? { eligible: false, reasonCode: 'OWN', message: 'No.' }
+                  : { eligible: true };
+              },
+            },
+          ],
+        });
+        state.run =
+          name === 'license-changed'
+            ? () =>
+                db
+                  .knex('license_assignments')
+                  .update({ expires_at: new Date(before + DAY) })
+            : () =>
+                db.knex('license_requests').insert({
+                  user_email: OTHER,
+                  status: 'QUEUED',
+                  duration_code: '1M',
+                });
+        expect(await reason(renew(plugin))).toEqual([409, name]);
+      },
     );
 
     it('names why a renewal cannot be made', async () => {
@@ -906,6 +965,36 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
       expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
       expect(await reminders(plugin)).toHaveLength(1);
     });
+
+    it.each(['still held', 'ended during the run'])(
+      'warns of inactivity only a license %s',
+      async how => {
+        const { plugin } = await holding();
+        await db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({
+            assigned_at: new Date(Date.now() - 100 * DAY),
+            expires_at: new Date(Date.now() + 100 * DAY),
+            last_usage_at: new Date(Date.now() - 6 * DAY),
+          });
+        plugin.state.sent.length = 0;
+        const google = jest.mocked(global.fetch);
+        const answer = google.getMockImplementation()!;
+        let done = false;
+        google.mockImplementation(async (input, init) => {
+          if (!done && String(input).includes('enumerateLicensedUsers')) {
+            done = true;
+            if (how !== 'still held') await end();
+          }
+          return answer(input, init);
+        });
+        expect(await plugin.run('purge')).toMatchObject({ status: 'OK' });
+        expect(
+          (await mails(plugin)).filter(m => m.event === 'idleWarning'),
+        ).toHaveLength(how === 'still held' ? 1 : 0);
+      },
+    );
 
     it.each(['renewal', 'removal'] as const)(
       'is not sent when a %s overtook the run',

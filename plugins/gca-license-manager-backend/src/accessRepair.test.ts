@@ -2,6 +2,7 @@
 import type { GcaEligibilityRule } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  answered,
   CHECK,
   fakeDirectory,
   fakeGoogle,
@@ -253,8 +254,7 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
           .knex('license_assignments')
           .update({ expires_at: new Date(Date.now() + 10 * DAY) });
         if (how === 'a renewal') {
-          const res = await s.post('/me/renew', OTHER).send({});
-          expect(res.body.outcome).toBe('RENEWED');
+          answered(await s.post('/me/renew', OTHER).send({}));
         } else {
           s.directory.noCode.add(OTHER);
           const res = await s.post('/me/renew', OTHER).send({});
@@ -266,6 +266,11 @@ describeWithDatabase('access repair group by group (PostgreSQL 16)', () => {
           });
           await s.post(`/admin/approvals/${id}/approve`).send({});
         }
+        // Extended: the renewal was accepted or approved.
+        const { expires_at } = await db.knex('license_assignments').first();
+        expect(new Date(expires_at).getTime()).toBeGreaterThan(
+          Date.now() + 20 * DAY,
+        );
         await s.refresh();
         expect(await s.members(SECOND)).toEqual([OTHER]);
       },

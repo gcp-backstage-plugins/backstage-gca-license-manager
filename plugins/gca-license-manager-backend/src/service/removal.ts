@@ -77,9 +77,6 @@ export class LicenseRemoval {
       result.removed = result.removed.filter(l => !left.has(l.id));
       await this.unassign(moved, result, reason, actor, origin);
     }
-    for (const l of result.removed) {
-      await this.revoke(l.userEmail, actor);
-    }
     if (result.removed.length > 0) {
       const endedAt = this.now();
       // The end of the assignments and their audit rows commit together (defect class 2).
@@ -112,8 +109,27 @@ export class LicenseRemoval {
           });
         }
       });
+      // After the record ended: a license kept by the check above keeps its access.
+      for (const l of result.removed) {
+        if (!(await this.holdsAgain(l.userEmail)))
+          await this.revoke(l.userEmail, actor);
+      }
     }
     return result;
+  }
+
+  /** Whether the person has a license again since theirs ended, or a fulfilment is about to give them one. */
+  private async holdsAgain(email: string): Promise<boolean> {
+    const { knex } = this.options;
+    const license = await knex('license_assignments')
+      .where({ user_email: email })
+      .whereNull('ended_at')
+      .first('id');
+    if (license) return true;
+    return !!(await knex('license_requests')
+      .where({ user_email: email })
+      .where('processing_until', '>', this.now())
+      .first('id'));
   }
 
   /** The licenses still active on another order than the one given, with that order. */

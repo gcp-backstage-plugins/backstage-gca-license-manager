@@ -55,6 +55,8 @@ export interface NoticeOutboxOptions {
   retentionDays: number;
   /** How long a pass waits for one delivery (default `SEND_WAIT_MS`). */
   sendWaitMs?: number;
+  /** How long a stop waits for the pass in hand (default `STOP_WAIT_MS`). */
+  stopWaitMs?: number;
   logger: LoggerService;
 }
 
@@ -203,7 +205,7 @@ export class NoticeOutbox {
     await Promise.race([
       this.running,
       new Promise<void>(resolve => {
-        timer = setTimeout(resolve, STOP_WAIT_MS);
+        timer = setTimeout(resolve, this.options.stopWaitMs ?? STOP_WAIT_MS);
       }),
     ]);
     clearTimeout(timer);

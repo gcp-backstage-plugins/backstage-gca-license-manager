@@ -5,6 +5,7 @@ import type { GcaEligibilityRule } from '@gcp-backstage/backstage-plugin-gca-lic
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import knexFactory from 'knex';
+import { switchOrder } from './__testUtils__/googleRaces';
 import {
   holdPoolLock,
   waitForBlockedSessions,
@@ -892,6 +893,47 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       expect(s.google.licensed(ORDER)).toEqual([]);
       expect(await s.records()).toEqual([]);
       expect(await s.members()).toEqual([]);
+    });
+
+    it('leaves the access of who has a license again once theirs ended', async () => {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      // A new license, taken as soon as the former one ends.
+      await db.knex.raw(`
+        CREATE FUNCTION again() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO license_assignments
+            (user_email, subscription_id, source, duration_code, assigned_at, expires_at)
+          VALUES (OLD.user_email, OLD.subscription_id, 'AUTO', '1M', now(), now() + interval '30 days');
+          RETURN NULL;
+        END $$;
+        CREATE TRIGGER again AFTER UPDATE OF ended_at ON license_assignments
+          FOR EACH ROW EXECUTE FUNCTION again();`);
+      expect(await s.run('purge')).toMatchObject({ summary: { expired: 1 } });
+      expect(await s.records()).toHaveLength(1);
+      expect(await s.members()).toEqual([ME]);
+    });
+
+    it('keeps a license moved while the removal waits for the pool', async () => {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      let lock: Awaited<ReturnType<typeof holdPoolLock>> | undefined;
+      let held = false;
+      s.google.before = async url => {
+        if (held || !url.includes(`${ORDER}/licensePool:unassign`)) return;
+        held = true;
+        lock = await holdPoolLock(db.knex);
+      };
+      const run = s.run('purge');
+      while (!lock) await new Promise(r => setTimeout(r, 10));
+      await waitForLockWaiters(db.knex, 1);
+      // What a switch committing during that wait leaves.
+      await switchOrder(db.knex);
+      await db.knex('license_assignments').update({ subscription_id: NEXT });
+      await lock.release();
+      expect(await run).toMatchObject({ summary: { expired: 0, failed: 1 } });
+      expect(await s.records()).toMatchObject([{ subscription_id: NEXT }]);
+      expect(await s.members()).toEqual([ME]);
     });
 
     it('keeps the record and the access while the new order cannot release the seat', async () => {

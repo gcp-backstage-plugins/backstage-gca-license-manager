@@ -31,6 +31,8 @@ describeWithDatabase('NoticeOutbox (PostgreSQL 16)', () => {
       onSend?: () => void;
       hang?: boolean;
       sendWaitMs?: number;
+      stopWaitMs?: number;
+      onRead?: () => void;
     } = {},
   ) {
     let now = 0;
@@ -49,10 +51,14 @@ describeWithDatabase('NoticeOutbox (PostgreSQL 16)', () => {
         },
       },
       roster: {
-        read: async () => ({ emails, complete: true }),
+        read: async () => {
+          over.onRead?.();
+          return { emails, complete: true };
+        },
         noRecipient: over.noRecipient ?? (() => {}),
       },
       sendWaitMs: over.sendWaitMs,
+      stopWaitMs: over.stopWaitMs,
       events,
       externalAccounts: {},
       retentionDays: 90,
@@ -149,6 +155,42 @@ describeWithDatabase('NoticeOutbox (PostgreSQL 16)', () => {
     // Another process takes them up.
     await a.outbox.pass();
     expect(new Set(sent).size).toBe(12);
+  });
+
+  it('expands no further notice once stopped', async () => {
+    await write();
+    await write();
+    let stopping: Promise<void> | undefined;
+    const a = replica([], emails, {
+      onRead: () => void (stopping ??= a.outbox.stop()),
+    });
+    await a.outbox.kick();
+    await stopping;
+    expect(
+      await db
+        .knex('notification_outbox')
+        .where({ audience: 'ADMINS', attempts: 0 }),
+    ).toHaveLength(1);
+  });
+
+  it('stops waiting for a delivery that does not end', async () => {
+    await write();
+    let sending!: () => void;
+    const started = new Promise<void>(resolve => (sending = resolve));
+    const a = replica([], ['a@example.com'], {
+      hang: true,
+      onSend: () => sending(),
+      sendWaitMs: 2000,
+      stopWaitMs: 100,
+    });
+    const pass = a.outbox.kick();
+    await started;
+    let passed = false;
+    void pass.then(() => (passed = true));
+    await a.outbox.stop();
+    expect(passed).toBe(false);
+    // The pass ends by itself before the database is dropped.
+    await pass;
   });
 
   it('keeps the notice and says so when there is no administrator', async () => {

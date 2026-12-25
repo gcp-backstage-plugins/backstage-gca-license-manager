@@ -197,6 +197,8 @@ function toldWithheld({ why, held }: Withheld): string {
     return ' Your eligibility could not be confirmed. Contact an administrator.';
   if (held === 'yes')
     return ' Your eligibility could not be confirmed: the project access you already have is unchanged. Contact an administrator.';
+  if (held === 'partial')
+    return ' Your eligibility could not be confirmed: the part of the project access you already have is unchanged. Contact an administrator.';
   if (why === 'unanswered')
     return ' Your access to the projects is not given yet: your eligibility could not be checked. It is checked again automatically.';
   if (held === 'unknown')
@@ -600,7 +602,7 @@ export class RequestService {
     let id: number;
     if (!open) {
       try {
-        const [row] = await inPool(this.knex, trx =>
+        const [row] = await this.inUserPool(trx =>
           trx('license_requests')
             .insert({
               user_email: email,
@@ -628,7 +630,7 @@ export class RequestService {
 
     const checked = await this.assess(email, v.answers, body.trainingAck);
     const { outcome, decision } = checked;
-    await inPool(this.knex, trx =>
+    await this.inUserPool(trx =>
       trx('license_requests')
         .where({ id })
         .whereIn('status', ['DRAFT', 'DIRECTORY_KO'])
@@ -857,7 +859,7 @@ export class RequestService {
       external: this.recognise(email, account),
     };
     // A check recorded meanwhile is newer than this lookup's subject: it is left as it is.
-    await inPool(this.knex, trx =>
+    await this.inUserPool(trx =>
       trx('license_requests')
         .where({
           id: r.id,
@@ -1198,7 +1200,7 @@ export class RequestService {
     if (before.status === 'DIRECTORY_KO' && !this.escalationBlock(before))
       await this.lookUpBeforeEscalating(email, before);
     const now = this.now();
-    const n = await inPool(this.knex, async trx => {
+    const n = await this.inUserPool(async trx => {
       // Read and written under the row lock: a check made meanwhile is the one that counts.
       const r = await trx('license_requests').where({ id }).forUpdate().first();
       if (r.status === 'DIRECTORY_KO') this.refuseEscalation(r);
@@ -1242,7 +1244,7 @@ export class RequestService {
   async withdraw(email: string, id: number): Promise<RequestResult> {
     await this.owned(email, id);
     const now = this.now();
-    const n = await inPool(this.knex, trx =>
+    const n = await this.inUserPool(trx =>
       trx('license_requests')
         .where({ id })
         .whereIn('status', ['DRAFT', 'DIRECTORY_KO'])
@@ -1504,7 +1506,7 @@ export class RequestService {
       return this.refuseRenewal(a, code, answers, checked);
     const next = new Date(expiresAt.getTime() + duration.days * DAY_MS);
     // The extension and its audit row commit together (defect class 2).
-    await this.inRenewalPool(async trx => {
+    await this.inUserPool(async trx => {
       // Requests before the license, as a decision locks them. An earlier refused attempt is over.
       await trx('license_requests')
         .where({ user_email: email, renewal_of: a.id })
@@ -1551,8 +1553,8 @@ export class RequestService {
     };
   }
 
-  /** A renewal waits for the pool lock like a decision does: still busy, it says so and nothing changed. */
-  private inRenewalPool<T>(fn: (trx: Knex.Transaction) => Promise<T>) {
+  /** What a person does waits for the pool lock like a decision does: still busy, it says so (`LOCKED`). */
+  private inUserPool<T>(fn: (trx: Knex.Transaction) => Promise<T>) {
     return inPool(this.knex, fn).catch(e => {
       if (!(e instanceof PoolLockTimeoutError)) throw e;
       throw new GcpCoreError('LOCKED', POOL_BUSY);
@@ -1605,7 +1607,7 @@ export class RequestService {
     };
     let id: number;
     try {
-      id = await this.inRenewalPool(async trx => {
+      id = await this.inUserPool(async trx => {
         const open: Row | undefined = await trx('license_requests')
           .where({ user_email: email })
           .whereIn('status', [...OPEN_REQUEST_STATUSES])
