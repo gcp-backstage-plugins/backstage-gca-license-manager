@@ -4,9 +4,18 @@
 # project path. The subject holds names: in the attribute condition of a provider used by this project's jobs, also
 # require the project's numeric id
 # (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines,
-# https://docs.gitlab.com/ci/secrets/id_token_authentication/), with the protected ref:
-# assertion.project_id == "<project-id>" && assertion.ref_type == "branch" && assertion.ref == "<protected-branch>"
-# (the id is the CI variable CI_PROJECT_ID). An existing binding on the subject stays as it is: add the condition.
+# https://docs.gitlab.com/ci/secrets/id_token_authentication/).
+# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
+# mappings already there:
+#   attribute.project_id=assertion.project_id
+#   attribute.ref_type=assertion.ref_type
+#   attribute.ref=assertion.ref
+# Condition (the id is the CI variable CI_PROJECT_ID):
+#   assertion.project_id == "<project-id>" && assertion.ref_type == "branch" && assertion.ref == "<protected-branch>"
+# Optional: && assertion.ref_protected == "true", with attribute.ref_protected=assertion.ref_protected.
+# An existing binding on the subject stays as it is: add the mappings and the condition.
+# The plan on merge requests is refused by this condition: a separate read-only identity for it is issue #173 of
+# the GCA license manager.
 # Variables: WIF_AUDIENCE, WIF_PROVIDER (full resource name), WIF_SERVICE_ACCOUNT, TERRAFORM_IMAGE
 # (an image you mirror and pin by digest). Credential configuration format:
 # https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines (GitLab section).

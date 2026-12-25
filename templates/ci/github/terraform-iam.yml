@@ -1,12 +1,22 @@
 # GitHub Actions job for the IAM template (templates/terraform): plan on pull requests, apply on the protected branch.
 # Keyless: Workload Identity Federation bound to ONE protected branch subject; no long-lived key. In the provider's
 # attribute condition, name the repository by the numeric ids Google recommends
-# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines):
-# assertion.repository_id == "<repository-id>" && assertion.repository_owner_id == "<owner-id>"
-# (gh api repos/<owner>/<repo> --jq '.id, .owner.id'), with the protected branch:
-# assertion.ref == "refs/heads/<protected-branch>". Already bound by name? The binding keeps working: put these in the
-# condition in place of any assertion.repository comparison.
-# Actions are pinned by full commit SHA. google-github-actions/auth: replace <auth-commit-sha> with the commit of the release you
+# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines).
+# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
+# mappings already there:
+#   attribute.repository_id=assertion.repository_id
+#   attribute.repository_owner_id=assertion.repository_owner_id
+#   attribute.ref=assertion.ref
+# Condition (the ids: gh api repos/<owner>/<repo> --jq '.id, .owner.id'):
+#   assertion.repository_id == "<repository-id>" && assertion.repository_owner_id == "<owner-id>"
+#     && assertion.ref == "refs/heads/<protected-branch>"
+# Already bound by name? Put these in place of any assertion.repository comparison. A binding on the name-based subject
+# works only until the repository is renamed or transferred: since 2026-07-15 that changes the subject to a format with
+# ids (https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+# The plan on pull requests is refused by this condition: a separate read-only identity for it is issue #173 of
+# the GCA license manager.
+# Actions are pinned by full commit SHA. google-github-actions/auth: replace <auth-commit-sha> with the commit of the
+# release you
 # reviewed (its tag resolved to a SHA), never a tag. Variables (repository or environment): WIF_PROVIDER,
 # WIF_SERVICE_ACCOUNT (the deployer identity, not the backend's).
 name: gca-iam
