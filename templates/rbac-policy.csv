@@ -1,0 +1,35 @@
+# Reference permission policy of the GCA license manager, for the Backstage Community RBAC backend
+# (@backstage-community/plugin-rbac-backend). Copy the lines you need into your policy file and replace the groups.
+# What each permission opens, and how to check it: HOW_TO_INTEGRATE.md, "Permission policy".
+# File format: https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend#configuring-policies-via-file
+# Lines: p, <role>, <permission name>, <action>, <effect>   and   g, <user or group>, <role>
+
+# End user: own license.
+p, role:default/gca-user, gca.license.self.read, read, allow
+p, role:default/gca-user, gca.license.self.request, update, allow
+
+# License administrator. Also needs gca-user (these lines do not repeat it).
+p, role:default/gca-license-admin, gca.admin.approvals.manage, update, allow
+p, role:default/gca-license-admin, gca.admin.queue.manage, update, allow
+p, role:default/gca-license-admin, gca.admin.licenses.manage, update, allow
+p, role:default/gca-license-admin, gca.admin.allowlist.manage, update, allow
+p, role:default/gca-license-admin, gca.admin.deviations.manage, update, allow
+p, role:default/gca-license-admin, gca.admin.notifications.read, read, allow
+p, role:default/gca-license-admin, gca.admin.audit.read, read, allow
+p, role:default/gca-license-admin, gca.observability.read, read, allow
+
+# FinOps reader: reporting, read only. Does not open My License: add the user role to the people who use a license.
+p, role:default/gca-finops-reader, gca.observability.read, read, allow
+
+# Platform operator. Has the administrator's role too (second binding below), as in spec section 3.4.
+p, role:default/gca-operator, gca.superadmin.jobs.trigger, update, allow
+p, role:default/gca-operator, gca.superadmin.subscriptions.refresh, update, allow
+p, role:default/gca-operator, gca.superadmin.links.manage, update, allow
+p, role:default/gca-operator, gca.superadmin.import.execute, update, allow
+
+# Replace these groups by yours.
+g, group:default/gca-users, role:default/gca-user
+g, group:default/gca-license-admins, role:default/gca-license-admin
+g, group:default/gca-finops, role:default/gca-finops-reader
+g, group:default/gca-platform-operators, role:default/gca-license-admin
+g, group:default/gca-platform-operators, role:default/gca-operator

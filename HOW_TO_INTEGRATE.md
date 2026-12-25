@@ -246,7 +246,8 @@ owners refuse a MANAGER membership for the backend identity.
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
 route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
 permission of one of its views sees an *Administration* link there (today the authorised codes,
-`gca.admin.allowlist.manage`), the others do not, and a direct visit tells them so. The page asks
+`gca.admin.allowlist.manage`, and the escalated requests, `gca.admin.approvals.manage`), the others do not, and a direct
+visit tells them so. The page asks
 `GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
 The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
 style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
@@ -260,6 +261,73 @@ holds a session-level advisory lock on one pool connection for the whole run (no
 `idle_in_transaction_session_timeout` does not end it): size the pool for it. If that connection is lost during a run
 (killed backend, a proxy or firewall that closes idle connections), the job may run twice at once across replicas;
 such a run is recorded `FAILED` ("job lock was lost") in the `job_runs` table.
+
+### Permission policy
+
+The backend checks a Backstage permission on every route; your
+[permission policy](https://backstage.io/docs/permissions/getting-started/) decides who holds each one. All are basic
+permissions (no resource type, no conditional rule), registered through the
+[permissions registry](https://backstage.io/docs/backend-system/core-services/permissions-registry/).
+
+| Permission | Action | Role | Opens today |
+| --- | --- | --- | --- |
+| `gca.license.self.read` | `read` | user | The _My License_ page: own status, license and history |
+| `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
+| `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
+| `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
+| `gca.admin.queue.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.deviations.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.notifications.read` | `read` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.audit.read` | `read` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.observability.read` | `read` | license administrator, FinOps reader | Nothing yet (`🚧 Planned`) |
+| `gca.superadmin.jobs.trigger` | `update` | platform operator | _Run now_ of a job: `POST /v1/admin/jobs/:name/run` |
+| `gca.superadmin.subscriptions.refresh` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
+| `gca.superadmin.links.manage` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
+| `gca.superadmin.import.execute` | `update` | platform operator | Nothing yet (`🚧 Planned`) |
+
+A permission that opens nothing yet is listed so that the policy is complete: granting it now means that an upgrade can
+open a new view or action to the people who hold it. Leave the line out if you prefer to grant it when it arrives.
+
+**What each role sees.** A _user_ has the _My License_ page only. A _license administrator_ also has the
+_Administration_ link on that page. A _FinOps reader_ is a read-only role made of one existing permission: no screen or
+data is behind it yet, and it does not open _My License_: a person who also uses a license needs the user role too. A
+_platform operator_ is also a license administrator, and
+runs jobs through the REST API.
+
+**Do** (only if your permission policy comes from the
+[Backstage Community RBAC plugin](https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend);
+with another policy, grant the same names to the same people): install that plugin as its documentation says, copy
+[`templates/rbac-policy.csv`](templates/rbac-policy.csv), replace its groups by yours, and point the plugin at the
+file ([Configuring policies via file](https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend#configuring-policies-via-file); checked with version 8.5.0):
+
+```yaml
+permission:
+  enabled: true
+  rbac:
+    policies-csv-file: /path/to/rbac-policy.csv
+    # Lists this plugin's permissions in the RBAC screens.
+    pluginsWithPermission:
+      - gca-license-manager
+    # Keeps the policy editable by named administrators only.
+    admin:
+      users:
+        - name: group:default/<rbac-administrators>
+```
+
+`group:default/gca-users` stands for the people who may ask for a license; administrators and operators must be in it
+too. If that is everybody who signs in, give the two `gca.license.self.*` permissions through the plugin's
+[default role](https://github.com/backstage/community-plugins/tree/main/workspaces/rbac/plugins/rbac-backend#configure-default-role)
+instead. The policy also governs the rest of your Backstage: review what your other plugins need before you switch.
+
+**Verify**, signed in as one person of each role:
+
+- `GET /api/gca-license-manager/v1/me/status`: `200` with `gca.license.self.read`, `403` without.
+- `GET /api/gca-license-manager/v1/admin/capabilities`: `permissions` lists the `gca.admin.*`, `gca.observability.*`
+  and `gca.superadmin.*` names that person holds: none for a user, `gca.observability.read` alone for a FinOps reader.
+- A user gets `403` from `GET /api/gca-license-manager/v1/admin/approvals`.
+
+**Stop and ask the operator if**: nobody can say which groups hold the administrator and operator roles.
 
 ### Install from GitHub
 
@@ -334,7 +402,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 4. Wire them: add `backend.add(import('@gcp-backstage/backstage-plugin-gca-license-manager-backend'));` to
    `packages/backend/src/index.ts`. A dependency alone loads nothing in the backend (health then answers `404`). The
-   frontend needs no code when `app.packages` is `all`, else see [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+   frontend needs no code when `app.packages` is `all` or keeps this package (the page at `/gca-licenses` and its
+   navigation entry _GCA licenses_ are discovered), else see [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit `package.json` files and
    `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
