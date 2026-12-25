@@ -800,7 +800,8 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   does not give it either, until a renewal of theirs is accepted or approved. The record does not wait for the group
   access: when that cannot be given, the answer says so and the next `subscription-refresh` gives it. When the record
   itself cannot be written (for instance its duration was removed from `policy.durations`), the request is kept
-  (`outcome: UNRECORDED`).
+  (`outcome: UNRECORDED`). A missing duration never ends such a request: the jobs and *Retry now* keep it while Google
+  licenses the person or cannot say.
 - A person who leaves the list themselves (`DELETE /v1/me/queue`) is looked up at Google in the same way: a license
   found is recorded and told, and while Google cannot answer nothing changes (`503`).
 - Shadow mode: removals work, nothing is written at Google and nothing is e-mailed.

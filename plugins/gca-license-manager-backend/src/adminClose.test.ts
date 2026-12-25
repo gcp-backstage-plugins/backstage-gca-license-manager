@@ -265,6 +265,64 @@ describeWithDatabase('closing a request that waits (PostgreSQL 16)', () => {
     });
   });
 
+  // #145: what the answer said stays true at the next runs.
+  describe('a license at Google whose duration is not offered anymore', () => {
+    const keptFor = async (kind: 'queue' | 'buffer') => {
+      const plugin = await start();
+      const at = await plugin[kind]();
+      plugin.google.licensed.add(OTHER);
+      await db
+        .knex('license_requests')
+        .where({ id: at.requestId })
+        .update({ duration_code: '9Y' });
+      const res = answered(
+        await (kind === 'queue' ? remove : abandon)(plugin, at.entryId),
+      );
+      expect(res.outcome).toBe('UNRECORDED');
+      plugin.google.seats = 5;
+      return { plugin, ...at };
+    };
+    const attempts = async () =>
+      (await db.knex('buffer_entries').first('attempts')).attempts;
+
+    it('is still kept after a queue run, which serves the next person', async () => {
+      const { plugin, requestId, entryId } = await keptFor('queue');
+      const next = await plugin.stored('next@example.com', 'QUEUED');
+      const run = await plugin.run('queue');
+      expect(run.status).toBe('OK');
+      expect((await plugin.request(requestId)).status).toBe('QUEUED');
+      expect((await queueEntry(entryId)).status).toBe('WAITING');
+      expect((await plugin.request(next.requestId)).status).toBe('ASSIGNED');
+    });
+
+    it.each(['the retry job', 'Retry now'])(
+      'is still kept after %s, with no attempt counted',
+      async who => {
+        const { plugin, requestId, entryId } = await keptFor('buffer');
+        const before = await attempts();
+        if (who === 'Retry now')
+          expect(answered(await retry(plugin, entryId)).outcome).toBe('KEPT');
+        else expect((await plugin.run('buffer-retry')).status).toBe('OK');
+        expect((await plugin.request(requestId)).status).toBe('BUFFERED');
+        expect(await attempts()).toBe(before);
+      },
+    );
+
+    it('is kept by the retry job while Google cannot say', async () => {
+      const { plugin, requestId } = await keptFor('buffer');
+      plugin.google.down = true;
+      await plugin.run('buffer-retry');
+      expect((await plugin.request(requestId)).status).toBe('BUFFERED');
+    });
+
+    it('ends as before when Google does not license the person', async () => {
+      const { plugin, requestId } = await keptFor('buffer');
+      plugin.google.licensed.delete(OTHER);
+      await plugin.run('buffer-retry');
+      expect((await plugin.request(requestId)).status).toBe('FAILED');
+    });
+  });
+
   describe('the request was lost while Google was asked', () => {
     const expire = (id: number) =>
       db

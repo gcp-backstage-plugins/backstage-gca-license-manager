@@ -20,8 +20,17 @@ import { PRIORITY_BUFFERED } from '@gcp-backstage/backstage-plugin-gca-license-m
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { toCsv } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
-import { BEING_PROCESSED, closeEntry, EntryDeps, openEntry } from './adminClose';
-import { FulfilResult, RequestClaimError } from './fulfilment';
+import {
+  BEING_PROCESSED,
+  closeEntry,
+  EntryDeps,
+  openEntry,
+} from './adminClose';
+import {
+  FulfilResult,
+  RequestClaimError,
+  UnknownDurationError,
+} from './fulfilment';
 import { PoolLockTimeoutError } from './pool';
 import { auditIn } from './writes';
 import { blockers } from './waiting';
@@ -145,6 +154,11 @@ export class DelayedService {
         await openEntry(knex, 'buffer', id);
         throw conflict(BEING_PROCESSED);
       }
+      if (e instanceof UnknownDurationError)
+        return {
+          outcome: 'KEPT',
+          message: `Google may already have given this license, and its duration, ${e.duration}, is not offered anymore (policy.durations): the request is kept.`,
+        };
       if (e instanceof PoolLockTimeoutError)
         throw new GcpCoreError(
           'LOCKED',
@@ -186,7 +200,10 @@ export class DelayedService {
   private entries(query: BufferExportQuery) {
     return this.deps
       .knex('buffer_entries as b')
-      .whereIn('b.status', query.state ? [query.state] : ['PENDING', 'ABANDONED'])
+      .whereIn(
+        'b.status',
+        query.state ? [query.state] : ['PENDING', 'ABANDONED'],
+      )
       .modify(q => {
         if (query.stage) void q.where('b.stage', query.stage);
       });
@@ -235,8 +252,7 @@ export class DelayedService {
       resolvedAt: iso(r.resolved_at),
       waitingFor:
         r.entry_status === 'PENDING'
-          ? blocked(r) ??
-            (r.write_refused_at ? 'google-refused' : 'next-retry')
+          ? blocked(r) ?? (r.write_refused_at ? 'google-refused' : 'next-retry')
           : null,
       requestStatus: r.status,
       closedBy: r.closed_by ?? null,

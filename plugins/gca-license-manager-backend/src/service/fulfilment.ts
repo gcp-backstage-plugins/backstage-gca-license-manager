@@ -93,7 +93,10 @@ export class RequestClaimError extends Error {
 /** Another order is current than the one Google was asked about: it is to be asked again. */
 export class OrderChangedError extends Error {}
 
-/** A license Google gave cannot be recorded: the duration of the request has no number of days anymore. */
+/**
+ * A license Google gave, or may have given, cannot be recorded: the duration of the request has no number of days
+ * anymore. The request is kept as it is.
+ */
 export class UnknownDurationError extends Error {
   constructor(readonly duration: string) {
     super(`unknown duration ${duration}`);
@@ -368,6 +371,15 @@ export class FulfilmentService {
     return rows[0];
   }
 
+  private async mayBeLicensed(email: string): Promise<boolean> {
+    try {
+      return (await this.licensedNow(email, 'ADMIN')).licensed;
+    } catch (e) {
+      this.options.logger.warn(`licensed users not read: ${errorText(e)}`);
+      return true;
+    }
+  }
+
   private async fulfil(
     req: RequestRow,
     opts: SubmitOptions,
@@ -378,8 +390,12 @@ export class FulfilmentService {
     const known = opts.knownLicensed;
     // Review LOT-001 finding 3: an unknown duration fails before any seat or write.
     if (!this.options.durations.some(d => d.code === req.duration_code)) {
-      // Never a request ended while Google licenses its user.
-      if (known) throw new UnknownDurationError(req.duration_code);
+      // Never a request ended while Google licenses its user, or cannot say: it is kept as it is (#145).
+      if (
+        known ||
+        (req.status !== 'DRAFT' && (await this.mayBeLicensed(email)))
+      )
+        throw new UnknownDurationError(req.duration_code);
       return this.fail(
         req,
         this.firstPendingStage(req),

@@ -15,7 +15,11 @@
 import { PRIORITY_BUFFERED } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { Knex } from 'knex';
-import { FulfilmentService, RequestClaimError } from '../service/fulfilment';
+import {
+  FulfilmentService,
+  RequestClaimError,
+  UnknownDurationError,
+} from '../service/fulfilment';
 import { errorText } from '../service/logText';
 import type { RequestService } from '../service/requests';
 import { accessRefusedError, noCodeWarning } from './queue';
@@ -96,6 +100,13 @@ export function createBufferRetryJob(opts: {
         await opts.requests.afterFulfilment(e.user_email, res, {});
         add(res.outcome);
       } catch (err) {
+        if (err instanceof UnknownDurationError) {
+          opts.logger.warn(
+            `request ${e.request_id} is kept: ${err.message}, and Google may license its user (policy.durations)`,
+          );
+          add('keptUnrecorded');
+          continue;
+        }
         // Taken by another worker: nothing was done for it, and nothing is counted against it.
         if (err instanceof RequestClaimError) {
           add('busy');
