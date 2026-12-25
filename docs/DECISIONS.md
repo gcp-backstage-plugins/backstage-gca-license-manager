@@ -69,3 +69,9 @@ Not asked to the operator.
 - `renewal.extendable`: neither a renewal nor its approval extends a license past its planned end, and an approval does
   not extend a license renewed since the renewal was asked for (#95).
 - `renewal.waiting`: while an escalated renewal waits, the holder cannot renew again, even if eligible meanwhile (#95).
+- `admin-close.shadow-mode`: as for a rejection, a waiting request can be removed and a delayed one abandoned in shadow
+  mode, with nothing written at Google and no e-mail; nothing is retried there (#98, #99).
+- `admin-close.already-licensed`: when Google already licenses the person, a removal or an abandon closes nothing and
+  records the license instead; no license is unassigned by these actions (#98, #99).
+- `admin-retry.attempt`: *Retry now* counts as an attempt, as a run of `buffer-retry` does, so it can end the request
+  as failed; an abandoned entry cannot be retried (#99).
