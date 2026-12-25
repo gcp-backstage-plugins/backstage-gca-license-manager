@@ -142,6 +142,7 @@ interface ActiveRow {
   site: string | null;
   business_unit: string | null;
   eligibility_code: string | null;
+  access_withheld: boolean;
 }
 
 const toCandidate = (s: StoredSubscription): SubscriptionCandidate => ({
@@ -357,6 +358,7 @@ export function createSubscriptionRefreshJob(
         'site',
         'business_unit',
         'eligibility_code',
+        'access_withheld',
         'subscription_id',
       );
     // Freshest usage known: Google on the previous orders, best effort (oracle: subscription.go:161-174).
@@ -612,6 +614,7 @@ export function createSubscriptionRefreshJob(
             'dir_provider',
             'dir_provider_at',
             'dir_checked_at',
+            'form_answers_json',
           )
       : undefined;
     const [req] = await trx('license_requests')
@@ -623,6 +626,11 @@ export function createSubscriptionRefreshJob(
         user_email: license.user_email,
         status: 'QUEUED',
         origin: 'MIGRATION',
+        // The record's state goes with it, and the answers the directory check of the access needs.
+        access_withheld: license.access_withheld,
+        ...(license.access_withheld && origin?.form_answers_json
+          ? { form_answers_json: JSON.stringify(origin.form_answers_json) }
+          : {}),
         duration_code: license.duration_code,
         queued_at: at,
         created_at: at,

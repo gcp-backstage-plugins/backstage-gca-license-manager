@@ -50,6 +50,7 @@ import {
   isRealSource,
   needsNewCheck,
   recordedSource,
+  APPROVAL_SOURCE,
 } from './checkSource';
 import {
   externalAccountPolicy,
@@ -1313,8 +1314,9 @@ export class RequestService {
       );
       const silent =
         checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus;
+      // An order switch carries an approval as the source of the check.
       const confirmed =
-        r.decision === 'APPROVED'
+        r.decision === 'APPROVED' || r.dir_provider === APPROVAL_SOURCE
           ? !!checked.account &&
             !departure(
               checked.account,

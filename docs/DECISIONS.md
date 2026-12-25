@@ -84,6 +84,8 @@ Not asked to the operator.
   with whether the person already holds the access, and the audit row says it. After an approved escalation, an account
   the directory still knows as not inactive is confirmed. An accepted or approved renewal ends the withholding (#98,
   #143).
+- `admin-close.access-kept`: an order switch keeps the state of the record it replaces: the request it makes carries
+  `access_withheld`, and the directory is asked again before the access is given.
 - `admin-close.access-asked-again`: when the directory did not answer, `subscription-refresh` asks again, 20 people a
   run at most, and gives the access once the person is confirmed; when it answered (unknown, inactive, no status, or
   refused by a check), the access stays withheld until a renewal or an administrator's decision (#147).

@@ -845,4 +845,107 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
     }
     expect(await s.records(OTHER)).toHaveLength(0);
   }, 30_000);
+
+  describe('keeps the state of the record it replaces', () => {
+    /**
+     * OTHER's license is recorded from Google as `access_withheld`, then does not fit in the new order: it ends and
+     * OTHER waits again, until a seat is free.
+     */
+    async function replaced(
+      prepare: (
+        s: Awaited<ReturnType<typeof setup>>,
+      ) => Promise<void> = async () => {},
+    ) {
+      const s = await setup();
+      s.google.orders.get(ORDER)!.seats = 0;
+      expect(await s.submit(await s.request(OTHER), OTHER)).toMatchObject({
+        outcome: 'QUEUED',
+      });
+      await s.settled();
+      s.google.orders.get(ORDER)!.seats = 5;
+      s.google.orders.get(ORDER)!.licensed.set(OTHER, undefined);
+      s.directory.noCode.add(OTHER);
+      const entry = await db.knex('queue_entries').first('id');
+      const removal = await s
+        .post(`/admin/queue/${entry.id}/remove`)
+        .send({ reason: 'Not needed' });
+      expect(removal.body.outcome).toBe('LICENSED');
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      await prepare(s);
+      // One seat on the new order, kept by a reserved license.
+      await s.holder(ME, ORDER, { admin_reserved: true });
+      s.newOrder(1);
+      await s.run('subscription-refresh');
+      await s.settled();
+      expect(await s.records(OTHER)).toEqual([]);
+      s.google.orders.get(NEXT)!.seats = 5;
+      return s;
+    }
+    const serve = async (s: Awaited<ReturnType<typeof setup>>) => {
+      await s.run('subscription-refresh');
+      await s.run('queue');
+      await s.settled();
+    };
+
+    it('when the directory still does not confirm the person', async () => {
+      const s = await replaced();
+      await serve(s);
+      await s.run('subscription-refresh');
+      expect(await s.records(OTHER)).toMatchObject([
+        { subscription_id: NEXT, access_withheld: true },
+      ]);
+      expect(await s.members()).not.toContain(OTHER);
+    });
+
+    it('through a delayed assignment too', async () => {
+      const s = await replaced();
+      s.google.orders.get(NEXT)!.refusing = true;
+      await serve(s);
+      s.google.orders.get(NEXT)!.refusing = false;
+      await s.run('buffer-retry');
+      await s.settled();
+      expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
+      expect(await s.members()).not.toContain(OTHER);
+    });
+
+    it('and lifts it once the directory, asked again, confirms the person', async () => {
+      const s = await replaced();
+      s.directory.noCode.delete(OTHER);
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+
+    it('and reads an approval carried over as such', async () => {
+      const s = await replaced(async () => {
+        await db
+          .knex('license_requests')
+          .update({ decision: 'APPROVED', decision_by: ME });
+      });
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+
+    it('and asks again later when the directory does not answer', async () => {
+      const s = await replaced();
+      s.directory.noCode.delete(OTHER);
+      s.directory.down = true;
+      await serve(s);
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: true, access_unanswered: true },
+      ]);
+      expect(await s.members()).not.toContain(OTHER);
+      s.directory.down = false;
+      await s.run('subscription-refresh');
+      expect(await s.records(OTHER)).toMatchObject([
+        { access_withheld: false },
+      ]);
+      expect(await s.members()).toContain(OTHER);
+    });
+  });
 });
