@@ -192,8 +192,8 @@ describeWithDatabase('approval of escalations (PostgreSQL 16)', () => {
     expect(await mails(plugin)).toEqual(['requestApproved']);
     expect(plugin.mails('requestApproved')[0].text).toMatch(/#2/);
 
-    // Gone from the directory and without a code since: an approved request is not checked again.
-    plugin.directory.gone.add(OTHER);
+    // Without a code since: the approval stands, the directory is only asked whether the account is still there.
+    plugin.directory.noCode.add(OTHER);
     plugin.google.seats = 5;
     await run(plugin, 'queue');
     expect(await row(id)).toMatchObject({ status: 'ASSIGNED' });

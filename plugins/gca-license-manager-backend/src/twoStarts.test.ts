@@ -184,7 +184,7 @@ describeWithDatabase('shadow then live on one database (PostgreSQL 16)', () => {
     await after.stop();
   });
 
-  it('QUEUED: a request an administrator approved is served without a new check', async () => {
+  it('QUEUED: a request an administrator approved is served once the directory still has the account', async () => {
     const w = world();
     const { jane } = await queuedInShadow(w);
     await db
@@ -195,8 +195,9 @@ describeWithDatabase('shadow then live on one database (PostgreSQL 16)', () => {
     w.directory.noCode.add(ME);
     await after.run('subscription-refresh');
     await after.run('queue');
+    // Its code is not judged again; the account is looked up (operator decision of 2026-12-25).
     expect((await requestRow(jane)).status).toBe('ASSIGNED');
-    expect(w.directory.lookups).not.toContain(ME);
+    expect(w.directory.lookups).toContain(ME);
     await after.stop();
   });
 

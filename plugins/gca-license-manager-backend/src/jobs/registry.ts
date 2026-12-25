@@ -14,6 +14,7 @@ import { createEscalationStep } from './escalations';
 import { createHousekeepingJob } from './housekeeping';
 import { createPurgeJob } from './purge';
 import { accessRefusedError, createQueueJob } from './queue';
+import { servingRun } from '../service/servingRun';
 import { JobFailure, JobFn, JobRunner, JobSummary } from './runner';
 import { createSubscriptionRefreshJob } from './subscriptionRefresh';
 
@@ -93,13 +94,16 @@ export function registerGcaJobs(opts: {
       // The retries first: what the next step sends to the buffer waits for the next run.
       let retried: JobSummary = {};
       let failure: unknown;
+      await services.requests.takeBackPending();
+      // One time limit and one read of Google's users for the whole run.
+      const run = servingRun();
       try {
-        retried = await retry(ctx);
+        retried = await retry(ctx, run);
       } catch (e) {
         failure = e;
       }
       // Also after a failed retry: one refused request must not stop the approvals and the expiry at every run.
-      const { summary, refusedBy } = await escalations();
+      const { summary, refusedBy } = await escalations(run);
       if (failure instanceof JobFailure)
         throw new JobFailure(failure.message, {
           ...failure.summary,

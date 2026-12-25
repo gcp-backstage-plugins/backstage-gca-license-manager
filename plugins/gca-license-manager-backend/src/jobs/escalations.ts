@@ -11,6 +11,7 @@
  * Replicas holding different delays during a rolling change restart the count each time the shorter one runs: a request
  * only expires later, never sooner than the new delay after the last such restart.
  */
+import type { ServingRun } from '../service/servingRun';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { DAY_MS } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { Knex } from 'knex';
@@ -88,8 +89,8 @@ export function createEscalationStep(opts: EscalationStepOptions) {
   }
 
   /** `refusedBy`: the resumption met a refusal of the plugin's own access. */
-  return async () => {
-    const { resumed, refusedBy } = await opts.approvals.resume();
+  return async (run?: ServingRun) => {
+    const { resumed, refusedBy } = await opts.approvals.resume(run);
     const at = now();
     const before = await cutoff(at);
     let expired = 0;

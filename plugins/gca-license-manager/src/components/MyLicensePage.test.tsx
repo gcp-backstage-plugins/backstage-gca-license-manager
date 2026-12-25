@@ -1443,3 +1443,18 @@ describe('MyLicensePage with an expired session', () => {
     expect(document.body).not.toHaveTextContent('Missing credentials');
   });
 });
+
+describe('MyLicensePage, a request that needs an administrator', () => {
+  it.each(['WAITING_LIST', 'BUFFERED'] as const)(
+    'says so, without why (%s)',
+    async state => {
+      await render(api(status({ state, held: true })));
+      expect(
+        screen.getByText('Your request needs an administrator.'),
+      ).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent('directory');
+      expect(document.body).not.toHaveTextContent('as soon as a seat is free');
+      expect(document.body).not.toHaveTextContent('10 minutes');
+    },
+  );
+});

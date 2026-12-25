@@ -161,6 +161,7 @@ gcaLicenseManager:
       requestFailed: true
       adminAccessRefused: true
       adminAccessLeftOut: true
+      adminRequestHeld: true
       # To the requester: an administrator removed their waiting request or closed their delayed one, with the reason.
       requestCancelled: true
 

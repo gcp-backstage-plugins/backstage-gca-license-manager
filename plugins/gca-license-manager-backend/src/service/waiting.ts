@@ -54,7 +54,13 @@ export async function blockers(
     }).first());
   return (
     request: Row,
-  ): 'not-in-catalog' | 'no-code' | 'shadow-mode' | undefined => {
+  ):
+    | 'account-gone'
+    | 'not-in-catalog'
+    | 'no-code'
+    | 'shadow-mode'
+    | undefined => {
+    if (!config.shadowMode && request.held_at) return 'account-gone';
     if (!config.shadowMode && needsNewCheck(request)) {
       if (request.dir_reason_code === 'ACCOUNT_NOT_FOUND')
         return 'not-in-catalog';

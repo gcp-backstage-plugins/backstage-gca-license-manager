@@ -30,7 +30,15 @@ export interface MembershipLister {
     /** For each principal of some groups only: the write that adds them to the others, and to those alone. */
     partial: ReadonlyMap<string, () => Promise<void>>;
   }>;
+  /** The target groups the person is not in; `undefined` when a look-up cannot say. */
+  groupsWithout(email: string): Promise<string[] | undefined>;
+  /** Removes them from these groups alone. */
+  removeFrom(email: string, groups: string[]): Promise<void>;
 }
+/** In the list of groups given to someone: the provider cannot say which, the whole access was not held. */
+export const WHOLE_ACCESS = '*';
+/** In the same list: which groups were given could not be told, so none is taken back on that word. */
+export const UNTOLD_ACCESS = '?';
 
 /** Adds the user to every target group, removes from every one. */
 export function createGroupsCredentials(
@@ -88,6 +96,27 @@ export function createGroupsCredentials(
       for (const g of groups) await client.removeMember(g, email);
     },
     listMemberships,
+    async groupsWithout(email) {
+      const without: string[] = [];
+      for (const g of groups) {
+        if (client.lookupMember) {
+          const { status } = await client.lookupMember(g, email);
+          if (status === 'unknown') return undefined;
+          if (status === 'absent') without.push(g);
+        } else {
+          // A client of the adopter written before the look-up: the members are listed.
+          const members = await client.listMembers(g);
+          if (!members.some(m => m.email.toLowerCase() === email.toLowerCase()))
+            without.push(g);
+        }
+      }
+      return without;
+    },
+    async removeFrom(email, from) {
+      // A group no longer configured is left as it is.
+      for (const g of from)
+        if (groups.includes(g)) await client.removeMember(g, email);
+    },
     async listPrincipals() {
       return (await listMemberships()).principals;
     },

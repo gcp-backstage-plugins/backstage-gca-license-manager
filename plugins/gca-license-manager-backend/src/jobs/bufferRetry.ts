@@ -1,8 +1,13 @@
 /**
- * Job `buffer-retry` (spec §4.6, issue #22): retries every pending buffer entry, oldest first, at each run of the job
+ * Job `buffer-retry` (spec §4.6, issue #22): retries the pending buffer entries, oldest first, at each run of the job
  * (its schedule is the back-off: every 7 minutes by default, `jobs.buffer-retry.cron`), then re-sends the
  * confirmation e-mails that failed in the last 7 days. Max attempts (`policy.bufferMaxAttempts`) end the request
  * FAILED and release its seat (FulfilmentService). Shadow mode keeps every entry (`shadowKept`).
+ *
+ * Each entry is checked in the directory just before its retry: at most `QUEUE_RETRY_BOUND` look-ups a run, none after
+ * `QUEUE_SILENCE_LIMIT` in a row without an answer or past the time limit of the run. Those held, or not answered
+ * about, are asked again first, the longest ago first, with half of the run at most; then all that can be served are,
+ * first in first out.
  *
  * A refusal of the plugin's own access stops the retries, entries and attempts unchanged (issue #101). The entries
  * refused before come last, the least recently refused first, so that none holds the others. Only a retry that made
@@ -21,9 +26,20 @@ import {
   UnknownDurationError,
 } from '../service/fulfilment';
 import { errorText } from '../service/logText';
-import type { RequestService } from '../service/requests';
-import { accessRefusedError, noCodeWarning } from './queue';
-import { JobFailure, JobFn } from './runner';
+import type { Recheck, RequestService } from '../service/requests';
+import {
+  accessRefusedError,
+  noCodeWarning,
+  QUEUE_RETRY_BOUND,
+  QUEUE_SILENCE_LIMIT,
+} from './queue';
+import {
+  LOOKUP_TIME_LIMIT_MS,
+  outOfTime,
+  ServingRun,
+  servingRun,
+} from '../service/servingRun';
+import { JobContext, JobFailure, JobSummary } from './runner';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const EMAIL_RETRY_DAYS = 7;
@@ -40,10 +56,11 @@ export function createBufferRetryJob(opts: {
   now?: () => Date;
   /** Called when a retry assigned or queued someone (the queue job may serve next). */
   onProgress?: () => void;
-}): JobFn {
+}): (ctx: JobContext, run?: ServingRun) => Promise<JobSummary> {
   const now = opts.now ?? (() => new Date());
-  return async () => {
+  return async (_ctx, run = servingRun()) => {
     const { knex } = opts;
+    // First in, first out, those Google refused last.
     const entries = await knex('buffer_entries')
       .where({ status: 'PENDING' })
       .orderBy([
@@ -57,6 +74,7 @@ export function createBufferRetryJob(opts: {
         'user_email',
         'write_refused_at',
         'refusal_proven_at',
+        'check_tried_at',
       );
     let proven = false;
     let refusedBy: string | undefined;
@@ -64,16 +82,86 @@ export function createBufferRetryJob(opts: {
     const add = (k: string) => {
       counts[k] = (counts[k] ?? 0) + 1;
     };
+    let asked = 0;
+    let silent = 0;
+    /**
+     * The check of one entry. `check_tried_at` dates the last look that did not find it ready to serve: those are
+     * asked again in that order, and are not served before they are found ready.
+     */
+    const ask = async (e: { id: number; request_id: number }) => {
+      asked++;
+      const check = await opts.requests.recheckRequest(
+        Number(e.request_id),
+        undefined,
+        run,
+      );
+      const unanswered = check.result === 'unchecked' && !check.answered;
+      silent = unanswered ? silent + 1 : 0;
+      await knex('buffer_entries')
+        .where({ id: e.id })
+        .update({
+          check_tried_at: ['ready', 'refused', 'licensed'].includes(
+            check.result,
+          )
+            ? null
+            : now(),
+        });
+      return check;
+    };
+
+    // Those held or not answered about first, with half of the run and of its look-ups at most: what they are found
+    // to be is served below at their place.
+    const checked = new Map<number, Recheck>();
+    const askAgainUntil = run.until - LOOKUP_TIME_LIMIT_MS / 2;
+    const doubtful = opts.shadowMode
+      ? []
+      : entries
+          .filter(e => e.check_tried_at)
+          .sort(
+            (a, b) =>
+              new Date(a.check_tried_at).getTime() -
+              new Date(b.check_tried_at).getTime(),
+          );
+    for (const e of doubtful) {
+      if (
+        asked >= QUEUE_RETRY_BOUND / 2 ||
+        silent >= QUEUE_SILENCE_LIMIT ||
+        Date.now() >= askAgainUntil
+      )
+        break;
+      try {
+        checked.set(e.id, await ask(e));
+      } catch (err) {
+        opts.logger.error(
+          `buffer check of request ${e.request_id}: ${errorText(err)}`,
+        );
+      }
+    }
+    silent = 0;
+
     for (const e of entries) {
       if (opts.shadowMode) {
         add('shadowKept');
         continue;
       }
       try {
-        const check = await opts.requests.recheckRequest(Number(e.request_id));
+        let check = checked.get(e.id);
+        if (!check) {
+          if (
+            e.check_tried_at ||
+            asked >= QUEUE_RETRY_BOUND ||
+            silent >= QUEUE_SILENCE_LIMIT ||
+            outOfTime(run)
+          ) {
+            add('notAsked');
+            continue;
+          }
+          check = await ask(e);
+        }
         if (check.result !== 'ready') {
           // Refused: closed. Otherwise kept as it is, no attempt counted.
           if (check.result === 'refused') add('refused');
+          else if (check.result === 'held') add('held');
           else if (check.result === 'licensed') add('ASSIGNED');
           else if (check.result === 'unasked') add('keptGoogleUnread');
           else if (check.result === 'unrecorded') add('keptUnrecorded');

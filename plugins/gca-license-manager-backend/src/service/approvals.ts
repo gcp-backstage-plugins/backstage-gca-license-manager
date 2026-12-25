@@ -47,6 +47,7 @@ import { logged } from './logged';
 import { renewalVars, renewedLicense } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
+import { outOfTime, ServingRun, servingRun } from './servingRun';
 import { auditExport, auditIn } from './writes';
 
 const TABLE = 'license_requests';
@@ -54,6 +55,8 @@ const TABLE = 'license_requests';
 const HISTORY_MAX = 20;
 /** Approved requests resumed per run at most; the next run takes the others. */
 const RESUME_BATCH = 500;
+/** Lookups in a row without an answer after which a run stops resuming. */
+const QUEUE_SILENCE_LIMIT = 5;
 const SHADOW_MESSAGE =
   'the license manager runs in shadow mode: nothing can be approved until it assigns licenses. The request keeps waiting, and can be rejected';
 const OUTCOMES: Record<ApprovalResult['outcome'], string> = {
@@ -158,7 +161,7 @@ export class ApprovalsService {
       config: GcaConfig;
       notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
       fulfilment: Pick<FulfilmentService, 'submit'>;
-      requests: Pick<RequestService, 'afterFulfilment'>;
+      requests: Pick<RequestService, 'afterFulfilment' | 'recheckRequest'>;
       directory: GcaDirectoryProvider;
       /** What `dir_provider` records for this directory. */
       directorySource: string;
@@ -515,7 +518,9 @@ export class ApprovalsService {
    * at the first refusal of the plugin's own access (each attempt grants the group), and at a busy pool (each would
    * wait for it in turn).
    */
-  async resume(): Promise<{ resumed: number; refusedBy?: string }> {
+  async resume(
+    run: ServingRun = servingRun(),
+  ): Promise<{ resumed: number; refusedBy?: string }> {
     const { knex, config } = this.options;
     if (config.shadowMode) return { resumed: 0 };
     const rows: Row[] = await knex(TABLE)
@@ -525,11 +530,30 @@ export class ApprovalsService {
           .whereNull('processing_until')
           .orWhere('processing_until', '<', this.options.now?.() ?? new Date()),
       )
-      .orderBy('decided_at')
+      // Those the directory did not answer about last are asked after the others.
+      .orderBy(['updated_at', 'decided_at'])
       .limit(RESUME_BATCH)
       .select('id', 'user_email', 'decision_by');
     let resumed = 0;
+    let silent = 0;
     for (const r of rows) {
+      // Approved some time ago: the directory is asked again before anything is given.
+      if (outOfTime(run)) break;
+      const check = await this.options.requests.recheckRequest(
+        Number(r.id),
+        undefined,
+        run,
+      );
+      if (check.result === 'unchecked' && !check.answered) {
+        await knex(TABLE)
+          .where({ id: r.id })
+          .update({ updated_at: this.options.now?.() ?? new Date() });
+        if (++silent >= QUEUE_SILENCE_LIMIT) break;
+        continue;
+      }
+      silent = 0;
+      if (check.result === 'licensed') resumed++;
+      if (check.result !== 'ready') continue;
       const { answer, refusedBy, busy } = await this.process(
         Number(r.id),
         r.user_email,

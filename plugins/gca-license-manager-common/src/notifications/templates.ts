@@ -27,6 +27,7 @@ export const GCA_EVENTS = [
   'requestFailed',
   'adminAccessRefused',
   'adminAccessLeftOut',
+  'adminRequestHeld',
   'requestCancelled',
 ] as const;
 export type GcaEvent = (typeof GCA_EVENTS)[number];
@@ -62,6 +63,11 @@ export interface NotificationVars {
   delayed?: boolean;
   /** The call Google refused and its code or status; never a person. */
   refusedCall?: string;
+  /**
+   * Google had given the license of the held request, recorded without the group access: what became of the access
+   * added for the request. `manual`: which it was could not be told.
+   */
+  recordedAccess?: 'taken' | 'pending' | 'manual' | 'none';
   /** The license holders an administrator alert is about. */
   holders?: string[];
   /** The last administrator alert of this kind sent to this address within the hour. */
@@ -81,8 +87,52 @@ const block = (s?: string) =>
     .map(l => `    ${l}`)
     .join('\n');
 
+/** The alerts never dropped past the hourly bound: they wait and leave in one e-mail. */
+export const GROUPED_EVENTS: readonly GcaEvent[] = [
+  'adminRequestHeld',
+  'adminAccessLeftOut',
+];
+
 /** How many holders one alert names. */
 const HOLDERS_NAMED = 20;
+
+const RECORDED =
+  'Google had already given this license: it is recorded without the group access';
+const RECORDED_WITHOUT_ACCESS = {
+  taken: `${RECORDED}, and the access added for this request is taken back.`,
+  pending: `${RECORDED}. The access added for this request could not be taken back yet: it is tried again at each run.`,
+  manual: `${RECORDED}. Whether access was added for this request could not be told, and it could not be taken back: remove it by hand in the access groups.`,
+  none: `${RECORDED}. No access was added for this request.`,
+};
+
+function adminRequestHeld(v: NotificationVars): [string, string[]] {
+  const release =
+    'Each is served once the directory confirms the account again. Else remove it (Waiting list) or abandon it (Delayed requests).';
+  if ((v.holders?.length ?? 0) > 1)
+    return [
+      `Gemini Code Assist: ${v.holders!.length} requests held`,
+      [
+        'Requests of these people were accepted earlier, and the directory no longer knows their account or names it inactive: no license is given, save one Google had already given, said beside the address.',
+        ...v.holders!.map(h => `    ${inline(h)}`),
+        release,
+      ],
+    ];
+  const who = inline(v.requester ?? v.holders?.[0]);
+  const why = `The request of ${who} was accepted earlier, and the directory no longer knows the account or names it inactive`;
+  if (v.recordedAccess)
+    return [
+      `Gemini Code Assist: license recorded without access, ${who}`,
+      [
+        `${why}.`,
+        RECORDED_WITHOUT_ACCESS[v.recordedAccess],
+        'Check the access groups, and remove the license if they should not have it.',
+      ],
+    ];
+  return [
+    `Gemini Code Assist: request held, ${who}`,
+    [`${why}: no license is given.`, release],
+  ];
+}
 
 function adminAccessLeftOut(v: NotificationVars): [string, string[]] {
   const holders = v.holders ?? [];
@@ -366,6 +416,8 @@ function body(event: GcaEvent, v: NotificationVars): [string, string[]] {
       return adminAccessRefused(v);
     case 'adminAccessLeftOut':
       return adminAccessLeftOut(v);
+    case 'adminRequestHeld':
+      return adminRequestHeld(v);
     case 'removedSubscription':
       return [
         'Your Gemini Code Assist license was not renewed: you are in the waiting list',
@@ -389,7 +441,9 @@ export function renderNotification(
     (vars.renewal && renewal(event, vars)) || body(event, vars);
   if (vars.lastAlert)
     lines.push(
-      'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',
+      GROUPED_EVENTS.includes(event)
+        ? 'This is the last e-mail of this kind in this hour: the next ones wait and leave together in one e-mail.'
+        : 'This is the last alert of this kind in this hour: further ones are not e-mailed until the rate drops. Look for the others in the license manager.',
     );
   const [label, url] = !vars.toAdmin
     ? ['User guide', links.userGuide.trim()]

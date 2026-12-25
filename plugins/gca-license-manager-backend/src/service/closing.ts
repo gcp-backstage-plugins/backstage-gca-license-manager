@@ -56,8 +56,8 @@ export interface ClosingDeps {
 
 export interface Closing {
   requestId: number;
-  /** The status the request waits in. */
-  status: 'QUEUED' | 'BUFFERED';
+  /** The status the request waits in; `PENDING_ADMIN`: approved, not processed yet. */
+  status: 'QUEUED' | 'BUFFERED' | 'PENDING_ADMIN';
   email: string;
   /** Who waits for the answer, for the call to Google. */
   api: 'ADMIN' | 'UX' | 'JOB';

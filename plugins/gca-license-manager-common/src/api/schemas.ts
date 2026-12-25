@@ -141,6 +141,8 @@ export interface MeStatus {
     nextPosition: number;
   } | null;
   steps: Step[];
+  /** The waiting or delayed request needs an administrator; no reason is given to the person. */
+  held?: boolean;
   activeLicense?: {
     assignedAt: string;
     expiresAt: string;

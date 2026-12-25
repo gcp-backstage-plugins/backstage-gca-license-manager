@@ -11,6 +11,11 @@ import {
   UnknownDurationError,
 } from '../service/fulfilment';
 import type { Recheck, RequestService } from '../service/requests';
+import {
+  LOOKUP_TIME_LIMIT_MS,
+  outOfTime,
+  servingRun,
+} from '../service/servingRun';
 import { JobFailure, JobFn } from './runner';
 
 export const QUEUE_BATCH = 50;
@@ -78,6 +83,7 @@ export function createQueueJob(opts: {
     if (opts.shadowMode) {
       return { served: 0, waiting: (await waiting()).length, shadowKept: true };
     }
+    const run = servingRun();
     let served = 0;
     let buffered = 0;
     let failed = 0;
@@ -95,6 +101,8 @@ export function createQueueJob(opts: {
     /** Entries whose check failed in this run, recorded at its end if the directory answered. */
     const failedNow = new Set<number>();
     const noCode = new Set<number>();
+    /** Entries held in this run: the directory no longer confirms the account. Entry id to request id. */
+    const gone = new Map<number, number>();
     const busy = new Set<number>();
     /** Entries whose license cannot be recorded (#145): kept, and nobody waits behind them. */
     const unrecordable = new Set<number>();
@@ -137,19 +145,34 @@ export function createQueueJob(opts: {
       id: number;
       requestId: number;
     }): Promise<Recheck> => {
-      const res = await opts.requests.recheckRequest(entry.requestId);
+      const res = await opts.requests.recheckRequest(
+        entry.requestId,
+        undefined,
+        run,
+      );
       if (res.answered) {
         answered = true;
         held.clear();
       }
-      if (res.result === 'unchecked') {
+      // Every attempt is dated, so that none stays ahead of the others for good.
+      if (res.result === 'held') {
+        // Recorded already: retried with those that cannot be checked, and nobody waits behind it.
+        broken.set(entry.id, entry.requestId);
+        gone.set(entry.id, entry.requestId);
+        await tried(entry.id, new Date());
+      } else if (res.result === 'unchecked') {
         broken.set(entry.id, entry.requestId);
         failedNow.add(entry.id);
         if (!res.answered) silent++;
         await tried(entry.id, new Date());
       } else {
         broken.delete(entry.id);
-        await tried(entry.id, null);
+        await tried(
+          entry.id,
+          ['ready', 'refused', 'licensed'].includes(res.result)
+            ? null
+            : new Date(),
+        );
         if (res.result === 'ready')
           await knex('queue_entries')
             .where({ id: entry.id })
@@ -227,7 +250,10 @@ export function createQueueJob(opts: {
       )
       .slice(0, QUEUE_RETRY_BOUND);
     let stillFailing = 0;
+    // Half of the run at most: serving those behind always has the rest, however slow the look-ups are.
+    const retryUntil = run.until - LOOKUP_TIME_LIMIT_MS / 2;
     for (const e of retries) {
+      if (Date.now() >= retryUntil) break;
       if (
         stillFailing >= QUEUE_FAILED_RETRIES &&
         !answered &&
@@ -238,7 +264,10 @@ export function createQueueJob(opts: {
     }
     silent = 0;
 
-    for (let i = 0; i < QUEUE_BATCH; i++) {
+    // A request held takes no place in the batch: those behind it are served in the same run.
+    let batch = QUEUE_BATCH;
+    for (let i = 0; i < batch; i++) {
+      if (outOfTime(run)) break;
       if (!answered && silent >= QUEUE_SILENCE_LIMIT) {
         if (!(await askSomeoneElse())) break;
       }
@@ -281,6 +310,8 @@ export function createQueueJob(opts: {
       }
       const passes = rows.slice(0, at).some(e => broken.has(e.id));
       const res = await check(head);
+      if (res.result === 'held' && batch < QUEUE_BATCH + QUEUE_RETRY_BOUND)
+        batch++;
       if (res.result !== 'ready') continue;
       // Ready without a lookup: it passes a broken one only if the directory answers, for it at least.
       if (passes && !answered) {
@@ -366,7 +397,14 @@ export function createQueueJob(opts: {
       ...(recorded > 0 ? { recorded } : {}),
       ...(left !== undefined ? { waiting: left } : {}),
       // For the administrators (job_runs): request ids, never an address.
-      ...(broken.size > 0 ? { checkFailed: [...broken.values()] } : {}),
+      ...(broken.size > gone.size
+        ? {
+            checkFailed: [...broken]
+              .filter(([id]) => !gone.has(id))
+              .map(([, requestId]) => requestId),
+          }
+        : {}),
+      ...(gone.size > 0 ? { held: [...gone.values()] } : {}),
       ...(noCode.size > 0 ? { keptNoEligibilityCode: noCode.size } : {}),
     };
     if (refusedBy)

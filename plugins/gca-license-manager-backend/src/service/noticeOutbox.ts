@@ -17,6 +17,7 @@ import type { LoggerService } from '@backstage/backend-plugin-api';
 import {
   GcaEvent,
   ExternalAccountPolicy,
+  GROUPED_EVENTS,
   recogniseExternal,
   NotificationVars,
   queuePositions,
@@ -39,6 +40,15 @@ const SEND_WAIT_MS = 30 * 1000;
 /** How long a stop waits for the pass in hand. */
 export const STOP_WAIT_MS = 10 * 1000;
 const ROWS_PER_PASS = 500;
+/** What the grouped e-mail says beside an address whose license Google had given. */
+const RECORDED_ACCESS = {
+  taken: 'the access added is taken back',
+  pending:
+    'the access added could not be taken back yet, it is tried again at each run',
+  manual:
+    'the access could not be taken back: remove it by hand in the access groups',
+  none: 'no access was added for this request',
+};
 /** A delivery to try again; any other journal status is final. */
 const RETRIED = ['FAILED', 'UNREACHABLE'];
 
@@ -233,11 +243,25 @@ export class NoticeOutbox {
       }
       const queue = [...byAddress.values()];
       const worker = async () => {
-        for (let rows = queue.shift(); rows; rows = queue.shift())
+        for (let rows = queue.shift(); rows; rows = queue.shift()) {
           for (const row of rows) {
+            if (
+              GROUPED_EVENTS.includes(row.event_type) &&
+              row.audience === 'ADMIN'
+            )
+              continue;
             if (this.stopped || Date.now() >= deadline) return;
             await this.deliver(row);
           }
+          for (const event of GROUPED_EVENTS) {
+            const same = rows.filter(
+              r => r.event_type === event && r.audience === 'ADMIN',
+            );
+            if (same.length === 0) continue;
+            if (this.stopped || Date.now() >= deadline) return;
+            await this.deliverGrouped(same);
+          }
+        }
       };
       await Promise.all(Array.from({ length: SENDS_AT_ONCE }, worker));
     } catch (e) {
@@ -261,6 +285,8 @@ export class NoticeOutbox {
       .whereIn('r.status', ['QUEUED', 'BUFFERED'])
       // Not the reservations a change of order carries over.
       .whereNot('r.origin', 'MIGRATION')
+      // Held: nothing to announce until it is confirmed again.
+      .whereNull('r.held_at')
       .where('r.decided_at', '>=', this.since())
       .whereNotExists(
         knex('notification_outbox as o')
@@ -438,12 +464,62 @@ export class NoticeOutbox {
     else if (complete) await this.done(row);
   }
 
-  private async deliver(row: Row) {
+  /** The e-mails of one address of a grouped event: one e-mail, or later when the hourly bound is reached. */
+  private async deliverGrouped(rows: Row[]) {
+    const ids = rows.map(r => r.id);
+    if ((await this.sentWithinHour(rows[0])) >= ALERTS_PER_HOUR) {
+      await this.options
+        .knex('notification_outbox')
+        .whereIn('id', ids)
+        .update({ next_attempt_at: new Date(Date.now() + FIRST_RETRY_MS) });
+      return;
+    }
+    const [first, ...others] = rows;
+    if (others.length === 0) {
+      await this.deliver(first);
+      return;
+    }
+    const holders = rows.flatMap(
+      r =>
+        r.vars_json.holders ?? [
+          r.vars_json.recordedAccess
+            ? `${
+                r.vars_json.requester
+              } (license already given at Google, recorded without the group access; ${
+                RECORDED_ACCESS[r.vars_json.recordedAccess]
+              })`
+            : r.vars_json.requester!,
+        ],
+    );
+    const sent = await this.deliver({
+      ...first,
+      request_id: null,
+      vars_json: { ...first.vars_json, holders },
+    });
+    if (sent) for (const row of others) await this.done(row);
+  }
+
+  private async sentWithinHour(row: Row): Promise<number> {
+    const count = await this.options
+      .knex('notifications')
+      .where({
+        recipient: row.recipient,
+        event_type: row.event_type,
+        status: 'SENT',
+      })
+      .where('created_at', '>', new Date(Date.now() - HOUR_MS))
+      .count({ n: '*' })
+      .first();
+    return Number(count?.n ?? 0);
+  }
+
+  /** Whether the row is done: nothing is to be sent for it anymore. */
+  private async deliver(row: Row): Promise<boolean> {
     try {
-      if (!(await this.claim(row))) return;
+      if (!(await this.claim(row))) return false;
       if (await this.stale(row)) {
         await this.done(row);
-        return;
+        return true;
       }
       if (row.audience === 'ADMIN') {
         if (row.attempts > 0) {
@@ -453,13 +529,20 @@ export class NoticeOutbox {
           });
           if (complete && !emails.includes(row.recipient)) {
             await this.done(row);
-            return;
+            return true;
           }
         }
       }
-      const sending = this.send(row).catch(e =>
-        this.options.logger.error(`${row.event_type}: not sent, ${logged(e)}`),
-      );
+      let done = false;
+      const sending = this.send(row)
+        .then(finished => {
+          done = finished;
+        })
+        .catch(e =>
+          this.options.logger.error(
+            `${row.event_type}: not sent, ${logged(e)}`,
+          ),
+        );
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         sending,
@@ -468,28 +551,17 @@ export class NoticeOutbox {
         }),
       ]);
       clearTimeout(timer);
+      return done;
     } catch (e) {
       this.options.logger.error(`${row.event_type}: not sent, ${logged(e)}`);
+      return false;
     }
   }
 
-  private async send(row: Row) {
+  private async send(row: Row): Promise<boolean> {
     const vars = row.vars_json;
     const admin = row.audience === 'ADMIN';
-    let sent = 0;
-    if (admin) {
-      const count = await this.options
-        .knex('notifications')
-        .where({
-          recipient: row.recipient,
-          event_type: row.event_type,
-          status: 'SENT',
-        })
-        .where('created_at', '>', new Date(Date.now() - HOUR_MS))
-        .count({ n: '*' })
-        .first();
-      sent = Number(count?.n ?? 0);
-    }
+    const sent = admin ? await this.sentWithinHour(row) : 0;
     const status = await this.options.notifier.notify(
       row.event_type,
       {
@@ -505,6 +577,8 @@ export class NoticeOutbox {
         ? `${ALERTS_PER_HOUR} alerts of this kind already sent within an hour`
         : undefined,
     );
-    if (!RETRIED.includes(status)) await this.done(row);
+    if (RETRIED.includes(status)) return false;
+    await this.done(row);
+    return true;
   }
 }

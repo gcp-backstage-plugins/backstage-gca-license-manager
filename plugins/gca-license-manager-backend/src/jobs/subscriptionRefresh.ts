@@ -271,6 +271,11 @@ export function createSubscriptionRefreshJob(
       (await knex('buffer_entries')
         .where({ status: 'PENDING' })
         .whereNull('write_refused_at')
+        // Nor is a held one: what was given for it is not kept.
+        .whereNotIn(
+          'request_id',
+          knex('license_requests').whereNotNull('held_at').select('id'),
+        )
         .pluck('user_email')) as string[],
     );
     const reserved = await knex('license_requests')

@@ -20,7 +20,12 @@ import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca
 import { Knex } from 'knex';
 import { ProcurementClient, ProcurementError } from '../procurement/client';
 import { AccessRefusal, accessRefusal } from './accessRefusal';
-import { CredentialsError } from './credentials';
+import {
+  CredentialsError,
+  MembershipLister,
+  UNTOLD_ACCESS,
+  WHOLE_ACCESS,
+} from './credentials';
 import { errorText } from './logText';
 import type { NoticeOutbox } from './noticeOutbox';
 import { inPool, lockPool, PoolLockTimeoutError } from './pool';
@@ -178,6 +183,7 @@ interface RequestRow {
   /** Kept from the license record this request replaces. */
   access_withheld: boolean;
   credentials_at: Date | null;
+  access_added: string[] | null;
   queued_at: Date | null;
   buffered_at: Date | null;
   dir_snapshot_json: {
@@ -353,12 +359,16 @@ export class FulfilmentService {
   private async claimIn(
     db: Knex,
     requestId: number,
-    { from = FULFILLABLE, held }: SubmitOptions,
+    { from = FULFILLABLE, held, knownLicensed }: SubmitOptions,
   ): Promise<RequestRow | undefined> {
     const now = this.now();
     const rows: RequestRow[] = await db('license_requests')
       .where({ id: requestId })
       .whereIn('status', from)
+      // A held request is given nothing: only a license Google already gave is recorded.
+      .modify(q => {
+        if (!knownLicensed) void q.whereNull('held_at');
+      })
       .where(q =>
         q
           .where(w => w.where({ status: 'DRAFT', dir_outcome: 'OK' }))
@@ -474,6 +484,9 @@ export class FulfilmentService {
       // since, by the reconciliation while the request waited or by hand.
       // Shadow mode writes nothing: a grant recorded before it is left as it is.
       const grant = !withholdAccess;
+      // Kept before the write: what is about to be added is what a hold takes back.
+      if (grant && !this.options.shadowMode && !req.access_added)
+        await this.noteAccessAdded(req);
       if (grant && (!req.credentials_at || !this.options.shadowMode)) {
         await this.write(
           'gca.credentials.grant',
@@ -524,6 +537,47 @@ export class FulfilmentService {
       return this.failed(req, stage, err, opts);
     }
     return this.persist(req, current.id, provesAccess, kept);
+  }
+
+  /**
+   * The access the person does not hold yet. When it cannot be told, that is noted (`UNTOLD_ACCESS`): a hold then takes
+   * nothing back, and the reconciliation removes what a person without a license has, as for anyone.
+   */
+  private async noteAccessAdded(req: RequestRow): Promise<void> {
+    const { credentials, logger } = this.options;
+    if (credentials.id === 'none') return;
+    const email = req.user_email;
+    let added: string[] | undefined;
+    try {
+      const groups = credentials as GcaCredentialsProvider &
+        Partial<MembershipLister>;
+      if (groups.groupsWithout) added = await groups.groupsWithout(email);
+      else
+        added = (await credentials.listPrincipals()).some(
+          p => p.email === email,
+        )
+          ? []
+          : [WHOLE_ACCESS];
+    } catch (err) {
+      logger.warn(`access groups not read before a grant: ${errorText(err)}`);
+    }
+    added ??= [UNTOLD_ACCESS];
+    req.access_added = added;
+    await this.knex('license_requests')
+      .where({ id: Number(req.id) })
+      .update({ access_added: added });
+  }
+
+  /** The licensed users of the current order, read once for a whole run. */
+  async licensedOn(
+    order: string,
+    api: 'ADMIN' | 'UX' | 'JOB',
+  ): Promise<Set<string>> {
+    const users = await this.options.procurement.enumerateLicensedUsers(
+      order,
+      api,
+    );
+    return new Set(users.map(u => u.email));
   }
 
   /**

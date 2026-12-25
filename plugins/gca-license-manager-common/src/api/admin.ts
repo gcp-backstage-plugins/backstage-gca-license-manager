@@ -303,6 +303,7 @@ export const ENTRIES_PAGE_MAX = 200;
 /** Why a waiting request has not been served. */
 export const WAITING_FOR = [
   'seat',
+  'account-gone',
   'check-failed',
   'not-in-catalog',
   'no-code',
@@ -416,6 +417,7 @@ export type BufferExportQuery = z.infer<typeof bufferExportSchema>;
 
 /** What a delayed request waits for: the next run of `buffer-retry`, unless something stops it. */
 export type DelayedFor =
+  | 'account-gone'
   | 'next-retry'
   | 'google-refused'
   | 'not-in-catalog'
