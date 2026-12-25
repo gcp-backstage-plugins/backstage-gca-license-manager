@@ -120,7 +120,7 @@ export interface Recheck {
     | 'unrecorded'
     | 'unasked';
   /** With `licensed`. */
-  recorded?: { withheld?: Withheld; accessPending?: boolean };
+  recorded?: { withheld?: Withheld };
   /** With `unrecorded`. */
   why?: string;
   /** A directory lookup was answered during this check. */
@@ -187,6 +187,8 @@ interface Assessment {
 
 /** What a person who leaves the list is told when the closing did not give them the access. */
 function toldWithheld({ why, held }: Withheld): string {
+  if (held === 'unmanaged')
+    return ' Your eligibility could not be confirmed. Contact an administrator.';
   if (held === 'yes')
     return ' Your eligibility could not be confirmed: the project access you already have is unchanged. Contact an administrator.';
   if (why === 'unanswered')
@@ -1050,12 +1052,7 @@ export class RequestService {
       return kept('unrecorded', { why: done.why });
     if (done.kind === 'recorded') {
       await this.afterFulfilment(email, done.result, {});
-      return kept('licensed', {
-        recorded: {
-          withheld: done.withheld,
-          accessPending: done.result.accessPending,
-        },
-      });
+      return kept('licensed', { recorded: { withheld: done.withheld } });
     }
     await this.options.notifier.notify(
       'requestRejected',
@@ -1298,7 +1295,8 @@ export class RequestService {
   /**
    * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
    * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
-   * writes nothing. `unanswered`: the lookup got no answer, it may be asked again; every other doubt is `refused`.
+   * writes nothing. `unanswered`: the check could not be made (no answer from the directory, a rule that threw, no
+   * eligibility code allowed yet) and may be made again; every other doubt is `refused`.
    */
   async accessAnswer(
     requestId: number,
@@ -1325,14 +1323,24 @@ export class RequestService {
             )
           : checked.outcome === 'OK';
       if (confirmed) return 'confirmed';
-      return silent ? 'unanswered' : 'refused';
+      if (silent) return 'unanswered';
+      // With no code allowed yet, a person the directory has and does not name inactive has not been judged.
+      const unjudged =
+        !!checked.account &&
+        !departure(
+          checked.account,
+          this.directorySource,
+          this.policy.eligibility.allowedAccountStatuses,
+        ) &&
+        !(await this.allowedCodes().first());
+      return unjudged ? 'unanswered' : 'refused';
     } catch (e) {
       this.options.logger.warn(
         `request ${requestId}: the access is not confirmed, the check threw ${
           (e as Error)?.name
         }`,
       );
-      return 'refused';
+      return 'unanswered';
     }
   }
 
@@ -1705,9 +1713,7 @@ export class RequestService {
         done.result.accessPending
           ? ' Your access to the projects could not be given yet: it follows.'
           : ''
-      }${
-        done.withheld ? toldWithheld(done.withheld) : ''
-      }`,
+      }${done.withheld ? toldWithheld(done.withheld) : ''}`,
     };
   }
 

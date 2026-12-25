@@ -21,7 +21,6 @@ import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { toCsv } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { Knex } from 'knex';
 import {
-  ACCESS_PENDING,
   BEING_PROCESSED,
   closeEntry,
   EntryDeps,
@@ -145,14 +144,13 @@ export class DelayedService {
       };
     }
     if (check.result === 'licensed') {
-      void notices.kick();
       this.deps.onSeatFreed();
-      const { withheld, accessPending } = check.recorded ?? {};
+      const { withheld } = check.recorded ?? {};
       return {
         outcome: 'ASSIGNED',
         message: `The directory check now refuses this request, but Google had already given this license: it is now recorded, and nothing was closed.${
-          accessPending ? ACCESS_PENDING : ''
-        }${withheld ? withheldSentence(withheld) : ''}`,
+          withheld ? withheldSentence(withheld) : ''
+        }`,
       };
     }
     if (check.result !== 'ready') {

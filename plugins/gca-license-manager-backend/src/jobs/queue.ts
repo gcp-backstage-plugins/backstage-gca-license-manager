@@ -302,7 +302,6 @@ export function createQueueJob(opts: {
         // Held by another action, such as an administrator's removal: passed over, the next run looks again (#145).
         if (e instanceof RequestClaimError) {
           busy.add(head.id);
-          if (suspect === head.id) suspect = undefined;
           continue;
         }
         if (e instanceof UnknownDurationError) {

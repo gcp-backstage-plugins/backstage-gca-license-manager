@@ -49,6 +49,12 @@ export type ApprovalsListQuery = Partial<
   Pick<ApprovalsQuery, 'limit' | 'offset'>;
 
 /** @public */
+export type ApprovalsExportFilters = Omit<
+  ApprovalsListQuery,
+  'limit' | 'offset'
+>;
+
+/** @public */
 export type QueueListQuery = QueueExportQuery &
   Pick<QueueQuery, 'limit' | 'offset'>;
 
@@ -76,8 +82,12 @@ export interface GcaLicenseManagerApi {
     description: string;
   }): Promise<AddCodesResult>;
   removeCodes(codes: string[]): Promise<RemoveCodesResult>;
+  /** Where the CSV file of the codes is, for a download with the user's credentials. */
+  codesExportUrl(): Promise<string>;
   /** A page of the escalated requests waiting for a decision. */
   listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage>;
+  /** Where the CSV file of the waiting requests is, with the filters and the order of the list. */
+  approvalsExportUrl(filters: ApprovalsExportFilters): Promise<string>;
   getApproval(id: number): Promise<ApprovalDetail>;
   approveRequest(id: number, body: ApproveBody): Promise<ApprovalResult>;
   rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail>;
@@ -209,6 +219,14 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
 
   removeWaiting(id: number, body: CloseBody): Promise<CloseResult> {
     return this.post(`/v1/admin/queue/${id}/remove`, body);
+  }
+
+  async codesExportUrl(): Promise<string> {
+    return `${await this.baseUrl()}/v1/admin/allowlist.csv`;
+  }
+
+  async approvalsExportUrl(filters: ApprovalsExportFilters): Promise<string> {
+    return `${await this.baseUrl()}/v1/admin/approvals.csv${search(filters)}`;
   }
 
   async waitingExportUrl(filters: QueueExportQuery): Promise<string> {

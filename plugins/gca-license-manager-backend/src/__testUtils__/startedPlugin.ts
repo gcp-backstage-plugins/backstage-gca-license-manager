@@ -154,6 +154,8 @@ export function fakeDirectory(id = 'hr-system') {
     /** E-mails whose lookup always errors, the directory answering for the others. */
     broken: new Set<string>(),
     lookups: [] as string[],
+    /** Runs once a lookup is asked, before it is answered. */
+    onLookup: undefined as undefined | ((email: string) => Promise<unknown>),
     /** E-mails the directory does not know. */
     gone: new Set<string>(),
     /** Attributes added to every account. */
@@ -165,6 +167,7 @@ export function fakeDirectory(id = 'hr-system') {
   };
   const provider = directoryFromLookup(id, async email => {
     state.lookups.push(email);
+    await state.onLookup?.(email);
     if (state.down || state.broken.has(email))
       throw new Error('directory HTTP 503');
     if (state.gone.has(email)) return undefined;

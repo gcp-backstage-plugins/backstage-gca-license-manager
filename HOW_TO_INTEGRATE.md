@@ -273,8 +273,8 @@ permissions (no resource type, no conditional rule), registered through the
 | --- | --- | --- | --- |
 | `gca.license.self.read` | `read` | user | The _My License_ page: own status, license and history |
 | `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
-| `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
-| `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
+| `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, export, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
+| `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration, its CSV export included |
 | `gca.admin.queue.manage` | `update` | license administrator | The _Waiting list_ and _Delayed requests_ views of the administration: read, export, remove, abandon, and retry (which assigns a license) |
 | `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.deviations.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
@@ -635,6 +635,9 @@ curl -X POST "$BACKEND_URL/api/gca-license-manager/v1/admin/allowlist" \
   directory had checked are checked again. The answer counts, for each removed code and without naming anyone, the
   active licenses and the waiting and delayed requests (`activeLicenses`, `waitingRequests`); it does not count the
   validated ones.
+- `GET .../v1/admin/allowlist.csv` (button *Export CSV* of the view) gives every code as a CSV file, separated by `,`
+  or with `delimiter=;` (URL-encoded `%3B`); any other parameter or value answers `400`. Each export is audited
+  (`allowlist.export`, with the number of rows) and the file holds the codes in full.
 - Every change is recorded in the audit log (`gca_audit_log`: `allowlist.add` with its description,
   `allowlist.remove`), with the code in full. Whoever can read that table reads the codes: keep database access to the
   operators of the plugin. No route of the plugin shows it yet; the audit view to come needs `gca.admin.audit.read`,
@@ -685,6 +688,11 @@ or inactive.
   `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
+- `GET .../v1/admin/approvals.csv` takes the same filters and order (no `limit` or `offset`) and gives every matching
+  row as a CSV file, separated by `,` or with `delimiter=;`; the view's *Export CSV* button uses the filters applied.
+  Cells that a spreadsheet would run as a formula are prefixed with `'`. The file holds e-mail addresses and what the
+  requesters wrote. Each export is audited (`request.export`: number of rows and filters, of a search only that there
+  was one).
 - `GET .../v1/admin/approvals/<id>` adds the earlier requests of the same user.
 - Each request has `expiresAt`, from when the `buffer-retry` job closes it as expired; `null` when no date can be given
   (no expiry, shadow mode, the job has not run live yet, or the delay was shortened since its last run) and once
@@ -799,10 +807,12 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   directory, asked then, confirms the person (after an approved escalation: still knows them and does not name them
   inactive). Else the license is recorded without it: the answer and the audit row say so, and say whether the person
   already holds the access, which they then keep (nothing takes it from a license holder: remove it by hand if needed).
-  When the directory **did not answer**, `subscription-refresh` asks again (at most 20 people a run, the least recently
+  When the check **could not be made** (no answer from the directory, an eligibility rule that threw, no eligibility
+  code allowed yet), `subscription-refresh` asks again (at most 20 people a run, the least recently
   asked first, none after five in a row without an answer) and gives the access once they are confirmed (audit
-  `license.access.confirmed`). When it **answered** (unknown, inactive, no status, or refused by a check), the access
-  stays withheld until a renewal of theirs is accepted or approved, or an administrator adds it to the group by hand.
+  `license.access.confirmed`). When the directory **answered** (unknown, inactive, no status, or refused by a check),
+  the access stays withheld until a renewal of theirs is accepted or approved, or an administrator adds it to the group
+  by hand.
   An order switch keeps the state of the record it replaces: the request it makes for a license that does not fit
   carries `access_withheld`, and the directory is asked again before the access is given. A replica of an earlier
   version does not read it in its `queue` and `buffer-retry` jobs either: stop the earlier replicas before an order
@@ -872,6 +882,8 @@ checked again too). Unless an administrator approved the request:
   told. If the directory does not answer, it keeps its place and is tried again. A request kept this way, or for want of a code, holds
   no reserved seat meanwhile (a retry takes one again); only a waiting one keeps it, when Google already licenses the
   user or cannot be asked.
+  A delayed request that is kept because Google cannot say whether it already gave the license, or because that license
+  cannot be recorded, keeps its reserved seat.
 
 A waiting request that cannot be checked (the lookup of that account errors, it has no status, or an eligibility rule
 throws), while the directory answers for someone else, keeps its place and no longer holds the others back, new

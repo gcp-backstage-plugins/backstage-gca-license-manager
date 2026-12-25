@@ -114,20 +114,21 @@ describeWithDatabase(
     });
 
     it.each([
-      ['still knows', false],
-      ['does not know', true],
+      ['still knows', false, () => {}],
+      ['does not know', true, (p: Plugin) => p.directory.gone.add(OTHER)],
+      ['names inactive', true, (p: Plugin) => p.directory.inactive.add(OTHER)],
     ])(
       'after an approved escalation, of a person the directory %s: withheld %s',
-      async (_, gone) => {
+      async (_, withheld, answer) => {
         const plugin = await start();
         const { entryId } = await licensedUnknown(plugin, 'queue');
         await db
           .knex('license_requests')
           .update({ decision: 'APPROVED', decision_by: ME });
         plugin.directory.noCode.add(OTHER);
-        if (gone) plugin.directory.gone.add(OTHER);
+        answer(plugin);
         await close(plugin, 'Remove', entryId);
-        expect(await license()).toMatchObject({ access_withheld: gone });
+        expect(await license()).toMatchObject({ access_withheld: withheld });
       },
     );
 
@@ -295,6 +296,251 @@ describeWithDatabase(
       plugin.directory.lookups.length = 0;
       await plugin.run('subscription-refresh');
       expect(asked()).toHaveLength(20);
+    });
+
+    /** OTHER's license is recorded without its access, the directory not answering. */
+    async function unanswered() {
+      const plugin = await start();
+      const { entryId } = await licensedUnknown(plugin, 'queue');
+      plugin.directory.down = true;
+      await close(plugin, 'Remove', entryId);
+      plugin.directory.down = false;
+      return plugin;
+    }
+    /** Runs `during` once, while the refresh waits for the directory about OTHER. */
+    function duringLookup(plugin: Plugin, during: () => Promise<void>) {
+      plugin.directory.onLookup = async email => {
+        if (email !== OTHER) return;
+        plugin.directory.onLookup = undefined;
+        await during();
+      };
+    }
+
+    it('keeps a renewal accepted while the directory was asked', async () => {
+      const plugin = await unanswered();
+      await db
+        .knex('license_assignments')
+        .update({ expires_at: new Date(Date.now() + DAY) });
+      duringLookup(plugin, async () => {
+        answered(await plugin.post('/me/renew', OTHER).send({}));
+        // The answer the refresh then gets.
+        plugin.directory.noCode.add(OTHER);
+      });
+      await refresh(plugin);
+      expect(await license()).toMatchObject({ access_withheld: false });
+    });
+
+    it('writes nothing on a license that ended while the directory was asked', async () => {
+      const plugin = await unanswered();
+      duringLookup(plugin, async () => {
+        await db
+          .knex('license_assignments')
+          .update({ ended_at: new Date(), end_reason: 'EXPIRED' });
+      });
+      await refresh(plugin);
+      expect(await db.knex('license_assignments').first()).toMatchObject({
+        access_withheld: true,
+        access_asked_at: null,
+      });
+      expect(await plugin.audits('license.access.confirmed')).toEqual([]);
+    });
+
+    it('opens no deviation for a license given while the directory is asked', async () => {
+      const plugin = await unanswered();
+      const order = plugin.order();
+      duringLookup(plugin, async () => {
+        plugin.google.licensed.add('new.person@example.com');
+        await db.knex('license_assignments').insert({
+          user_email: 'new.person@example.com',
+          subscription_id: order,
+          source: 'AUTO',
+          duration_code: '1M',
+          assigned_at: new Date(),
+          expires_at: new Date(Date.now() + 30 * DAY),
+        });
+      });
+      await refresh(plugin);
+      expect(await db.knex('deviations').whereNull('resolved_at')).toEqual([]);
+    });
+
+    it('asks again when no eligibility code is allowed at the closing', async () => {
+      const plugin = await start();
+      const { entryId } = await licensedUnknown(plugin, 'queue');
+      await db.knex('allowed_eligibility_codes').del();
+      await close(plugin, 'Remove', entryId);
+      expect(await license()).toMatchObject({
+        access_withheld: true,
+        access_unanswered: true,
+      });
+      await db
+        .knex('allowed_eligibility_codes')
+        .insert({ code: 'eng1', added_by: ME });
+      await refresh(plugin);
+      expect(await members(plugin)).toContain(OTHER);
+    });
+
+    it('does not ask again about an absent person while no code is allowed', async () => {
+      const plugin = await start();
+      const { entryId } = await licensedUnknown(plugin, 'queue');
+      await db.knex('allowed_eligibility_codes').del();
+      plugin.directory.gone.add(OTHER);
+      await close(plugin, 'Remove', entryId);
+      expect(await license()).toMatchObject({ access_unanswered: false });
+    });
+
+    it('asks again when an eligibility rule throws at the closing', async () => {
+      let broken = false;
+      const plugin = await startWithWaiting(db.knex, {
+        rules: [
+          {
+            id: 'sometimes',
+            order: 100,
+            evaluate: async () => {
+              if (broken) throw new Error('rule backend down');
+              return { eligible: true };
+            },
+          },
+        ],
+      });
+      started.push(plugin);
+      const { entryId } = await licensedUnknown(plugin, 'queue');
+      broken = true;
+      await close(plugin, 'Remove', entryId);
+      expect(await license()).toMatchObject({
+        access_withheld: true,
+        access_unanswered: true,
+      });
+      broken = false;
+      await refresh(plugin);
+      expect(await members(plugin)).toContain(OTHER);
+    });
+
+    it.each([
+      ['refused', (p: Plugin) => p.directory.noCode.add(OTHER)],
+      ['not answered', (p: Plugin) => (p.directory.down = true)],
+    ])(
+      'promises no access the plugin does not manage (%s)',
+      async (_, answer) => {
+        const plugin = await startWithWaiting(db.knex, { credentials: 'none' });
+        started.push(plugin);
+        plugin.google.seats = 0;
+        const { entryId } = await plugin.queue();
+        plugin.google.licensed.add(OTHER);
+        answer(plugin);
+        const res = await close(plugin, 'Remove', entryId);
+        expect(res.body.outcome).toBe('LICENSED');
+        expect(res.body.message).not.toMatch(
+          /group access was|access .*not given|gives it/,
+        );
+        expect(res.body.message).toMatch(/check this account/i);
+      },
+    );
+
+    it.each([
+      ['refused', 'no', (p: Plugin) => p.directory.noCode.add(OTHER)],
+      ['unanswered', 'no', (p: Plugin) => (p.directory.down = true)],
+    ])(
+      'writes in the audit entry why the access was withheld (%s)',
+      async (directory, accessAlreadyHeld, answer) => {
+        const plugin = await start();
+        const { entryId } = await licensedUnknown(plugin, 'queue');
+        answer(plugin);
+        await close(plugin, 'Remove', entryId);
+        const [audit] = await plugin.audits('queue.remove');
+        expect(audit.details_json).toMatchObject({
+          directory,
+          accessAlreadyHeld,
+        });
+      },
+    );
+
+    it.each([
+      [
+        'whose eligibility could not be checked',
+        /checked again automatically/,
+        (p: Plugin) => (p.directory.down = true),
+      ],
+      [
+        'whose groups cannot be read',
+        /this did not give you access/,
+        (p: Plugin) => {
+          p.directory.noCode.add(OTHER);
+          jest
+            .spyOn(p.groups, 'listMembers')
+            .mockRejectedValue(new Error('groups HTTP 503'));
+        },
+      ],
+    ])('tells a person who leaves %s', async (_, told, answer) => {
+      const plugin = await start();
+      await licensedUnknown(plugin, 'queue');
+      answer(plugin);
+      const res = await plugin.del('/me/queue', OTHER);
+      expect(res.body.message).toMatch(told);
+    });
+
+    it('promises nothing to a person who leaves where no access is managed', async () => {
+      const plugin = await startWithWaiting(db.knex, { credentials: 'none' });
+      started.push(plugin);
+      plugin.google.seats = 0;
+      await plugin.queue();
+      plugin.google.licensed.add(OTHER);
+      plugin.directory.down = true;
+      const res = await plugin.del('/me/queue', OTHER);
+      expect(res.body.outcome).toBe('ASSIGNED');
+      expect(res.body.message).not.toMatch(/access/i);
+      expect(res.body.message).toMatch(/Contact an administrator/);
+    });
+
+    /** Licenses recorded as not answered about, the first of `emails` asked first. */
+    async function withheldFor(plugin: Plugin, emails: string[]) {
+      for (const email of emails) {
+        const [{ id }] = await db
+          .knex('license_requests')
+          .insert({
+            user_email: email,
+            status: 'ASSIGNED',
+            duration_code: '1M',
+            dir_outcome: 'OK',
+          })
+          .returning('id');
+        await db.knex('license_assignments').insert({
+          user_email: email,
+          subscription_id: plugin.order(),
+          request_id: id,
+          source: 'AUTO',
+          duration_code: '1M',
+          assigned_at: new Date(),
+          expires_at: new Date(Date.now() + 30 * DAY),
+          access_withheld: true,
+          access_unanswered: true,
+        });
+        plugin.google.licensed.add(email);
+      }
+    }
+    const emails = Array.from({ length: 12 }, (_, i) => `q${i}@example.com`);
+
+    it('counts only the lookups without an answer that follow each other', async () => {
+      const plugin = await start();
+      await withheldFor(plugin, emails);
+      plugin.google.seats = 20;
+      for (let i = 0; i < 10; i += 2) plugin.directory.broken.add(emails[i]);
+      plugin.directory.lookups.length = 0;
+      await plugin.run('subscription-refresh');
+      expect(
+        plugin.directory.lookups.filter(e => emails.includes(e)),
+      ).toHaveLength(12);
+    });
+
+    it('asks nothing in shadow mode', async () => {
+      const plugin = await startWithWaiting(db.knex, { shadow: true });
+      started.push(plugin);
+      await plugin.run('subscription-refresh');
+      await withheldFor(plugin, emails.slice(0, 1));
+      await plugin.run('subscription-refresh');
+      expect(plugin.directory.lookups).not.toContain(emails[0]);
+      expect(await db.knex('license_assignments').first()).toMatchObject({
+        access_asked_at: null,
+      });
     });
   },
 );

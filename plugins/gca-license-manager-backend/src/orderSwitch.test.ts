@@ -940,7 +940,7 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
 
     it('does not count a license given without the group write as proof of access', async () => {
       const s = await replaced();
-      // Behind OTHER, someone who can be served: every group write is refused.
+      // Ahead of OTHER, someone who can be served: every group write is refused.
       const at = new Date(Date.now() + 1000);
       const [{ id }] = await db
         .knex('license_requests')
@@ -957,6 +957,7 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
         request_id: id,
         user_email: 'next.person@example.com',
         enqueued_at: at,
+        priority: 20,
       });
       s.hooks.refuseAdd = true;
       for (let i = 0; i < 4; i++) {
@@ -965,6 +966,10 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       }
       expect(await s.records(OTHER)).toMatchObject([{ access_withheld: true }]);
       expect(await db.knex('access_refusals')).not.toEqual([]);
+      // Nothing shows that the refusal is about this person.
+      expect(
+        await db.knex('queue_entries').where({ request_id: id }).first(),
+      ).toMatchObject({ status: 'WAITING', refusal_proven_at: null });
       expect(
         await db.knex('license_requests').where({ id }).first(),
       ).toMatchObject({ status: 'QUEUED' });

@@ -87,8 +87,10 @@ export async function openEntry(knex: Knex, kind: EntryKind, id: number) {
 export function withheldSentence({ why, held }: Withheld): string {
   const cause =
     why === 'unanswered'
-      ? 'the directory did not answer'
+      ? 'this account could not be checked (no answer from the directory or an eligibility rule, or no eligibility code is allowed yet)'
       : 'the directory does not confirm this account (unknown or refused)';
+  if (held === 'unmanaged')
+    return ` The plugin manages no group access (credentials.mode: none), and ${cause}: check this account.`;
   const next =
     why === 'unanswered'
       ? ' The subscription refresh asks again and gives it once the directory confirms this account.'
@@ -99,7 +101,7 @@ export function withheldSentence({ why, held }: Withheld): string {
     return ` Their group access was not given here, as ${cause}; whether they already hold it could not be read: check the groups.${next}`;
   return ` Their group access was not given: ${cause}.${next}`;
 }
-export const ACCESS_PENDING =
+const ACCESS_PENDING =
   ' The project access could not be given yet: the next subscription refresh gives it.';
 
 export async function closeEntry(
