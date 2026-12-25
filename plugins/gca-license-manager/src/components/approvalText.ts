@@ -70,7 +70,7 @@ export function renewalNote(r: ApprovalRequest): string | undefined {
       ? `This was a renewal: the license now ends on ${day(end)}.`
       : 'This was a renewal of a license that has ended.';
   if (!end)
-    return 'This is a renewal, and the license it asked to extend has ended meanwhile: a new request replaces this one, and approving this one is refused.';
+    return 'This is a renewal, and the license it asked to extend has ended meanwhile: approving this one is refused.';
   if (r.renewal.renewedSince && !ranOut(end))
     return `This is a renewal, and the license was renewed since this was asked for: it runs out on ${day(
       end,

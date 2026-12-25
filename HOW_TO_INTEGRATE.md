@@ -917,15 +917,20 @@ training is not attested again.
   is as for any escalation.
 - An approval answers `409`, and nothing is decided, when the license was renewed since the renewal was asked for (a
   replica of the previous version during an upgrade): reject the request.
-- The license ends or is removed before an administrator answers: the renewal is closed as expired (audit
-  `request.expire`) and one new request takes its place, with the same justification and the same escalation delay.
-  It keeps a place at the end of the waiting list as of the day the license ended, and is never given a license without
+- The license ends (planned end, inactivity) before an administrator answers: the renewal is closed as expired (audit
+  `request.expire`) and one new request takes its place, with the same justification. Administrators have the whole
+  `policy.escalationTimeoutDays` again to decide on it, from the moment it is created (at the upgrade included). It
+  keeps a place at the end of the waiting list as of the day the license ended, and is never given a license without
   an approval, even when a seat is free; nobody waits behind it until then. Approved, it is served at that place;
   rejected or expired, nothing is left. It shows in the _Waiting list_ once approved. The holder reads it on
-  _My License_ and gets one e-mail, a `removedExpired` (or `removedUnused`) one, instead of the usual removal e-mail.
-  The end is read from the plugin's record of the license: while that record is there, whatever Google says, the
-  renewal waits. The replacement is made by the `purge` run that removes the license, by an approval attempted on the
-  old request (`409`, `details.reason: license-ended`), and at the latest by the `buffer-retry` job.
+  _My License_ and gets one e-mail, a `removedExpired` (or `removedUnused`) one, instead of the usual removal e-mail,
+  with the day before which an administrator has to agree. An alert to the administrators not sent yet is replaced by
+  one about the new request; none is sent again.
+- An administrator removes the license (`end_reason` `ADMIN_REMOVAL`) while the renewal waits: the renewal is closed
+  (audit `request.close`), no request replaces it, and the holder gets one `removedAdmin` e-mail that says so.
+- The end is read from the plugin's record of the license: while that record is there, whatever Google says, the
+  renewal waits. It is closed by the `purge` run that removes the license, by an approval attempted on it (`409`,
+  `details.reason: license-ended`), and at the latest by the `buffer-retry` job.
 - When an order switch cannot seat the holder, the escalation is closed instead: the holder is already in the waiting
   list for a new license of a full period, and the e-mail that says so tells them their renewal request is closed.
 - The lists and the detail of the administrators mark these requests: `renewal.licenseEndsAt` is until when the

@@ -159,7 +159,7 @@ export class ApprovalsService {
     private readonly options: {
       knex: Knex;
       config: GcaConfig;
-      notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
+      notices: Pick<NoticeOutbox, 'toRequester' | 'escalated' | 'kick'>;
       fulfilment: Pick<FulfilmentService, 'submit'>;
       requests: Pick<RequestService, 'afterFulfilment' | 'recheckRequest'>;
       directory: GcaDirectoryProvider;
@@ -355,6 +355,9 @@ export class ApprovalsService {
       await requeueEndedRenewals({
         knex,
         notices: this.options.notices,
+        decisionDays: config.shadowMode
+          ? 0
+          : config.policy.escalationTimeoutDays,
         now: this.options.now,
       }).catch(e => {
         if (!(e instanceof PoolLockTimeoutError)) throw e;
@@ -363,8 +366,11 @@ export class ApprovalsService {
           'Many requests are being processed: nothing was decided, approve again in a minute.',
         );
       });
+      const now = await knex(TABLE).where({ id }).first('status');
       throw conflict(
-        'the license of this renewal has ended: decide the request that replaced it',
+        now?.status === 'ABANDONED'
+          ? 'the license of this renewal was removed: the request is closed'
+          : 'the license of this renewal has ended: decide the request that replaced it',
         { reason: 'license-ended' },
       );
     }

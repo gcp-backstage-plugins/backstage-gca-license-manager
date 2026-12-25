@@ -2,8 +2,9 @@
 
 - When a license ends before an administrator has answered its escalated renewal, the renewal is closed and one new
   request takes its place: it keeps a place at the end of the waiting list as of that day, and is never served without
-  an approval. The holder gets one e-mail about it and reads it on _My License_
-  ([Renewals](HOW_TO_INTEGRATE.md#renewals)) (#95).
+  an approval, with the whole escalation delay again. The holder gets one e-mail about it and reads it on
+  _My License_ ([Renewals](HOW_TO_INTEGRATE.md#renewals)) (#95).
+- When an administrator removes a license while its renewal waits, the renewal is closed and the holder told (#95).
 
 ### To do when you upgrade
 

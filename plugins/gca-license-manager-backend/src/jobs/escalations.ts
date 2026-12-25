@@ -27,7 +27,7 @@ const BATCH = 500;
 
 export interface EscalationStepOptions {
   knex: Knex;
-  notices: Pick<NoticeOutbox, 'toRequester' | 'kick'>;
+  notices: Pick<NoticeOutbox, 'toRequester' | 'escalated' | 'kick'>;
   approvals: Pick<ApprovalsService, 'resume'>;
   logger: LoggerService;
   shadowMode: boolean;
@@ -91,7 +91,10 @@ export function createEscalationStep(opts: EscalationStepOptions) {
   /** `refusedBy`: the resumption met a refusal of the plugin's own access. */
   return async (run?: ServingRun) => {
     // First: a renewal whose license ended is not expired as a renewal.
-    const replaced = await requeueEndedRenewals(opts);
+    const replaced = await requeueEndedRenewals({
+      ...opts,
+      decisionDays: opts.shadowMode ? 0 : opts.timeoutDays,
+    });
     const { resumed, refusedBy } = await opts.approvals.resume(run);
     const at = now();
     const before = await cutoff(at);

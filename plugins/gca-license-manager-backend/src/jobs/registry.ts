@@ -126,8 +126,14 @@ export function registerGcaJobs(opts: {
         await requeueEndedRenewals({
           knex,
           notices: services.adminAlerts,
+          decisionDays: config.shadowMode
+            ? 0
+            : config.policy.escalationTimeoutDays,
           logger,
-        });
+        }).catch(e =>
+          // The removal notices still go out; the next buffer-retry run tries again.
+          logger.error(`ended renewals not replaced: ${(e as Error).message}`),
+        );
         return replacedRenewals(knex, emails);
       },
       unusedDays: config.policy.unusedDays,

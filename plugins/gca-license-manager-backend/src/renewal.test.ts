@@ -703,7 +703,7 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
         renewal_of: null,
         license_ended_at: at,
         escalation_reason: WHY.reason,
-        escalated_at: (await row(old)).escalated_at,
+        escalated_at: (await row(id)).created_at,
         form_answers_json: { team: 'Blue' },
       });
       expect(await entries()).toEqual([]);
@@ -881,6 +881,255 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
         'removedExpired',
       ]);
     });
+
+    const failReplacing = () =>
+      db.knex.raw(`
+        CREATE FUNCTION no_replace() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.license_ended_at IS NOT NULL THEN RAISE 'not now'; END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER no_replace BEFORE INSERT ON license_requests
+          FOR EACH ROW EXECUTE FUNCTION no_replace();`);
+    const events = async (plugin: Plugin, to = OTHER) =>
+      (await mails(plugin, to)).map(m => m.event);
+
+    it.each([
+      ['just ended', 0],
+      ['ended long before the upgrade', 400],
+    ])(
+      'gives the new request the full delay and names the day (%s)',
+      async (_, daysAgo) => {
+        const { plugin } = await holding();
+        const old = await waiting(plugin);
+        await job(plugin, 'buffer-retry');
+        await db
+          .knex('escalation_expiry')
+          .update({ active_since: new Date(Date.now() - 500 * DAY) });
+        await db
+          .knex('license_requests')
+          .where({ id: old })
+          .update({ escalated_at: new Date(Date.now() - 450 * DAY) });
+        await ended(plugin);
+        await db
+          .knex('license_assignments')
+          .where({ user_email: OTHER })
+          .update({ ended_at: new Date(Date.now() - daysAgo * DAY) });
+        plugin.state.sent.length = 0;
+        const from = Date.now();
+        await job(plugin, 'buffer-retry');
+        await job(plugin, 'buffer-retry');
+
+        const [, , next] = await requests();
+        expect(next.status).toBe('PENDING_ADMIN');
+        expect(next.escalated_at.getTime()).toBeGreaterThanOrEqual(from);
+        const list = await plugin.get('/admin/approvals', ME);
+        const until: string = list.body.items[0].expiresAt;
+        expect(Date.parse(until)).toBeGreaterThan(from);
+        const [told, ...others] = await mails(plugin);
+        expect(others).toEqual([]);
+        expect(told.text).toContain(
+          `agree before ${until.slice(0, 10)}, or the request expires`,
+        );
+        expect(told.text).not.toContain('nothing to submit');
+      },
+    );
+
+    it('names no day when requests never expire', async () => {
+      const { plugin } = await holding({
+        policy: { questions: QUESTIONS, escalationTimeoutDays: 0 },
+      });
+      await waiting(plugin);
+      await ended(plugin);
+      plugin.state.sent.length = 0;
+      await job(plugin, 'buffer-retry');
+      const [told] = await mails(plugin);
+      expect(told.text).toContain('has to agree before a license');
+      expect(told.text).not.toContain('expires');
+    });
+
+    it('removed by an administrator, closes the renewal and replaces nothing', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await db.knex('license_assignments').where({ user_email: OTHER }).update({
+        ended_at: new Date(),
+        end_reason: 'ADMIN_REMOVAL',
+        ended_by: ADMIN,
+      });
+      plugin.google.licensed.delete(OTHER);
+      plugin.state.sent.length = 0;
+      await job(plugin, 'buffer-retry');
+      await job(plugin, 'buffer-retry');
+
+      expect(await requests()).toHaveLength(2);
+      expect(await row(old)).toMatchObject({
+        status: 'ABANDONED',
+        closed_by: ADMIN,
+      });
+      expect(await events(plugin)).toEqual(['removedAdmin']);
+      expect((await mails(plugin))[0].text).toContain(
+        'renewal request is closed',
+      );
+      expect((await mine(plugin)).lastFailure).toContain('removed');
+      expect((await plugin.get('/admin/approvals', ME)).body.total).toBe(0);
+      const res = await plugin.approve(old);
+      expect(res.status).toBe(409);
+      expect(await license()).toBeUndefined();
+    });
+
+    it('removed by an administrator, an approval at that moment closes it too', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await ended(plugin);
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({ end_reason: 'ADMIN_REMOVAL', ended_by: ADMIN });
+      const res = await plugin.approve(old);
+      expect(res.status).toBe(409);
+      expect(res.body.error.message).toContain('the request is closed');
+      expect(await requests()).toHaveLength(2);
+    });
+
+    it('rejected at the moment of the end, is replaced by nothing', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await ended(plugin);
+      plugin.state.sent.length = 0;
+      expect((await plugin.reject(old)).status).toBe(200);
+      await job(plugin, 'buffer-retry');
+      expect(await requests()).toHaveLength(2);
+      expect(await events(plugin)).toEqual(['requestRejected']);
+    });
+
+    it('approved, then held, keeps the place of the end', async () => {
+      const { plugin, id } = await lapsed();
+      // Approved, and not processed yet: the approval resumes, and the directory holds it then.
+      await db
+        .knex('license_requests')
+        .where({ id })
+        .update({
+          decision: 'APPROVED',
+          decided_at: new Date(Date.now() + DAY),
+          decision_by: ADMIN,
+        });
+      plugin.directory.gone.add(OTHER);
+      await job(plugin, 'buffer-retry');
+      expect(await row(id)).toMatchObject({ status: 'QUEUED' });
+      expect((await row(id)).held_at).not.toBeNull();
+      plugin.directory.gone.clear();
+      plugin.google.seats = 0;
+      await job(plugin, 'queue');
+      expect((await row(id)).held_at).toBeNull();
+      expect((await entries())[0].enqueued_at).toEqual(await endedAt());
+    });
+
+    it('replaces the alert the administrators have not received yet', async () => {
+      const { plugin } = await holding();
+      plugin.state.mailDown = true;
+      const old = await waiting(plugin);
+      await ended(plugin);
+      await job(plugin, 'buffer-retry');
+      plugin.state.mailDown = false;
+      const [, , next] = await requests();
+      const unsent = await db
+        .knex('notification_outbox')
+        .where({ event_type: 'adminNewEscalation' })
+        .whereNull('done_at')
+        .pluck('request_id');
+      expect(unsent.map(Number)).not.toContain(old);
+      expect(unsent.map(Number)).toContain(Number(next.id));
+    });
+
+    it('announces nothing again when the alert had gone out', async () => {
+      const { plugin } = await holding();
+      await waiting(plugin);
+      expect(await events(plugin, ADMIN)).toHaveLength(1);
+      await ended(plugin);
+      await job(plugin, 'buffer-retry');
+      expect(await events(plugin, ADMIN)).toHaveLength(1);
+    });
+
+    it('tells the person once when the replacement fails, then goes through', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await failReplacing();
+      await expire();
+      plugin.state.sent.length = 0;
+      await job(plugin, 'purge');
+      expect(await license()).toBeUndefined();
+      expect((await row(old)).status).toBe('PENDING_ADMIN');
+      expect(await mails(plugin)).toEqual([]);
+      // Logged, and the job goes on.
+      await job(plugin, 'buffer-retry');
+      expect(plugin.state.logged.join(' ')).toContain('not replaced');
+      expect(
+        await db.knex('job_runs').where({ job_name: 'buffer-retry' }),
+      ).toEqual([expect.objectContaining({ status: 'OK' })]);
+
+      await db.knex.raw('DROP TRIGGER no_replace ON license_requests');
+      await job(plugin, 'buffer-retry');
+      expect(await events(plugin)).toEqual(['removedExpired']);
+      expect(await requests()).toHaveLength(3);
+    });
+
+    it('leaves the renewal of who is licensed again', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      const [first] = await licenses();
+      await ended(plugin);
+      const { id: _, ...again } = first;
+      await db.knex('license_assignments').insert(again);
+      await job(plugin, 'buffer-retry');
+      expect(await requests()).toHaveLength(2);
+      expect((await row(old)).status).toBe('PENDING_ADMIN');
+    });
+
+    it('leaves a renewal already decided', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await ended(plugin);
+      await db
+        .knex('license_requests')
+        .where({ id: old })
+        .update({ decision: 'APPROVED', processing_until: new Date(2e12) });
+      await job(plugin, 'buffer-retry');
+      expect(await requests()).toHaveLength(2);
+    });
+
+    it('leaves a renewal decided while it was about to be replaced', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await ended(plugin);
+      const barrier = knexFactory({
+        client: 'pg',
+        connection: db.knex.client.config.connection,
+        pool: { min: 0, max: 2 },
+      });
+      const lock = await holdPoolLock(barrier);
+      const run = plugin.run('buffer-retry');
+      await waitForLockWaiters(barrier, 1);
+      await barrier('license_requests')
+        .where({ id: old })
+        .update({ decision: 'APPROVED', processing_until: new Date(2e12) });
+      await lock.release();
+      await run;
+      await barrier.destroy();
+      expect(await requests()).toHaveLength(2);
+      expect((await row(old)).status).toBe('PENDING_ADMIN');
+    });
+
+    it('answers LOCKED to an approval while the pool stays busy', async () => {
+      const { plugin } = await holding();
+      const old = await waiting(plugin);
+      await ended(plugin);
+      const lock = await holdPoolLock(db.knex);
+      const res = await plugin.approve(old);
+      await lock.release();
+      expect(res.status).toBe(423);
+      expect(res.body.error).toMatchObject({ code: 'LOCKED' });
+      expect((await row(old)).status).toBe('PENDING_ADMIN');
+    }, 30_000);
 
     it('waits while the license is still recorded, whatever Google says', async () => {
       const { plugin } = await holding();
