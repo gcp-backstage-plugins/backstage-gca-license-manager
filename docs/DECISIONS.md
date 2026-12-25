@@ -75,6 +75,9 @@ Not asked to the operator.
   leaving of the waiting list closes nothing and records the license instead, even when the group access cannot be given
   at once; no license is unassigned by these actions. A retry that would end a request whose person Google licenses
   records the license too (#98, #99, #143).
+- `admin-close.directory-refusal`: a directory refusal of a waiting or delayed request, by a job or *Retry now*, asks
+  Google first, as a removal does: a license already given is recorded without the access, and while Google cannot say
+  the request is kept (#145).
 - `admin-close.access-withheld`: when a removal, an abandon or a person's own leaving records a license found at Google
   and the directory, asked at that moment, does not confirm the person (unknown, refused by a check, or not answering),
   the group access is not given by these actions; access already held is left. The administrator is told in the answer,

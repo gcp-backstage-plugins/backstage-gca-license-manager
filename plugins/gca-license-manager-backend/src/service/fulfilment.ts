@@ -215,7 +215,7 @@ export class FulfilmentService {
   /** The current order, and whether Google licenses this user on it. */
   async licensedNow(
     email: string,
-    api: 'ADMIN' | 'UX',
+    api: 'ADMIN' | 'UX' | 'JOB',
   ): Promise<{ order: string | undefined; licensed: boolean }> {
     const current = await this.knex('subscriptions')
       .where({ is_current: true })

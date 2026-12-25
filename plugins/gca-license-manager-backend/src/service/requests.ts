@@ -38,7 +38,10 @@ import type {
   GcaDirectoryProvider,
   GcaEligibilityRule,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
-import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import {
+  GcpCoreError,
+  isGcpCoreError,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import { Knex } from 'knex';
 import type { AccessHealth } from './accessHealth';
@@ -67,7 +70,7 @@ import {
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
-import { closeUnlessLicensed, Withheld } from './closing';
+import { closeUnlessLicensed, ClosingResult, Withheld } from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
 import { inPool, PoolLockTimeoutError } from './pool';
@@ -102,12 +105,29 @@ const CHECK_AGAIN =
 export interface Recheck {
   /**
    * `ready`: serve it. `refused`: closed. `unchecked`: the check failed, the request is kept. `no-code`: kept, no
-   * eligibility code is allowed yet. `busy`: changed by another worker.
+   * eligibility code is allowed yet. `busy`: changed by another worker. Of a refused request, asked about at Google
+   * first: `licensed`, its license was given and is now recorded; `unrecorded`, given and not recorded, `unasked`,
+   * Google cannot say: both keep the request.
    */
-  result: 'ready' | 'refused' | 'unchecked' | 'no-code' | 'busy';
+  result:
+    | 'ready'
+    | 'refused'
+    | 'unchecked'
+    | 'no-code'
+    | 'busy'
+    | 'licensed'
+    | 'unrecorded'
+    | 'unasked';
+  /** With `licensed`. */
+  recorded?: { withheld?: Withheld; accessPending?: boolean };
+  /** With `unrecorded`. */
+  why?: string;
   /** A directory lookup was answered during this check. */
   answered: boolean;
 }
+
+/** Actor of a license recorded when a job's check refused its request. */
+export const DIRECTORY_CHECK_ACTOR = 'system:directory-check';
 
 /** A directory validation older than this must be done again (oracle: internal/service/request.go:336-338). */
 export const DIRECTORY_CHECK_VALIDITY_MS = 60 * 60 * 1000;
@@ -931,46 +951,117 @@ export class RequestService {
         answered,
       );
     }
-    const changed = await inPool(this.knex, async trx => {
-      const n = await trx('license_requests')
+    if (refused) return this.closeRefused(r, checked, refusalAudit);
+    const changed = await inPool(this.knex, trx =>
+      trx('license_requests')
         .where({ id, status: r.status })
         .where(q =>
           q.whereNull('processing_until').orWhere('processing_until', '<', now),
         )
-        .update({
-          ...this.checkColumns(checked, now),
-          updated_at: now,
-          ...(refused
-            ? {
+        .update({ ...this.checkColumns(checked, now), updated_at: now }),
+    );
+    // Changed by someone else meanwhile: left for the next run.
+    return kept(changed === 1 ? 'ready' : 'busy', answered);
+  }
+
+  /**
+   * A waiting or delayed request the directory now refuses is closed, unless Google already licenses its user: the
+   * license is then recorded without the access (the shared rule of `closing.ts`, issue #145).
+   */
+  private async closeRefused(
+    r: Row,
+    checked: Assessment,
+    refusalAudit?: Parameters<AuditLog['append']>[0],
+  ): Promise<Recheck> {
+    const id = Number(r.id);
+    const email: string = r.user_email;
+    const kept = (
+      result: Recheck['result'],
+      more: Partial<Recheck> = {},
+    ): Recheck => ({ result, answered: true, ...more });
+    const now = this.now();
+    let done: ClosingResult;
+    try {
+      done = await closeUnlessLicensed(
+        {
+          knex: this.knex,
+          shadowMode: false,
+          fulfilment: this.options.fulfilment,
+          // Just answered: not asked twice.
+          requests: { accessAnswer: async () => 'refused' },
+          credentials: this.options.credentials,
+          logger: this.options.logger,
+          now: this.options.now,
+        },
+        {
+          requestId: id,
+          status: r.status as 'QUEUED' | 'BUFFERED',
+          email,
+          api: refusalAudit ? 'ADMIN' : 'JOB',
+          audit: {
+            ...(refusalAudit ?? {
+              actor: DIRECTORY_CHECK_ACTOR,
+              action: 'request.record',
+              target: email,
+              dryRun: false,
+            }),
+            details: {
+              ...((refusalAudit?.details as Record<string, unknown>) ?? {
+                requestId: id,
+              }),
+              ...(refusalAudit ? { outcome: 'recorded' } : {}),
+              licensedAtGoogle: true,
+            },
+          },
+          shadowRefusal: 'shadow mode records nothing',
+          busy: async () => {
+            throw new RequestClaimError(id);
+          },
+          close: async (trx, at) => {
+            await trx('license_requests')
+              .where({ id })
+              .update({
+                ...this.checkColumns(checked, at),
                 status: 'DIRECTORY_KO',
                 reserved_at: null,
                 credentials_at: null,
-              }
-            : {}),
-        });
-      if (n !== 1 || !refused) return n === 1;
-      await trx('queue_entries')
-        .where({ request_id: id, status: 'WAITING' })
-        .update({ status: 'CANCELLED', left_at: now });
-      await trx('buffer_entries')
-        .where({ request_id: id, status: 'PENDING' })
-        .update({ status: 'ABANDONED', resolved_at: now });
-      if (refusalAudit) await auditIn(trx).append(refusalAudit);
-      return true;
-    });
-    // Changed by someone else meanwhile: left for the next run.
-    if (!changed) return kept('busy', answered);
-    if (!refused) return kept('ready', answered);
+                processing_until: null,
+                updated_at: at,
+              });
+            await trx('queue_entries')
+              .where({ request_id: id, status: 'WAITING' })
+              .update({ status: 'CANCELLED', left_at: at });
+            await trx('buffer_entries')
+              .where({ request_id: id, status: 'PENDING' })
+              .update({ status: 'ABANDONED', resolved_at: at });
+            if (refusalAudit) await auditIn(trx).append(refusalAudit);
+          },
+        },
+      );
+    } catch (e) {
+      if (e instanceof RequestClaimError) return kept('busy');
+      if (!isGcpCoreError(e)) throw e;
+      if (e.code === 'UPSTREAM_UNAVAILABLE') return kept('unasked');
+      if (e.code === 'CONFLICT' || e.code === 'LOCKED') return kept('busy');
+      throw e;
+    }
+    if (done.kind === 'unrecorded')
+      return kept('unrecorded', { why: done.why });
+    if (done.kind === 'recorded') {
+      await this.afterFulfilment(email, done.result, {});
+      return kept('licensed', {
+        recorded: {
+          withheld: done.withheld,
+          accessPending: done.result.accessPending,
+        },
+      });
+    }
     await this.options.notifier.notify(
       'requestRejected',
-      {
-        email: r.user_email,
-        at: now,
-        reason: checked.decision.message,
-      },
+      { email, at: now, reason: checked.decision.message },
       id,
     );
-    return kept('refused', answered);
+    return kept('refused');
   }
 
   /** Whether the directory answers a lookup, whatever it says of the account. */

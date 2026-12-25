@@ -84,7 +84,7 @@ export async function openEntry(knex: Knex, kind: EntryKind, id: number) {
 }
 
 /** What the administrator reads of the group access of a person the directory did not confirm. */
-function withheldSentence({ why, held }: Withheld): string {
+export function withheldSentence({ why, held }: Withheld): string {
   const cause =
     why === 'unanswered'
       ? 'the directory did not answer'
@@ -99,7 +99,7 @@ function withheldSentence({ why, held }: Withheld): string {
     return ` Their group access was not given here, as ${cause}; whether they already hold it could not be read: check the groups.${next}`;
   return ` Their group access was not given: ${cause}.${next}`;
 }
-const ACCESS_PENDING =
+export const ACCESS_PENDING =
   ' The project access could not be given yet: the next subscription refresh gives it.';
 
 export async function closeEntry(

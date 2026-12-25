@@ -1,7 +1,8 @@
 /**
  * Closes a request that waits, in the waiting list or the recovery buffer, unless Google already licenses its user:
  * the license is then recorded, so that nobody is left with a license the database does not know. The rule of an
- * administrator's removal or abandon (issues #98, #99) and of a person who leaves the list (issue #143).
+ * administrator's removal or abandon (issues #98, #99), of a person who leaves the list (issue #143) and of a
+ * directory refusal (issue #145).
  *
  * The access groups are not given with that record to a person the directory does not confirm: one it does not know,
  * refuses, or cannot be asked about (docs/DECISIONS.md › admin-close.access-withheld).
@@ -58,7 +59,7 @@ export interface Closing {
   status: 'QUEUED' | 'BUFFERED';
   email: string;
   /** Who waits for the answer, for the call to Google. */
-  api: 'ADMIN' | 'UX';
+  api: 'ADMIN' | 'UX' | 'JOB';
   /** Written with the record of a license Google already gave, with whether the access was withheld. */
   audit: Parameters<AuditLog['append']>[0];
   /** What is said when shadow mode can record nothing. */

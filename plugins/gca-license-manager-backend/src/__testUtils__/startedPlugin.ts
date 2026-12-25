@@ -76,6 +76,10 @@ export function fakeGoogle() {
     refuseFor: new Map<string, number>(),
     /** Every e-mail an assignment was asked for. */
     assignCalls: [] as string[],
+    /** Google does not say who is licensed. */
+    enumerateDown: false,
+    /** Runs before the licensed users are answered. */
+    onEnumerate: undefined as undefined | (() => Promise<unknown>),
   };
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), {
@@ -125,10 +129,13 @@ export function fakeGoogle() {
         state.licensed.delete(u);
       return json({});
     }
-    if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`))
+    if (url.includes(`${ORDER}/licensePool:enumerateLicensedUsers`)) {
+      if (state.enumerateDown) return new Response('{}', { status: 503 });
+      await state.onEnumerate?.();
       return json({
         licensedUsers: [...state.licensed].map(username => ({ username })),
       });
+    }
     return new Response('{}', { status: 404 });
   });
   return state;

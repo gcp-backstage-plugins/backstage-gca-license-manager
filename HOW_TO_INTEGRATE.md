@@ -789,7 +789,8 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
 - `GET .../v1/admin/queue.csv` takes the same filters and gives every matching row.
 - `POST .../v1/admin/queue/<id>/remove` with `{"reason": "..."}` (required, at most 1000 characters) removes a request.
   The requester reads the reason on _My License_ and, unless `notifications.events.requestCancelled` is `false`, in an
-  e-mail; they may ask again. The seat it held is given back, and the group access of a plain member without a license
+  e-mail; they may ask again. A `queue` run passes over a request that such an action holds, and looks at it again at
+  the next run. The seat it held is given back, and the group access of a plain member without a license
   is taken back. `404` for an unknown entry, `409` for one already served or gone, or being processed by a job or
   another administrator, `503` when Google cannot say whether it already gave the license, `423` when the license pool
   is busy.
@@ -825,7 +826,8 @@ The administration page has a _Delayed requests_ view for `gca.admin.queue.manag
 - Both CSV files hold every matching row, without paging, and are built in memory. Abandoned requests stay in the list,
   so its file grows with time: filter on `state=PENDING` for the delayed ones only.
 - `POST .../v1/admin/buffer/<id>/retry` does at once what a `buffer-retry` run does for this entry: a new check when
-  one is needed (`outcome: REFUSED` closes the request, `KEPT` tries nothing), then the fulfilment, which first asks
+  one is needed (`outcome: REFUSED` closes the request, `ASSIGNED` when the check refuses a person Google already
+  licenses, whose license is then recorded, `KEPT` tries nothing), then the fulfilment, which first asks
   Google whether the earlier call had succeeded. It counts as an attempt. Refused in shadow mode (`409`).
 - `POST .../v1/admin/buffer/<id>/abandon` with `{"reason": "..."}` closes the request: the seat is given back, the
   group access of a plain member without a license is taken back, the requester reads the reason on _My License_ and in
@@ -860,8 +862,10 @@ checked again too). Unless an administrator approved the request:
 
 - a draft is checked again when its user comes back to submit it;
 - a waiting or buffered request is checked again by the `queue` or `buffer-retry` job before it is served. If the
-  directory refuses it, it moves to the _Directory KO_ state with the reason, leaves the list and the user is told; if the
-  directory does not answer, it keeps its place and is tried again. A request kept this way, or for want of a code, holds
+  directory refuses it, Google is asked first: a license it already gave is recorded without the group access (audit
+  `request.record`, or `buffer.retry` from _Retry now_) and nothing is closed; while Google cannot say, the request is
+  kept and checked again; else it moves to the _Directory KO_ state with the reason, leaves the list and the user is
+  told. If the directory does not answer, it keeps its place and is tried again. A request kept this way, or for want of a code, holds
   no reserved seat meanwhile (a retry takes one again); only a waiting one keeps it, when Google already licenses the
   user or cannot be asked.
 
