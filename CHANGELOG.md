@@ -35,6 +35,7 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
 - The cards of _Escalated requests_ show less; the rest is on the page of the request (#161).
 - A `409` of `POST /v1/me/renew`, and of the approval of a renewal whose license ended, expired or was renewed since,
   names its case in `error.details.reason` (#160).
+- The _Shadow mode_ badge is a button: its explanation opens on a tap or a key press, not only on hover (#166).
 
 ### Fixed
 
@@ -71,6 +72,7 @@ see [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github) before you go
   still works and puts the address in the URL, so in the logs of whatever serves the request (#161).
 - API clients: handle `423 LOCKED` on a renewal, a request, an escalation and a withdrawal (#160).
 - No new migration since `c4b8648`.
+- Move the plugins of the suite you installed together: they pin gcp-core `dd90eec`, on every `gcp-core` line (#166).
 
 ## 2026-12-24
 

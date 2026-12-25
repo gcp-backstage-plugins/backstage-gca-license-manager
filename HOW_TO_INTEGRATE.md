@@ -452,7 +452,9 @@ SELECT a.id, a.user_email, EXISTS (SELECT 1 FROM gca_audit_log l WHERE l.action 
 ```
 
 `refused` is true for those the directory refused (the `license.access.left_out` rows of the audit log), false for
-those it did not answer about or was not asked about. For each who should not have the access, unassign the license in
+those it did not answer about or was not asked about; it can also be true from an earlier run. The list also shows
+holders who still have the access, or were given it back: the database does not say who is in a group. For each who
+should not have the access, unassign the license in
 Google, then end its record, with the same answer expected and the same note to keep:
 
 ```sql
@@ -779,6 +781,7 @@ The view lists the waiting requests with a search by e-mail and filters (no addr
 in the body of a `POST`), shows their number next to its name, opens one by its id, and offers *Approve* (with the duration asked or another one of `policy.durations`) and *Reject* (with a reason the
 requester reads). In shadow mode it offers *Reject* only. The line about free seats comes from the administrator's own
 `/v1/me/status`: without `gca.license.self.read`, or while Google cannot be read, it says they are not known.
+While a search is set, the view offers no *Export CSV*: the address of the file would carry the search.
 A renewal (below) is marked as one, and its page says the day its license runs out: approving it extends that license, so
 no seat and no waiting list are mentioned. Once that license has ended, the view says that an approval gives a new one.
 
