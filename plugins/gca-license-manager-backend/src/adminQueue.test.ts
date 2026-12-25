@@ -348,4 +348,15 @@ describeWithDatabase('waiting list administration (PostgreSQL 16)', () => {
       expect(res.body.closeEmail).toBe(on);
     },
   );
+
+  it('says that no eligibility code is allowed yet, in both lists', async () => {
+    const plugin = await start();
+    const stale = { dir_provider: 'simulated' };
+    await plugin.stored('a@example.com', 'QUEUED', stale);
+    await plugin.stored('b@example.com', 'BUFFERED', stale);
+    await db.knex('allowed_eligibility_codes').del();
+    expect((await list(plugin)).body.items[0].waitingFor).toBe('no-code');
+    const buffer = await plugin.get('/admin/buffer');
+    expect(buffer.body.items[0].waitingFor).toBe('no-code');
+  });
 });

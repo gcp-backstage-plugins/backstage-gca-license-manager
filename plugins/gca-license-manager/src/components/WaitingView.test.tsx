@@ -1,5 +1,11 @@
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
 import { adminApi, waitingEntry, waitingPage } from './adminTestData';
 import { WaitingView } from './WaitingView';
@@ -145,5 +151,35 @@ describe('the waiting list view', () => {
     await render(adminApi());
     await openRemove();
     expect(dialog()).toHaveTextContent('recorded instead');
+  });
+
+  it('sends one removal for two presses made before anything is redrawn', async () => {
+    const api = adminApi({
+      removeWaiting: jest.fn(() => new Promise<never>(() => {})),
+    });
+    await render(api);
+    fireEvent.change(await openRemove(), { target: { value: 'x' } });
+    const button = within(dialog()).getByRole('button', {
+      name: 'Remove from the list',
+    });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(api.removeWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes back a page once the last one is emptied', async () => {
+    const listWaiting = jest.fn(async ({ offset }: { offset: number }) => ({
+      items: offset === 0 ? [waitingEntry()] : [],
+      total: offset === 0 ? 21 : 20,
+      limit: 20,
+      offset,
+    }));
+    await render(adminApi({ listWaiting }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(listWaiting).toHaveBeenCalledTimes(3));
+    expect(listWaiting).toHaveBeenLastCalledWith({ limit: 20, offset: 0 });
+    expect(await screen.findByRole('listitem')).toBeInTheDocument();
   });
 });
