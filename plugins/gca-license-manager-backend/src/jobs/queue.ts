@@ -5,8 +5,11 @@
  */
 import { sortQueue } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { Knex } from 'knex';
-import type { FulfilmentService } from '../service/fulfilment';
-import { RequestClaimError } from '../service/fulfilment';
+import {
+  FulfilmentService,
+  RequestClaimError,
+  UnknownDurationError,
+} from '../service/fulfilment';
 import type { Recheck, RequestService } from '../service/requests';
 import { JobFailure, JobFn } from './runner';
 
@@ -91,6 +94,8 @@ export function createQueueJob(opts: {
     const failedNow = new Set<number>();
     const noCode = new Set<number>();
     const busy = new Set<number>();
+    /** Entries whose license cannot be recorded (#145): kept, and nobody waits behind them. */
+    const unrecordable = new Set<number>();
     /**
      * A refusal that may be about one person (issue #101): the run stops at it. Refused again at a later run, one
      * other entry is tried: if both writes go through for that one, it is noted on the refused one
@@ -240,6 +245,7 @@ export function createQueueJob(opts: {
           !broken.has(e.id) &&
           !noCode.has(e.id) &&
           !busy.has(e.id) &&
+          !unrecordable.has(e.id) &&
           !held.has(e.id) &&
           !refusedNow.has(e.id),
       );
@@ -292,6 +298,10 @@ export function createQueueJob(opts: {
       } catch (e) {
         // Being processed by another worker: the next run serves it.
         if (e instanceof RequestClaimError) break;
+        if (e instanceof UnknownDurationError) {
+          unrecordable.add(head.id);
+          continue;
+        }
         throw e;
       }
       if (outcome.refusal) {

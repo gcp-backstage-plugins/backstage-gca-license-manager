@@ -64,9 +64,10 @@ import {
   RequestClaimError,
   SHADOW_FAILURE_MESSAGE,
 } from './fulfilment';
+import { closeUnlessLicensed } from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
-import { inPool, lockPool, PoolLockTimeoutError } from './pool';
+import { inPool, PoolLockTimeoutError } from './pool';
 import { countingCodes } from './allowlist';
 import { renewalVars } from './renewal';
 import { auditIn } from './writes';
@@ -78,6 +79,8 @@ const TECHNICAL_FAILURE_MESSAGE =
   'A technical error prevented the assignment. Please contact an administrator.';
 export const EXPIRED_MESSAGE =
   'Your last request expired: no administrator decided on it in time. You can submit a new one.';
+const closedByAdministrator = (reason: string) =>
+  `An administrator closed your last request: ${reason} You can submit a new one.`;
 const CORRECT_RECORD =
   'Have your directory record corrected, then check your eligibility again.';
 const CAN_ESCALATE = 'You can escalate your request to an administrator.';
@@ -408,6 +411,8 @@ export class RequestService {
         ? SHADOW_FAILURE_MESSAGE
         : TECHNICAL_FAILURE_MESSAGE;
     if (latest?.status === 'EXPIRED') out.lastFailure = EXPIRED_MESSAGE;
+    if (latest?.status === 'ABANDONED' && latest.closed_by)
+      out.lastFailure = closedByAdministrator(latest.close_reason);
     return out;
   }
 
@@ -839,14 +844,21 @@ export class RequestService {
    * done again. Refused: the request is closed with its reason, leaves the list and the user is told. Otherwise the
    * request and its place are kept, also when the check itself fails, but no seat stays reserved for it.
    */
-  async recheckRequest(id: number): Promise<Recheck> {
-    const res = await this.checkAgain(id);
+  async recheckRequest(
+    id: number,
+    /** Written with the closing of a refused request, when someone asked for this check. */
+    refusalAudit?: Parameters<AuditLog['append']>[0],
+  ): Promise<Recheck> {
+    const res = await this.checkAgain(id, refusalAudit);
     if (res.result === 'unchecked' || res.result === 'no-code')
       await this.options.fulfilment.releaseReservation(id);
     return res;
   }
 
-  private async checkAgain(id: number): Promise<Recheck> {
+  private async checkAgain(
+    id: number,
+    refusalAudit?: Parameters<AuditLog['append']>[0],
+  ): Promise<Recheck> {
     const kept = (result: Recheck['result'], answered = false): Recheck => ({
       result,
       answered,
@@ -927,6 +939,7 @@ export class RequestService {
       await trx('buffer_entries')
         .where({ request_id: id, status: 'PENDING' })
         .update({ status: 'ABANDONED', resolved_at: now });
+      if (refusalAudit) await auditIn(trx).append(refusalAudit);
       return true;
     });
     // Changed by someone else meanwhile: left for the next run.
@@ -1174,6 +1187,40 @@ export class RequestService {
     return this.toResult(res);
   }
 
+  /**
+   * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
+   * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
+   * writes nothing; a directory that cannot answer confirms nothing.
+   */
+  async accessConfirmed(requestId: number): Promise<boolean> {
+    const r: Row = await this.knex('license_requests')
+      .where({ id: requestId })
+      .first();
+    try {
+      const checked = await this.assess(
+        r.user_email,
+        r.form_answers_json ?? {},
+        r.origin === 'MIGRATION' || r.training_ack,
+      );
+      if (r.decision !== 'APPROVED') return checked.outcome === 'OK';
+      return (
+        !!checked.account &&
+        !departure(
+          checked.account,
+          this.directorySource,
+          this.policy.eligibility.allowedAccountStatuses,
+        )
+      );
+    } catch (e) {
+      this.options.logger.warn(
+        `request ${requestId}: the access is not confirmed, the check threw ${
+          (e as Error)?.name
+        }`,
+      );
+      return false;
+    }
+  }
+
   /** Notifications and hooks of a pipeline outcome (oracle: internal/service/notify.go:170-195). */
   async afterFulfilment(
     email: string,
@@ -1318,7 +1365,12 @@ export class RequestService {
       const n = await trx('license_assignments')
         .where({ id: a.id, expires_at: a.expires_at })
         .whereNull('ended_at')
-        .update({ expires_at: next, duration_code: code });
+        // Accepted by the directory checks: the access is theirs again (`access_withheld`).
+        .update({
+          expires_at: next,
+          duration_code: code,
+          access_withheld: false,
+        });
       if (n !== 1) throw conflict(LICENSE_CHANGED);
       await auditIn(trx).append({
         actor: email,
@@ -1437,33 +1489,89 @@ export class RequestService {
     };
   }
 
-  /** oracle: internal/service/request.go:345-363 */
+  /**
+   * oracle: internal/service/request.go:345-363. Google is asked first (issue #143): a license it already gave is
+   * recorded and said, and while it cannot answer nothing changes (`closing.ts`).
+   */
   async leaveQueue(email: string): Promise<RequestResult> {
-    const now = this.now();
-    return this.knex.transaction(async trx => {
-      await lockPool(trx);
-      const req = await trx('license_requests')
+    const waiting = () =>
+      this.knex('license_requests')
         .where({ user_email: email, status: 'QUEUED' })
-        .forUpdate()
-        .first();
-      if (!req) throw conflict('You are not in the waiting list.');
-      await trx('queue_entries')
-        .where({ request_id: req.id, status: 'WAITING' })
-        .update({ status: 'LEFT', left_at: now });
-      await trx('license_requests')
-        .where({ id: req.id, status: 'QUEUED' })
-        .update({
-          status: 'ABANDONED',
-          completed_at: now,
-          failure_reason: 'Left the waiting list',
-          updated_at: now,
-        });
+        .first('id');
+    const notWaiting = () => conflict('You are not in the waiting list.');
+    const req = await waiting();
+    if (!req) throw notWaiting();
+    const requestId = Number(req.id);
+    const done = await closeUnlessLicensed(
+      {
+        knex: this.knex,
+        shadowMode: this.options.config.shadowMode,
+        fulfilment: this.options.fulfilment,
+        requests: this,
+        logger: this.options.logger,
+        now: this.options.now,
+      },
+      {
+        requestId,
+        status: 'QUEUED',
+        email,
+        api: 'UX',
+        audit: {
+          actor: email,
+          action: 'queue.leave',
+          target: email,
+          dryRun: false,
+          details: { requestId, licensedAtGoogle: true },
+        },
+        shadowRefusal:
+          'Google already licenses you, and shadow mode records nothing: your request is kept. Contact an administrator.',
+        busy: async () => {
+          if (!(await waiting())) throw notWaiting();
+          throw conflict(
+            'your request is being processed right now: nothing was changed, try again in a moment',
+          );
+        },
+        close: async (trx, now) => {
+          await trx('queue_entries')
+            .where({ request_id: requestId, status: 'WAITING' })
+            .update({ status: 'LEFT', left_at: now });
+          await trx('license_requests').where({ id: requestId }).update({
+            status: 'ABANDONED',
+            completed_at: now,
+            failure_reason: 'Left the waiting list',
+            processing_until: null,
+            updated_at: now,
+          });
+        },
+      },
+    );
+    if (done.kind === 'closed')
       return {
-        requestId: Number(req.id),
-        outcome: 'LEFT_QUEUE' as const,
+        requestId,
+        outcome: 'LEFT_QUEUE',
         message: 'You left the waiting list.',
       };
-    });
+    if (done.kind === 'unrecorded')
+      return {
+        requestId,
+        outcome: 'QUEUED',
+        message:
+          'Google has already given you this license and it could not be recorded: your request is kept. Contact an administrator.',
+      };
+    await this.afterFulfilment(email, done.result, {});
+    return {
+      requestId,
+      outcome: 'ASSIGNED',
+      message: `Google had already given you this license: it is now recorded, and you hold it.${
+        done.result.accessPending
+          ? ' Your access to the projects could not be given yet: it follows.'
+          : ''
+      }${
+        done.accessWithheld
+          ? ' Your access to the projects was not given: your eligibility could not be confirmed. Contact an administrator.'
+          : ''
+      }`,
+    };
   }
 
   private async hook(

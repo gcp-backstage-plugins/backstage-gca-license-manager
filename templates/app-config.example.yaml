@@ -159,6 +159,8 @@ gcaLicenseManager:
       # To the requester and the administrators: a request a job ended as FAILED.
       requestFailed: true
       adminAccessRefused: true
+      # To the requester: an administrator removed their waiting request or closed their delayed one, with the reason.
+      requestCancelled: true
 
   # Scheduled jobs (spec §7.4): each runs on its built-in schedule (buffer-retry and queue every 7 min, offset;
   # subscription-refresh every 3 h; purge hourly; directory-recheck 02:00; housekeeping 03:30) under its own lock,

@@ -345,6 +345,10 @@ export async function startPlugin(
     request(backend.server)
       .get(`${BASE}${path}`)
       .set('authorization', as(email));
+  const del = (path: string, email = ME) =>
+    request(backend.server)
+      .delete(`${BASE}${path}`)
+      .set('authorization', as(email));
   /** Without credentials. */
   const anonymous = () => request(backend.server);
   /** *Run now*, waiting while a run started by another job holds the lock. */
@@ -369,5 +373,5 @@ export async function startPlugin(
     await settled();
     await backend.stop();
   };
-  return { post, get, anonymous, run, stop, settled };
+  return { post, get, del, anonymous, run, stop, settled };
 }

@@ -105,6 +105,8 @@ export interface AdminCapabilities {
   shadowMode: boolean;
   /** `notifications.events.requestRejected`: whether a rejection is told by e-mail too. `false` for the others. */
   rejectionEmail: boolean;
+  /** Whether a removal or an abandon is e-mailed (`requestCancelled`); never in shadow mode. */
+  closeEmail: boolean;
   /** `policy.durations`, in their order: what an approval may give. Empty for the others. */
   durations: { code: string; label: string }[];
 }
@@ -259,3 +261,165 @@ export const rejectBodySchema = z.object({
     ),
 });
 export type RejectBody = z.infer<typeof rejectBodySchema>;
+
+/** Largest page of the waiting list and of the delayed requests. */
+export const ENTRIES_PAGE_MAX = 200;
+
+/** Why a waiting request has not been served. */
+export const WAITING_FOR = [
+  'seat',
+  'check-failed',
+  'not-in-catalog',
+  'no-code',
+  'google-refused',
+  'shadow-mode',
+] as const;
+export type WaitingFor = (typeof WAITING_FOR)[number];
+
+export const PRIORITY_CLASSES = [
+  'normal',
+  'delayed',
+  'rollover',
+  'admin-reservation',
+] as const;
+export type PriorityClass = (typeof PRIORITY_CLASSES)[number];
+
+export const ENTRY_SOURCES = [
+  'portal',
+  'imported',
+  'admin',
+  'subscription-change',
+] as const;
+export type EntrySource = (typeof ENTRY_SOURCES)[number];
+
+const queueFilters = {
+  waitingFor: z.enum(WAITING_FOR).optional(),
+  priorityClass: z.enum(PRIORITY_CLASSES).optional(),
+  source: z.enum(ENTRY_SOURCES).optional(),
+};
+
+/** `GET /v1/admin/queue`: no search by e-mail, which would put an address in a URL. */
+export const queueQuerySchema = z.strictObject({
+  ...pageQueryShape(ENTRIES_PAGE_MAX),
+  ...queueFilters,
+});
+export type QueueQuery = z.infer<typeof queueQuerySchema>;
+
+/** `GET /v1/admin/queue.csv`: every matching row, so no paging. */
+export const queueExportSchema = z.strictObject(queueFilters);
+export type QueueExportQuery = z.infer<typeof queueExportSchema>;
+
+/** A request waiting for a seat, as `GET /v1/admin/queue` gives it. */
+export interface WaitingEntry {
+  /** Id of the entry, which the removal takes. */
+  id: number;
+  requestId: number;
+  userEmail: string;
+  /** The caller's own request. */
+  own: boolean;
+  /** The place in the list, as its user reads it. */
+  position: number;
+  /**
+   * The place among those that can be served now; `null` when this one is passed over (its check does not succeed) or
+   * nothing is served (shadow mode).
+   */
+  servingPosition: number | null;
+  priorityClass: PriorityClass;
+  source: EntrySource;
+  /** The administrator who approved it, when it was escalated or reserved. */
+  approvedBy: string | null;
+  duration: string;
+  waitingSince: string;
+  requestedAt: string;
+  waitingFor: WaitingFor;
+}
+
+export interface WaitingPage {
+  items: WaitingEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** The body of a removal or an abandon: the requester reads the reason. */
+export const closeBodySchema = rejectBodySchema;
+export type CloseBody = z.infer<typeof closeBodySchema>;
+
+/**
+ * What became of a removal or an abandon. `CLOSED`: the request is closed. `LICENSED`: Google had already given the
+ * license, which is now recorded instead. `UNRECORDED`: Google has given it and it could not be recorded yet: the
+ * request is kept.
+ */
+export interface CloseResult {
+  outcome: 'CLOSED' | 'LICENSED' | 'UNRECORDED';
+  message: string;
+}
+
+export const BUFFER_STAGES = ['CREDENTIALS', 'LICENSE'] as const;
+
+const bufferFilters = {
+  state: z.enum(['PENDING', 'ABANDONED']).optional(),
+  stage: z.enum(BUFFER_STAGES).optional(),
+};
+
+/** `GET /v1/admin/buffer`. */
+export const bufferQuerySchema = z.strictObject({
+  ...pageQueryShape(ENTRIES_PAGE_MAX),
+  ...bufferFilters,
+});
+export type BufferQuery = z.infer<typeof bufferQuerySchema>;
+
+/** `GET /v1/admin/buffer.csv`: every matching row. */
+export const bufferExportSchema = z.strictObject(bufferFilters);
+export type BufferExportQuery = z.infer<typeof bufferExportSchema>;
+
+/** What a delayed request waits for: the next run of `buffer-retry`, unless something stops it. */
+export type DelayedFor =
+  | 'next-retry'
+  | 'google-refused'
+  | 'not-in-catalog'
+  | 'no-code'
+  | 'shadow-mode';
+
+/** A delayed request, or one that was abandoned, as `GET /v1/admin/buffer` gives it. */
+export interface DelayedEntry {
+  /** Id of the entry, which the actions take. */
+  id: number;
+  requestId: number;
+  userEmail: string;
+  own: boolean;
+  state: 'PENDING' | 'ABANDONED';
+  /** The step that did not get through. */
+  stage: string;
+  attempts: number;
+  /** The request fails at this many attempts (`policy.bufferMaxAttempts`). */
+  maxAttempts: number;
+  lastError: string | null;
+  createdAt: string;
+  lastAttemptAt: string | null;
+  /** When an abandoned entry was closed. */
+  resolvedAt: string | null;
+  /** `null` once abandoned. */
+  waitingFor: DelayedFor | null;
+  /** What the request is now. */
+  requestStatus: RequestStatus;
+  closedBy: string | null;
+  closeReason: string | null;
+}
+
+export interface DelayedPage {
+  items: DelayedEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/**
+ * What a retry gave. `REFUSED`: the check now refuses the request, which is closed. `KEPT`: it could not be checked,
+ * nothing was tried.
+ */
+export interface RetryResult {
+  outcome: 'ASSIGNED' | 'QUEUED' | 'BUFFERED' | 'FAILED' | 'REFUSED' | 'KEPT';
+  message: string;
+  refusedByGoogle?: boolean;
+}

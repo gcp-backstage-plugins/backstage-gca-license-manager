@@ -1,5 +1,6 @@
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
-import { fireEvent, screen } from '@testing-library/react';
+import type { CloseResult } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
 import type { AdminSection } from './adminSections';
 import { adminApi, capabilities } from './adminTestData';
@@ -96,12 +97,26 @@ describe('the Administration entry', () => {
     await render(
       adminApi({
         getCapabilities: jest.fn(async () =>
-          capabilities({ permissions: ['gca.admin.queue.manage'] }),
+          capabilities({ permissions: ['gca.admin.licenses.manage'] }),
         ),
       }),
     );
     await screen.findByRole('heading', { name: 'My license' });
     expect(administration()).toBeNull();
+  });
+
+  it('offers the waiting list to who manages it', async () => {
+    await render(
+      adminApi({
+        getCapabilities: jest.fn(async () =>
+          capabilities({ permissions: ['gca.admin.queue.manage'] }),
+        ),
+      }),
+      '/?view=admin',
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Waiting list' }),
+    ).toBeInTheDocument();
   });
 
   it('refuses a direct visit clearly, without calling any administration route', async () => {
@@ -235,5 +250,51 @@ describe('the Administration entry', () => {
     expect(alert).toHaveTextContent('Your session has expired');
     expect(alert).toHaveTextContent('HTTP_401');
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  // The back button, or a link, can leave a view while its action runs: the outcome is not lost.
+  it.each([
+    ['done', 'Removed from the waiting list.'],
+    ['unknown', 'We do not know whether it was done (HTTP_502).'],
+  ])('tells the outcome of an action left behind (%s)', async (kind, said) => {
+    let answer!: () => void;
+    const api = adminApi({
+      getCapabilities: jest.fn(async () =>
+        capabilities({ permissions: ['gca.admin.queue.manage'] }),
+      ),
+      removeWaiting: jest.fn(
+        () =>
+          new Promise<CloseResult>((resolve, reject) => {
+            answer = () =>
+              kind === 'done'
+                ? resolve({
+                    outcome: 'CLOSED',
+                    message: 'Removed from the waiting list.',
+                  })
+                : reject(new GcaApiError('HTTP_502', 'Bad Gateway', 502));
+          }),
+      ),
+    });
+    await render(api, '/?view=admin&section=waiting');
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Remove john.doe@example.com',
+      }),
+    );
+    const dialog = within(screen.getByRole('alertdialog'));
+    fireEvent.change(dialog.getByLabelText(/Reason for the removal/), {
+      target: { value: 'x' },
+    });
+    fireEvent.click(
+      dialog.getByRole('button', { name: 'Remove from the list' }),
+    );
+    fireEvent.click(
+      screen.getByRole('link', { name: 'My license', hidden: true }),
+    );
+    await screen.findByRole('heading', { name: 'My license' });
+    await act(async () => answer());
+    expect(
+      await screen.findByText(`Request of john.doe@example.com: ${said}`),
+    ).toBeInTheDocument();
   });
 });

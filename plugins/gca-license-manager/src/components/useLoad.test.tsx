@@ -47,4 +47,21 @@ describe('useLoad, two reads answered in reverse order', () => {
     expect(hook.result.current.data).toBeUndefined();
     expect(hook.result.current.error?.message).toBe('down');
   });
+
+  it('shows as stale what an earlier question answered until the new one does', async () => {
+    const first = deferredReads();
+    const second = deferredReads();
+    const hook = renderHook(({ read }) => useLoad(read), {
+      initialProps: { read: first.read },
+    });
+    await act(async () => first.calls[0].resolve('all'));
+    expect(hook.result.current.stale).toBe(false);
+    hook.rerender({ read: second.read });
+    expect(hook.result.current.stale).toBe(true);
+    await act(async () => second.calls[0].resolve('filtered'));
+    expect(hook.result.current).toMatchObject({
+      data: 'filtered',
+      stale: false,
+    });
+  });
 });

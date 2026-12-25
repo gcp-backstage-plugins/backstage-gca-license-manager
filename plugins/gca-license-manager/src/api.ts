@@ -18,14 +18,23 @@ import {
   ApprovalsPage,
   ApprovalsQuery,
   ApproveBody,
+  BufferExportQuery,
+  BufferQuery,
+  CloseBody,
+  CloseResult,
+  DelayedPage,
   DirectoryCheckBody,
   EscalateBody,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
   MeStatus,
+  QueueExportQuery,
+  QueueQuery,
   RejectBody,
   RemoveCodesResult,
   RenewBody,
   RequestResult,
+  RetryResult,
+  WaitingPage,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 
 /**
@@ -38,6 +47,14 @@ export type ApprovalsListQuery = Partial<
   Omit<ApprovalsQuery, 'search' | 'limit' | 'offset'>
 > &
   Pick<ApprovalsQuery, 'limit' | 'offset'>;
+
+/** @public */
+export type QueueListQuery = QueueExportQuery &
+  Pick<QueueQuery, 'limit' | 'offset'>;
+
+/** @public */
+export type BufferListQuery = BufferExportQuery &
+  Pick<BufferQuery, 'limit' | 'offset'>;
 
 /** @public */
 export interface GcaLicenseManagerApi {
@@ -64,6 +81,19 @@ export interface GcaLicenseManagerApi {
   getApproval(id: number): Promise<ApprovalDetail>;
   approveRequest(id: number, body: ApproveBody): Promise<ApprovalResult>;
   rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail>;
+  /** A page of the waiting list, in serving order. */
+  listWaiting(query: QueueListQuery): Promise<WaitingPage>;
+  /** Removes a waiting request; its user reads the reason. */
+  removeWaiting(id: number, body: CloseBody): Promise<CloseResult>;
+  /** Where the CSV file of the waiting list is, for a download with the user's credentials. */
+  waitingExportUrl(filters: QueueExportQuery): Promise<string>;
+  /** A page of the delayed requests, then of the abandoned ones. */
+  listDelayed(query: BufferListQuery): Promise<DelayedPage>;
+  /** Retries one delayed request now. */
+  retryDelayed(id: number): Promise<RetryResult>;
+  /** Abandons a delayed request; its user reads the reason. */
+  abandonDelayed(id: number, body: CloseBody): Promise<CloseResult>;
+  delayedExportUrl(filters: BufferExportQuery): Promise<string>;
 }
 
 /** @public */
@@ -82,6 +112,14 @@ export class GcaApiError extends Error {
     super(message);
     this.name = 'GcaApiError';
   }
+}
+
+/** The query string of what is set. */
+function search(query: object): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined) params.set(key, String(value));
+  return params.size === 0 ? '' : `?${params}`;
 }
 
 /** @public */
@@ -150,10 +188,7 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
   }
 
   listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage> {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query))
-      if (value !== undefined) params.set(key, String(value));
-    return this.call(`/v1/admin/approvals?${params}`);
+    return this.call(`/v1/admin/approvals${search(query)}`);
   }
 
   getApproval(id: number): Promise<ApprovalDetail> {
@@ -168,6 +203,38 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
     return this.post(`/v1/admin/approvals/${id}/reject`, body);
   }
 
+  listWaiting(query: QueueListQuery): Promise<WaitingPage> {
+    return this.call(`/v1/admin/queue${search(query)}`);
+  }
+
+  removeWaiting(id: number, body: CloseBody): Promise<CloseResult> {
+    return this.post(`/v1/admin/queue/${id}/remove`, body);
+  }
+
+  async waitingExportUrl(filters: QueueExportQuery): Promise<string> {
+    return `${await this.baseUrl()}/v1/admin/queue.csv${search(filters)}`;
+  }
+
+  listDelayed(query: BufferListQuery): Promise<DelayedPage> {
+    return this.call(`/v1/admin/buffer${search(query)}`);
+  }
+
+  retryDelayed(id: number): Promise<RetryResult> {
+    return this.call(`/v1/admin/buffer/${id}/retry`, { method: 'POST' });
+  }
+
+  abandonDelayed(id: number, body: CloseBody): Promise<CloseResult> {
+    return this.post(`/v1/admin/buffer/${id}/abandon`, body);
+  }
+
+  async delayedExportUrl(filters: BufferExportQuery): Promise<string> {
+    return `${await this.baseUrl()}/v1/admin/buffer.csv${search(filters)}`;
+  }
+
+  private baseUrl() {
+    return this.deps.discoveryApi.getBaseUrl(GCA_LICENSE_MANAGER_PLUGIN_ID);
+  }
+
   private post<T>(path: string, body: unknown): Promise<T> {
     return this.call(path, {
       method: 'POST',
@@ -177,9 +244,7 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
   }
 
   private async call<T>(path: string, init?: RequestInit): Promise<T> {
-    const base = await this.deps.discoveryApi.getBaseUrl(
-      GCA_LICENSE_MANAGER_PLUGIN_ID,
-    );
+    const base = await this.baseUrl();
     let res: Response;
     try {
       res = await this.deps.fetchApi.fetch(`${base}${path}`, init);

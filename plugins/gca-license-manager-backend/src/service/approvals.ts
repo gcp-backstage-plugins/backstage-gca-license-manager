@@ -368,9 +368,11 @@ export class ApprovalsService {
           'this license was renewed since this renewal was asked for: reject the request, approving it would extend the license twice',
         );
       const to = new Date(from.getTime() + days * DAY);
-      await trx('license_assignments')
-        .where({ id: licenseId })
-        .update({ expires_at: to, duration_code: audited.duration });
+      await trx('license_assignments').where({ id: licenseId }).update({
+        expires_at: to,
+        duration_code: audited.duration,
+        access_withheld: false,
+      });
       await trx(TABLE).where({ id }).update({ renewal_expires_at: to });
       await auditIn(trx).append({
         actor,

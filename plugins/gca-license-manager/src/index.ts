@@ -9,5 +9,10 @@ export {
   GcaLicenseManagerClient,
   gcaLicenseManagerApiRef,
 } from './api';
-export type { ApprovalsListQuery, GcaLicenseManagerApi } from './api';
+export type {
+  ApprovalsListQuery,
+  BufferListQuery,
+  GcaLicenseManagerApi,
+  QueueListQuery,
+} from './api';
 export { MyLicensePage } from './components/MyLicensePage';

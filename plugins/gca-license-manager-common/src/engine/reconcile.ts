@@ -57,6 +57,8 @@ export interface CredentialsReconcileInput {
   licensedInDb: ReadonlySet<string>;
   licensedInGoogle: ReadonlySet<string>;
   inFlight: ReadonlySet<string>;
+  /** Holders never given the roles (`access_withheld`); what they have already is left to them. */
+  withheld?: ReadonlySet<string>;
   /** `credentials.reconcileMaxChangesPerRun`: the rest is done by the next run. */
   maxChanges: number;
 }
@@ -82,7 +84,12 @@ export function planCredentialsReconcile(input: CredentialsReconcileInput): {
     .map(p => p.email)
     .sort();
   const grant = [...input.licensedInDb]
-    .filter(e => input.licensedInGoogle.has(e) && !members.has(e))
+    .filter(
+      e =>
+        input.licensedInGoogle.has(e) &&
+        !members.has(e) &&
+        !input.withheld?.has(e),
+    )
     .sort();
   const cap = Math.max(0, input.maxChanges);
   return { revoke: revoke.slice(0, cap), grant: grant.slice(0, cap) };

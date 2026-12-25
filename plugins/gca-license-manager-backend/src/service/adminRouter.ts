@@ -19,8 +19,13 @@ import {
   allowlistQuerySchema,
   approvalsQuerySchema,
   approveBodySchema,
+  bufferExportSchema,
+  bufferQuerySchema,
+  closeBodySchema,
   gcaLicenseManagerPermissions,
   gcaPermissions,
+  queueExportSchema,
+  queueQuerySchema,
   rejectBodySchema,
   removeCodesBodySchema,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
@@ -30,7 +35,22 @@ import type { NextFunction, Request, Response } from 'express';
 import Router from 'express-promise-router';
 import type { AllowlistService } from './allowlist';
 import type { ApprovalsService } from './approvals';
+import type { DelayedService } from './delayed';
 import { fail, handle, jsonBody, parse, requestId } from './http';
+import type { WaitingService } from './waiting';
+
+/** A CSV file as the answer, its errors in the envelope as for the others. */
+const csv =
+  (name: string, build: (req: Request, actor: string) => Promise<string>) =>
+  async (req: Request, res: Response) => {
+    try {
+      const body = await build(req, res.locals.actor);
+      res.attachment(name).type('text/csv; charset=utf-8').send(body);
+    } catch (e) {
+      if (!(e instanceof GcpCoreError)) throw e;
+      fail(res, e);
+    }
+  };
 
 /** Every permission but the user's own ones (`gca.license.self.*`). */
 const ADMIN_PERMISSIONS = gcaLicenseManagerPermissions.filter(
@@ -40,12 +60,15 @@ const ADMIN_PERMISSIONS = gcaLicenseManagerPermissions.filter(
 export function createAdminRouter(opts: {
   allowlist: AllowlistService;
   approvals: ApprovalsService;
+  waiting: WaitingService;
+  delayed: DelayedService;
   httpAuth: HttpAuthService;
   permissions: PermissionsService;
   identity: UserIdentityResolver;
   codeLabel: string;
   shadowMode: boolean;
   rejectionEmail: boolean;
+  closeEmail: boolean;
   durations: AdminCapabilities['durations'];
 }) {
   const router = Router();
@@ -90,6 +113,7 @@ export function createAdminRouter(opts: {
         codeLabel: opts.codeLabel,
         shadowMode: permissions.length > 0 && opts.shadowMode,
         rejectionEmail: permissions.length > 0 && opts.rejectionEmail,
+        closeEmail: permissions.length > 0 && opts.closeEmail,
         durations: permissions.length > 0 ? opts.durations : [],
       };
     }),
@@ -160,6 +184,66 @@ export function createAdminRouter(opts: {
         res.locals.actor,
         requestId(req.params.id),
         parse(rejectBodySchema, req.body),
+      ),
+    ),
+  );
+  const queue = requires(gcaPermissions.queueManage);
+  router.get(
+    '/v1/admin/queue',
+    queue,
+    handle((req, res) =>
+      opts.waiting.list(res.locals.actor, parse(queueQuerySchema, req.query)),
+    ),
+  );
+  router.get(
+    '/v1/admin/queue.csv',
+    queue,
+    csv('gca-waiting-list.csv', (req, actor) =>
+      opts.waiting.csv(actor, parse(queueExportSchema, req.query)),
+    ),
+  );
+  router.post(
+    '/v1/admin/queue/:id/remove',
+    queue,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.waiting.remove(
+        res.locals.actor,
+        requestId(req.params.id),
+        parse(closeBodySchema, req.body),
+      ),
+    ),
+  );
+  router.get(
+    '/v1/admin/buffer',
+    queue,
+    handle((req, res) =>
+      opts.delayed.list(res.locals.actor, parse(bufferQuerySchema, req.query)),
+    ),
+  );
+  router.get(
+    '/v1/admin/buffer.csv',
+    queue,
+    csv('gca-delayed-requests.csv', (req, actor) =>
+      opts.delayed.csv(actor, parse(bufferExportSchema, req.query)),
+    ),
+  );
+  router.post(
+    '/v1/admin/buffer/:id/retry',
+    queue,
+    handle((req, res) =>
+      opts.delayed.retry(res.locals.actor, requestId(req.params.id)),
+    ),
+  );
+  router.post(
+    '/v1/admin/buffer/:id/abandon',
+    queue,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.delayed.abandon(
+        res.locals.actor,
+        requestId(req.params.id),
+        parse(closeBodySchema, req.body),
       ),
     ),
   );

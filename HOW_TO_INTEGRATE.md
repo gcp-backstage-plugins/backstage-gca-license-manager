@@ -92,9 +92,9 @@ checked again and whose user is absent is **not** closed: it keeps its place wit
 again at each run, and is flagged with the reason `ACCOUNT_NOT_FOUND` (a `queue` run also lists its number under
 `checkFailed`). A kept request holds no seat (a retry takes one again; a buffered one first asks Google whether the
 license was already assigned). Only a waiting request keeps a reserved seat, when Google already licenses the user or
-cannot be asked. It is logged once, when first flagged. **No administrator action reaches a waiting or buffered request
-yet** (#99): today the administrator can only add the missing `User` entity to the catalog, and a later run serves the
-request, if the code is allowed and a seat is free. A live plugin on it starts, with a warning. Automatic revocation of
+cannot be asked. It is logged once, when first flagged. An administrator can
+[remove such a waiting request](#the-waiting-list) or [abandon a delayed one](#delayed-requests); else, add the missing
+`User` entity to the catalog, and a later run serves the request, if the code is allowed and a seat is free. A live plugin on it starts, with a warning. Automatic revocation of
 leavers needs a real directory, and is not built yet (#44). A directory provider of your own module of the extension
 point is also accepted.
 
@@ -246,8 +246,8 @@ owners refuse a MANAGER membership for the backend identity.
 at `/gca-licenses` (another path through the page extension's `path` setting in the new frontend system, or the
 route you choose in the legacy one). The same page holds the *Administration* (`?view=admin`): a user who holds the
 permission of one of its views sees an *Administration* link there (today the authorised codes,
-`gca.admin.allowlist.manage`, and the escalated requests, `gca.admin.approvals.manage`), the others do not, and a direct
-visit tells them so. The page asks
+`gca.admin.allowlist.manage`, the escalated requests, `gca.admin.approvals.manage`, and the waiting list and delayed
+requests, `gca.admin.queue.manage`), the others do not, and a direct visit tells them so. The page asks
 `GET /v1/admin/capabilities` which permissions the signed-in user holds; every route still checks its own.
 The pages are built with Backstage UI (`@backstage/ui`, the version of Backstage 1.57): `packages/app` must load its
 style sheet once, `import '@backstage/ui/css/styles.css';` in `packages/app/src/index.tsx`, in both frontend systems.
@@ -275,7 +275,7 @@ permissions (no resource type, no conditional rule), registered through the
 | `gca.license.self.request` | `update` | user | Request, escalate, submit, withdraw, renew, leave the waiting list |
 | `gca.admin.approvals.manage` | `update` | license administrator | The _Escalated requests_ view of the administration: read, approve (which assigns or extends a license), reject; the _Shadow mode_ badge |
 | `gca.admin.allowlist.manage` | `update` | license administrator | The _Approved codes_ view of the administration |
-| `gca.admin.queue.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
+| `gca.admin.queue.manage` | `update` | license administrator | The _Waiting list_ and _Delayed requests_ views of the administration: read, export, remove, abandon, and retry (which assigns a license) |
 | `gca.admin.licenses.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.deviations.manage` | `update` | license administrator | Nothing yet (`🚧 Planned`) |
 | `gca.admin.notifications.read` | `read` | license administrator | Nothing yet (`🚧 Planned`) |
@@ -774,6 +774,58 @@ training is not attested again.
 eligible today, exceptions included, are refused at their next renewal and have to escalate: tell your
 administrators. A migration adds two columns to `license_requests`; replicas of the previous version keep renewing
 without checks until they are replaced.
+
+### The waiting list
+
+The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
+
+- `GET /api/gca-license-manager/v1/admin/queue` lists the waiting requests in the order they are served. `position` is
+  the one the user reads; `servingPosition` counts only those that can be served now, `null` for a request passed over
+  (and in shadow mode, where nobody is served). `waitingFor` says why: `seat`, `check-failed`, `not-in-catalog`,
+  `no-code`, `google-refused` (it keeps its turn) or `shadow-mode`. Paging: `limit` (50 by default, at most 200) and
+  `offset`. Filters: `waitingFor`, `priorityClass` (`normal`, `delayed`, `rollover`, `admin-reservation`) and `source`
+  (`portal`, `imported`, `admin`, `subscription-change`). There is no search by e-mail, which would put an address in a
+  URL.
+- `GET .../v1/admin/queue.csv` takes the same filters and gives every matching row.
+- `POST .../v1/admin/queue/<id>/remove` with `{"reason": "..."}` (required, at most 1000 characters) removes a request.
+  The requester reads the reason on _My License_ and, unless `notifications.events.requestCancelled` is `false`, in an
+  e-mail; they may ask again. The seat it held is given back, and the group access of a plain member without a license
+  is taken back. `404` for an unknown entry, `409` for one already served or gone, or being processed by a job or
+  another administrator, `503` when Google cannot say whether it already gave the license, `423` when the license pool
+  is busy.
+- Every removal and abandon first asks Google whether it already licenses the person, also one added by hand there. If
+  it does, nothing is closed: the license is recorded (`outcome: LICENSED`). The group access is given only if the
+  directory, asked then, confirms the person (after an approved escalation: still knows them and does not name them
+  inactive). Else the license is recorded without it, the answer and the audit row say so, and `subscription-refresh`
+  does not give it either, until a renewal of theirs is accepted or approved. The record does not wait for the group
+  access: when that cannot be given, the answer says so and the next `subscription-refresh` gives it. When the record
+  itself cannot be written (for instance its duration was removed from `policy.durations`), the request is kept
+  (`outcome: UNRECORDED`). A missing duration never ends such a request: the jobs and *Retry now* keep it while Google
+  licenses the person or cannot say.
+- A person who leaves the list themselves (`DELETE /v1/me/queue`) is looked up at Google in the same way: a license
+  found is recorded and told, and while Google cannot answer nothing changes (`503`).
+- Shadow mode: removals work, nothing is written at Google and nothing is e-mailed.
+
+### Delayed requests
+
+The administration page has a _Delayed requests_ view for `gca.admin.queue.manage`: the recovery buffer.
+
+- `GET /api/gca-license-manager/v1/admin/buffer` lists the delayed requests in the order they are retried, then the
+  abandoned ones, the latest first: `stage`, `attempts` and `maxAttempts` (`policy.bufferMaxAttempts`), `lastError`,
+  dates, and `waitingFor` (`next-retry`, `google-refused`, `not-in-catalog`, `no-code`, `shadow-mode`). Filters:
+  `state` (`PENDING`, `ABANDONED`) and `stage` (`CREDENTIALS`, `LICENSE`). `GET .../v1/admin/buffer.csv` gives every
+  matching row.
+- Both CSV files hold every matching row, without paging, and are built in memory. Abandoned requests stay in the list,
+  so its file grows with time: filter on `state=PENDING` for the delayed ones only.
+- `POST .../v1/admin/buffer/<id>/retry` does at once what a `buffer-retry` run does for this entry: a new check when
+  one is needed (`outcome: REFUSED` closes the request, `KEPT` tries nothing), then the fulfilment, which first asks
+  Google whether the earlier call had succeeded. It counts as an attempt. Refused in shadow mode (`409`).
+- `POST .../v1/admin/buffer/<id>/abandon` with `{"reason": "..."}` closes the request: the seat is given back, the
+  group access of a plain member without a license is taken back, the requester reads the reason on _My License_ and in
+  the `requestCancelled` e-mail. When Google already licenses the user, nothing is closed and the license is recorded
+  (`outcome: LICENSED`). Works in shadow mode, where nothing is written at Google or e-mailed.
+- Both answer `404` for an unknown entry, `409` for one closed or being processed, `503` or `423` when nothing could be
+  done now.
 
 ### Start checks of a live plugin
 

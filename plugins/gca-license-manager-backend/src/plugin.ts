@@ -32,7 +32,9 @@ import { registerGcaJobs } from './jobs/registry';
 import { JobRunner } from './jobs/runner';
 import { scheduleJobs } from './jobs/schedule';
 import { createAdminRouter } from './service/adminRouter';
+import { DelayedService } from './service/delayed';
 import { createMeRouter } from './service/meRouter';
+import { WaitingService } from './service/waiting';
 import { createGcaServices, seedSimulation } from './wiring';
 
 /**
@@ -277,7 +279,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
         });
         // Each run is locked and recorded in job_runs.
         const runner = new JobRunner({ knex, logger });
-        registerGcaJobs({
+        const jobs = registerGcaJobs({
           runner,
           knex,
           config: settings.config,
@@ -296,10 +298,16 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
           createJobsRouter({ runner, httpAuth, permissions, identity }),
         );
         // Before the user routes, whose body parser would otherwise read an admin body before the permission check.
+        const entries = {
+          ...services.entries,
+          onSeatFreed: () => jobs.kickQueue('admin'),
+        };
         router.use(
           createAdminRouter({
             allowlist: services.allowlist,
             approvals: services.approvals,
+            waiting: new WaitingService(entries),
+            delayed: new DelayedService(entries),
             httpAuth,
             permissions,
             identity,
@@ -307,6 +315,7 @@ export const gcaLicenseManagerPlugin = createBackendPlugin({
             shadowMode: settings.config.shadowMode,
             rejectionEmail:
               settings.config.notifications.events.requestRejected,
+            closeEmail: settings.config.notifications.events.requestCancelled,
             durations: settings.config.policy.durations.map(
               ({ code, label }) => ({ code, label }),
             ),

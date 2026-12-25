@@ -1,7 +1,7 @@
 // The reference permission policy adopters copy (issue #79) must follow the permissions this package declares.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { gcaLicenseManagerPermissions } from './permissions';
+import { gcaLicenseManagerPermissions, gcaPermissions } from './permissions';
 
 const root = resolve(__dirname, '../../..');
 const read = (file: string) => readFileSync(resolve(root, file), 'utf8');
@@ -77,5 +77,22 @@ describe('HOW_TO_INTEGRATE.md, permission table', () => {
     expect(rows.map(r => r[1]).sort()).toEqual(declared);
     for (const [, name, action] of rows)
       expect([name, action]).toEqual([name, actions.get(name)]);
+  });
+
+  // A permission a route of the backend checks does open something.
+  it('says of no permission in use that it opens nothing yet', () => {
+    const router = read(
+      'plugins/gca-license-manager-backend/src/service/adminRouter.ts',
+    );
+    const used = gcaLicenseManagerPermissions.filter(p => {
+      const key = Object.entries(gcaPermissions).find(([, v]) => v === p)![0];
+      return new RegExp(`requires\\(gcaPermissions\\.${key}\\)`).test(router);
+    });
+    expect(used.map(p => p.name)).toContain('gca.admin.queue.manage');
+    const table = read('HOW_TO_INTEGRATE.md').split('\n');
+    for (const { name } of used)
+      expect(table.find(l => l.startsWith(`| \`${name}\``))).not.toContain(
+        'Nothing yet',
+      );
   });
 });

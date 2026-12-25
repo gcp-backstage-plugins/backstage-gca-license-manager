@@ -138,7 +138,7 @@ function useDecision(props: DecisionProps) {
   return { api, fresh, busy, error, run, request: fresh ?? props.request };
 }
 
-function DecisionDialog(props: {
+export function DecisionDialog(props: {
   title: string;
   confirm: string;
   destructive?: boolean;
@@ -149,6 +149,8 @@ function DecisionDialog(props: {
   onSubmit: () => void;
   /** Focus on *Cancel* when the dialog opens: the least destructive action (WAI-ARIA alert dialog pattern). */
   focusCancel?: boolean;
+  /** How a failure kept in the dialog is told; the words of a decision on a request otherwise. */
+  errorWords?: (error: ErrorText) => string;
   children: ReactNode;
 }) {
   const { busy, error, ready } = props;
@@ -187,7 +189,7 @@ function DecisionDialog(props: {
                 icon
                 tabIndex={-1}
                 ref={failure}
-                title={dialogError(error)}
+                title={(props.errorWords ?? dialogError)(error)}
               />
             ) : null}
           </Flex>

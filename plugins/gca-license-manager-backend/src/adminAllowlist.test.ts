@@ -556,6 +556,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       codeLabel: 'Eligibility code',
       shadowMode: true,
       rejectionEmail: true,
+      closeEmail: true,
       // Issue #93: what an approval may give, without asking the user routes.
       durations: expect.arrayContaining([{ code: '1M', label: '1 month' }]),
     });
@@ -598,6 +599,7 @@ describeWithDatabase('authorised eligibility codes (PostgreSQL 16)', () => {
       codeLabel: 'Eligibility code',
       shadowMode: false,
       rejectionEmail: false,
+      closeEmail: false,
       durations: [],
     });
     const none = await anonymous()

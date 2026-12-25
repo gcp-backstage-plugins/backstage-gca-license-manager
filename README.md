@@ -25,16 +25,17 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, of the admin views only the authorised codes are built. See [Progress](#progress).
+> Pre-alpha, not released: the domain core (LOT-001) is delivered, the self-service page with its jobs (LOT-002) is in progress, of the admin views the authorised codes, the escalated requests, the waiting list and the delayed requests are built. See [Progress](#progress).
 
 **TL;DR**: with thousands of Gemini Code Assist seats, hard-coded order ids break at every renewal, a license without
 the IAM roles is useless, pools saturate and nobody can say who holds a seat or why. This plugin answers inside
 Backstage. **Built today**: a 9-step request wizard with directory eligibility, a waiting list and a recovery buffer,
 and the jobs that follow a renewed order, reconcile the access groups, reclaim idle seats and record deviations.
-Administrators have pages for the authorised codes and for the escalated requests (approve or reject); running a job
-is a REST API.
+Administrators have pages for the authorised codes, for the escalated requests (approve or reject), for the waiting
+list (remove) and for the delayed requests (retry or abandon), the last two with a CSV export; running a job is a REST
+API.
 **Planned, not built**: **Assign / reserve**, transfers, back-port and re-date (their rules
-exist as tested engines that nothing calls yet), the other admin pages, the inventory, CSV exports and KPIs. Google is the
+exist as tested engines that nothing calls yet), the other admin pages, the inventory, its CSV exports and KPIs. Google is the
 source of truth for seats, PostgreSQL for intent, dates and history. Status: **pre-alpha, not released** (see
 [Progress](#progress)).
 

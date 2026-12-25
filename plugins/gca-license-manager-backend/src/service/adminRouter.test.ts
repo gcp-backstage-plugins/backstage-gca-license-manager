@@ -13,6 +13,8 @@ function app(result: AuthorizeResult) {
   const list = jest.fn(async () => ({ items: [] }));
   const router = createAdminRouter({
     allowlist: { list } as any,
+    waiting: {} as any,
+    delayed: {} as any,
     approvals: {} as any,
     httpAuth: mockServices.httpAuth(),
     permissions: mockServices.permissions.mock({
@@ -23,6 +25,7 @@ function app(result: AuthorizeResult) {
     codeLabel: 'Eligibility code',
     shadowMode: false,
     rejectionEmail: true,
+    closeEmail: true,
     durations: [],
   });
   return { a: express().use(router).use(mockErrorHandler()), list };

@@ -710,9 +710,16 @@ export function createSubscriptionRefreshJob(
       user_email: string;
       last_usage_at: Date | null;
       subscription_id: string;
+      access_withheld: boolean;
     }> = await knex('license_assignments')
       .whereNull('ended_at')
-      .select('id', 'user_email', 'last_usage_at', 'subscription_id');
+      .select(
+        'id',
+        'user_email',
+        'last_usage_at',
+        'subscription_id',
+        'access_withheld',
+      );
     const flight = await inFlight(at);
     const plan = planReconcile({
       google: users,
@@ -798,6 +805,7 @@ export function createSubscriptionRefreshJob(
       new Set(active.map(a => a.user_email)),
       seated,
       flight,
+      new Set(active.filter(a => a.access_withheld).map(a => a.user_email)),
     );
     return {
       reconcile: {
@@ -831,6 +839,7 @@ export function createSubscriptionRefreshJob(
     licensedInDb: Set<string>,
     licensedInGoogle: Set<string>,
     flight: Set<string>,
+    withheld: Set<string>,
   ): Promise<Record<string, unknown>> {
     if (opts.credentials.id === 'none') return { unmanaged: true };
     let principals;
@@ -845,6 +854,7 @@ export function createSubscriptionRefreshJob(
       licensedInDb,
       licensedInGoogle,
       inFlight: flight,
+      withheld,
       maxChanges: opts.maxCredentialChanges,
     });
     if (opts.shadowMode) {
