@@ -411,6 +411,12 @@ install: the one of [README › Install](README.md#install), or the one of the p
 **To go back to an older commit**: a version older than the database does not start (`The migration directory is
 corrupt`). Do this first, while the current version still runs:
 
+- remove, in the same views, the **held** requests: an older version does not know they are held, and serves them.
+
+  ```sql
+  SELECT user_email, status FROM license_requests WHERE held_at IS NOT NULL AND status IN ('QUEUED', 'BUFFERED');
+  ```
+
 - remove, in the _Waiting list_ and _Delayed requests_ views, the requests of people who should not have the group
   access: this query gives them. Then leave the plugin running until their e-mails are sent.
 
@@ -477,6 +483,15 @@ Run the block of each migration the older version does not have, newest first, w
 block is one transaction: if a statement is refused (the role must own the tables), nothing of the block is done. Fix
 the cause and run it again. If you cannot, restore the backup you just took: an older one also loses the licenses and
 decisions recorded since, while Google keeps the licenses.
+
+```sql
+-- 20261230000000_held_requests (#168)
+BEGIN;
+ALTER TABLE license_requests DROP COLUMN held_at, DROP COLUMN access_added;
+ALTER TABLE buffer_entries DROP COLUMN check_tried_at;
+DELETE FROM knex_migrations WHERE name = '20261230000000_held_requests.js';
+COMMIT;
+```
 
 ```sql
 -- 20261229000000_order_switch_state (#151)
@@ -922,22 +937,39 @@ it answered earlier:
 |---|---|
 | The account is there and not inactive (any code, any rule) | is served |
 | Inactive, or not found (`http`, `ldap`, `google-workspace`, your module) | is **held** |
+| An account without a status | keeps its place, and is asked again at the next run |
 | `catalog` mode: not found, or a label saying inactive | is served: the catalog proves no departure |
 | No answer | keeps its place, and is asked again at the next run |
 
 A **held** request gets no license and keeps no seat. It stays in the waiting list (an approval not yet processed moves
 there) or in the delayed requests, shown as _Held: the directory no longer confirms the account_ (`waitingFor:
-account-gone`), and those behind it are served. The administrators are e-mailed once per request (`adminRequestHeld`,
-audit `request.hold`). It is released:
+account-gone`), and those behind it are served. The person reads on _My License_ that the request needs an
+administrator, without the reason. The administrators are e-mailed once per request (`adminRequestHeld`, audit
+`request.hold`); past ten e-mails an hour to an address, the others wait and leave together in one e-mail.
+
+**The access given for it is taken back**: the groups the person was not in when the plugin added them for this
+request (noted then, `license_requests.access_added`), unless a license or another request of theirs gives the access.
+A removal that fails is tried again at each run until it goes through, and `subscription-refresh` no longer counts the
+request as in flight: like anyone without a license, a plain member it finds in a target group is removed, whatever put
+them there.
+
+It is released:
 
 - by the directory: once it confirms the account again (record corrected), a later run serves it in its place;
 - by an administrator (`gca.admin.queue.manage`): _Remove_ in the waiting list, or _Abandon_ in the delayed requests;
 - by the person: they leave the waiting list.
 
 No administrator can give it a license while the directory refuses. When Google already licenses the person, the
-license is recorded without the group access, as for a removal. A `queue` run retries 200 held or unchecked requests at
-most, a `buffer-retry` run asks about 200 delayed ones at most and none after five in a row without an answer. In
-shadow mode nothing is served and nobody is asked.
+license is recorded without the group access, as for a removal.
+
+**Cost and bounds of a run**: one directory lookup per request about to be served or retried, one read of Google's
+licensed users for all those it holds, and no more lookups after two minutes. A `queue` run retries 200 held or
+unchecked requests at most, a `buffer-retry` run asks about 200 delayed ones at most and none after five in a row
+without an answer; each attempt is dated, and the next run starts with those left. In shadow mode nothing is served and
+nobody is asked.
+
+A request submitted and served at once is not asked about again: its directory check can be up to an hour old.
+An approval processed by the call that makes it asks the directory right there.
 
 ### The waiting list
 

@@ -82,20 +82,30 @@ const block = (s?: string) =>
     .map(l => `    ${l}`)
     .join('\n');
 
+/** How many holders one alert names. */
+const HOLDERS_NAMED = 20;
+
 function adminRequestHeld(v: NotificationVars): [string, string[]] {
+  const release =
+    'Each is served once the directory confirms the account again. Else remove it (Waiting list) or abandon it (Delayed requests).';
+  if ((v.holders?.length ?? 0) > 1)
+    return [
+      `Gemini Code Assist: ${v.holders!.length} requests held`,
+      [
+        'Requests of these people were accepted earlier, and the directory no longer knows their account or names it inactive: no license is given.',
+        ...v.holders!.map(h => `    ${inline(h)}`),
+        release,
+      ],
+    ];
+  const who = inline(v.requester ?? v.holders?.[0]);
   return [
-    `Gemini Code Assist: request held, ${inline(v.requester)}`,
+    `Gemini Code Assist: request held, ${who}`,
     [
-      `Request #${v.requestId ?? '?'} of ${inline(
-        v.requester,
-      )} was accepted earlier, and the directory no longer knows the account or names it inactive: no license is given.`,
-      'It is served once the directory confirms the account again. Else remove it (Waiting list) or abandon it (Delayed requests).',
+      `The request of ${who} was accepted earlier, and the directory no longer knows the account or names it inactive: no license is given.`,
+      release,
     ],
   ];
 }
-
-/** How many holders one alert names. */
-const HOLDERS_NAMED = 20;
 
 function adminAccessLeftOut(v: NotificationVars): [string, string[]] {
   const holders = v.holders ?? [];

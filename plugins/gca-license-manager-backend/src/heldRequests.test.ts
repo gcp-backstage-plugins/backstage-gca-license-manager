@@ -5,7 +5,8 @@ import {
   describeWithDatabase,
   TestDatabase,
 } from './__testUtils__/testDatabase';
-import { StartOptions } from './__testUtils__/startedPlugin';
+import { ADMIN } from './__testUtils__/escalations';
+import { GROUP, OTHER, StartOptions } from './__testUtils__/startedPlugin';
 import { startWithWaiting } from './__testUtils__/waiting';
 
 const LEAVER = 'gone.person@example.com';
@@ -306,5 +307,260 @@ describeWithDatabase('checked again before serving (PostgreSQL 16)', () => {
     await plugin.run('queue');
     await plugin.run('queue');
     expect(plugin.directory.lookups).toEqual([LEAVER, LEAVER]);
+  });
+
+  // Review of #168: a request held once the access was given for it keeps none of it.
+  describe('the access given for a request then held', () => {
+    const SECOND = 'gca-more@example.com';
+    const members = async (plugin: Plugin, group = GROUP) =>
+      (await plugin.groups.listMembers(group)).map(m => m.email);
+    const two = {
+      config: {
+        roles: { adminGroups: ['gca-admins@example.com'] },
+        credentials: {
+          mode: 'cloud-identity-groups',
+          groups: [GROUP, SECOND],
+        },
+      },
+    };
+    /** OTHER's request, delayed after the group step, then gone from the directory. */
+    async function delayedThenGone(
+      options: Partial<StartOptions> = {},
+      before: (plugin: Plugin) => Promise<unknown> = async () => {},
+    ) {
+      const plugin = await start(options);
+      await before(plugin);
+      const at = await plugin.buffer();
+      expect(await members(plugin)).toContain(OTHER);
+      plugin.directory.inactive.add(OTHER);
+      return { plugin, ...at };
+    }
+
+    it('is taken back', async () => {
+      const { plugin, requestId } = await delayedThenGone();
+      await plugin.run('buffer-retry');
+      expect((await plugin.request(requestId)).held_at).not.toBeNull();
+      expect(await members(plugin)).not.toContain(OTHER);
+      expect(await plugin.audits('credentials.revoke')).toHaveLength(1);
+    });
+
+    it('leaves a group the person was in before', async () => {
+      const { plugin } = await delayedThenGone(two, p =>
+        p.groups.addMember(SECOND, OTHER),
+      );
+      await plugin.run('buffer-retry');
+      expect(await members(plugin)).not.toContain(OTHER);
+      expect(await members(plugin, SECOND)).toContain(OTHER);
+    });
+
+    it('is left to another license', async () => {
+      const { plugin } = await delayedThenGone();
+      const order = await db.knex('subscriptions').first();
+      await db.knex('license_assignments').insert({
+        user_email: OTHER,
+        subscription_id: order.id,
+        source: 'AUTO',
+        duration_code: '1M',
+        assigned_at: new Date(),
+        expires_at: new Date(Date.now() + 30 * 24 * HOUR),
+      });
+      await plugin.run('buffer-retry');
+      expect(await members(plugin)).toContain(OTHER);
+    });
+
+    it('is taken back at a later run when the groups cannot be reached', async () => {
+      const { plugin } = await delayedThenGone();
+      const state: Set<string> = (plugin.groups as any).state.get(GROUP);
+      const broken = jest.spyOn(state, 'delete').mockImplementation(() => {
+        throw new Error('groups HTTP 503');
+      });
+      await plugin.run('buffer-retry');
+      expect(await members(plugin)).toContain(OTHER);
+      broken.mockRestore();
+      // Also while the directory is down: what was given is not forgotten.
+      plugin.directory.down = true;
+      await plugin.run('buffer-retry');
+      expect(await members(plugin)).not.toContain(OTHER);
+    });
+
+    it('is not spared by the reconciliation as a request in flight', async () => {
+      const { plugin } = await delayedThenGone();
+      const state: Set<string> = (plugin.groups as any).state.get(GROUP);
+      const broken = jest.spyOn(state, 'delete').mockImplementation(() => {
+        throw new Error('groups HTTP 503');
+      });
+      await plugin.run('buffer-retry');
+      broken.mockRestore();
+      await plugin.run('subscription-refresh');
+      expect(await members(plugin)).not.toContain(OTHER);
+    });
+  });
+
+  describe('what a run costs', () => {
+    const many = async (
+      n: number,
+      f: (email: string, i: number) => unknown,
+    ) => {
+      for (let i = 0; i < n; i++) await f(`gone${i}@example.com`, i);
+    };
+
+    it('tries the delayed request behind 200 held ones at the next run', async () => {
+      const plugin = await start();
+      await many(200, async email => {
+        await delayed(plugin, email);
+        plugin.directory.gone.add(email);
+      });
+      await delayed(plugin, NEXT);
+      await plugin.run('buffer-retry');
+      expect(await served(NEXT)).toBe(false);
+      await plugin.run('buffer-retry');
+      expect(await served(NEXT)).toBe(true);
+    }, 180_000);
+
+    it('asks about at most 200 delayed and 200 recorded waiting requests', async () => {
+      const plugin = await start();
+      await many(203, async (email, i) => {
+        await waits(plugin, email, APPROVED, i / 100);
+      });
+      await db.knex('queue_entries').update({ check_failed_at: new Date() });
+      await many(203, email => delayed(plugin, `late.${email}`));
+      plugin.google.seats = 0;
+      plugin.directory.down = false;
+      plugin.directory.noStatus = new Set();
+      plugin.directory.lookups.length = 0;
+      await many(203, email => plugin.directory.gone.add(email));
+      await plugin.run('queue');
+      expect(plugin.directory.lookups).toHaveLength(200);
+      plugin.directory.lookups.length = 0;
+      await many(203, email => plugin.directory.gone.add(`late.${email}`));
+      await plugin.run('buffer-retry');
+      expect(plugin.directory.lookups).toHaveLength(200);
+    }, 300_000);
+
+    it('reads the licensed users of Google once, however many are held', async () => {
+      const plugin = await start();
+      await many(3, async email => {
+        await delayed(plugin, email);
+        plugin.directory.gone.add(email);
+      });
+      const reads = () =>
+        jest
+          .mocked(global.fetch)
+          .mock.calls.filter(([url]) =>
+            String(url).includes('enumerateLicensedUsers'),
+          ).length;
+      const before = reads();
+      await plugin.run('buffer-retry');
+      expect(reads() - before).toBe(1);
+      expect(
+        await db.knex('license_requests').whereNotNull('held_at'),
+      ).toHaveLength(3);
+    });
+
+    it.each(['queue', 'buffer-retry'] as const)(
+      'stops looking up after two minutes (%s)',
+      async job => {
+        const plugin = await start();
+        await many(3, async (email, i) => {
+          if (job === 'queue') await waits(plugin, email, APPROVED, i);
+          else await delayed(plugin, email);
+          plugin.directory.gone.add(email);
+        });
+        const real = Date.now.bind(Date);
+        let late = 0;
+        jest.spyOn(Date, 'now').mockImplementation(() => real() + late);
+        plugin.directory.onLookup = async () => {
+          late += 3 * 60_000;
+        };
+        plugin.directory.lookups.length = 0;
+        await plugin.run(job);
+        expect(plugin.directory.lookups).toHaveLength(1);
+      },
+    );
+  });
+
+  it('keeps the place of an account the directory gives no status for', async () => {
+    const plugin = await start();
+    const { requestId } = await waits(plugin, LEAVER);
+    plugin.directory.noStatus.add(LEAVER);
+    await plugin.run('queue');
+    expect(await served(LEAVER)).toBe(false);
+    expect(await plugin.request(requestId)).toMatchObject({
+      status: 'QUEUED',
+      held_at: null,
+    });
+    plugin.directory.noStatus.clear();
+    await plugin.run('queue');
+    expect(await served(LEAVER)).toBe(true);
+  });
+
+  it('frees the seat a held request had reserved', async () => {
+    const plugin = await start();
+    const { requestId } = await delayed(plugin, LEAVER);
+    await db
+      .knex('license_requests')
+      .where({ id: requestId })
+      .update({ reserved_at: new Date() });
+    plugin.directory.gone.add(LEAVER);
+    await plugin.run('buffer-retry');
+    expect((await plugin.request(requestId)).reserved_at).toBeNull();
+  });
+
+  it('gives a resumed approval its place from the day it was decided', async () => {
+    const plugin = await start();
+    const decided = new Date(Date.now() - 48 * HOUR);
+    await db.knex('license_requests').insert({
+      user_email: LEAVER,
+      status: 'PENDING_ADMIN',
+      duration_code: '1M',
+      escalated_at: decided,
+      decided_at: decided,
+      ...APPROVED,
+    });
+    await waits(plugin, NEXT);
+    plugin.google.seats = 0;
+    plugin.directory.gone.add(LEAVER);
+    await plugin.run('buffer-retry');
+    expect((await listed(plugin)).map(([email]: string[]) => email)).toEqual([
+      LEAVER,
+      NEXT,
+    ]);
+  });
+
+  it('never loses a notice over the hourly limit: one e-mail groups them', async () => {
+    const plugin = await start();
+    for (let i = 0; i < 10; i++)
+      await db.knex('notifications').insert({
+        recipient: ADMIN,
+        event_type: 'adminRequestHeld',
+        subject: 'Request held',
+        status: 'SENT',
+        created_at: new Date(),
+      });
+    await waits(plugin, LEAVER);
+    await waits(plugin, 'second.leaver@example.com', APPROVED, 1);
+    plugin.directory.gone.add(LEAVER);
+    plugin.directory.gone.add('second.leaver@example.com');
+    await plugin.run('queue');
+    expect(await told(plugin)).toEqual([]);
+    const real = Date.now.bind(Date);
+    jest.spyOn(Date, 'now').mockImplementation(() => real() + 61 * 60_000);
+    await plugin.run('queue');
+    const mails = await told(plugin);
+    expect(mails).toHaveLength(1);
+    expect(mails[0].text).toContain(LEAVER);
+    expect(mails[0].text).toContain('second.leaver@example.com');
+  });
+
+  it('says on My license that the request needs an administrator, without why', async () => {
+    const plugin = await start();
+    await plugin.queue();
+    const status = async () =>
+      (await plugin.get('/me/status', OTHER)).body.held;
+    expect(await status()).toBeUndefined();
+    plugin.google.seats = 5;
+    plugin.directory.gone.add(OTHER);
+    await plugin.run('queue');
+    expect(await status()).toBe(true);
   });
 });

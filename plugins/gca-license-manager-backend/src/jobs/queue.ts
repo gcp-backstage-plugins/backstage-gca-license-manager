@@ -11,6 +11,7 @@ import {
   UnknownDurationError,
 } from '../service/fulfilment';
 import type { Recheck, RequestService } from '../service/requests';
+import { outOfTime, servingRun } from '../service/servingRun';
 import { JobFailure, JobFn } from './runner';
 
 export const QUEUE_BATCH = 50;
@@ -78,6 +79,7 @@ export function createQueueJob(opts: {
     if (opts.shadowMode) {
       return { served: 0, waiting: (await waiting()).length, shadowKept: true };
     }
+    const run = servingRun();
     let served = 0;
     let buffered = 0;
     let failed = 0;
@@ -139,11 +141,16 @@ export function createQueueJob(opts: {
       id: number;
       requestId: number;
     }): Promise<Recheck> => {
-      const res = await opts.requests.recheckRequest(entry.requestId);
+      const res = await opts.requests.recheckRequest(
+        entry.requestId,
+        undefined,
+        run,
+      );
       if (res.answered) {
         answered = true;
         held.clear();
       }
+      // Every attempt is dated, so that none stays ahead of the others for good.
       if (res.result === 'held') {
         // Recorded already: retried with those that cannot be checked, and nobody waits behind it.
         broken.set(entry.id, entry.requestId);
@@ -156,7 +163,12 @@ export function createQueueJob(opts: {
         await tried(entry.id, new Date());
       } else {
         broken.delete(entry.id);
-        await tried(entry.id, null);
+        await tried(
+          entry.id,
+          ['ready', 'refused', 'licensed'].includes(res.result)
+            ? null
+            : new Date(),
+        );
         if (res.result === 'ready')
           await knex('queue_entries')
             .where({ id: entry.id })
@@ -235,6 +247,7 @@ export function createQueueJob(opts: {
       .slice(0, QUEUE_RETRY_BOUND);
     let stillFailing = 0;
     for (const e of retries) {
+      if (outOfTime(run)) break;
       if (
         stillFailing >= QUEUE_FAILED_RETRIES &&
         !answered &&
@@ -248,6 +261,7 @@ export function createQueueJob(opts: {
     // A request held takes no place in the batch: those behind it are served in the same run.
     let batch = QUEUE_BATCH;
     for (let i = 0; i < batch; i++) {
+      if (outOfTime(run)) break;
       if (!answered && silent >= QUEUE_SILENCE_LIMIT) {
         if (!(await askSomeoneElse())) break;
       }

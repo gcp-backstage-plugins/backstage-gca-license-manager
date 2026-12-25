@@ -5,7 +5,8 @@
  * FAILED and release its seat (FulfilmentService). Shadow mode keeps every entry (`shadowKept`).
  *
  * Each entry is checked in the directory just before its retry: at most `QUEUE_RETRY_BOUND` a run, none after
- * `QUEUE_SILENCE_LIMIT` in a row without an answer, and those that got none are asked after the others.
+ * `QUEUE_SILENCE_LIMIT` in a row without an answer or past the time limit of the run. Every attempt is dated: the next
+ * run starts with those not asked, then those asked the longest ago.
  *
  * A refusal of the plugin's own access stops the retries, entries and attempts unchanged (issue #101). The entries
  * refused before come last, the least recently refused first, so that none holds the others. Only a retry that made
@@ -31,7 +32,8 @@ import {
   QUEUE_RETRY_BOUND,
   QUEUE_SILENCE_LIMIT,
 } from './queue';
-import { JobFailure, JobFn } from './runner';
+import { outOfTime, ServingRun, servingRun } from '../service/servingRun';
+import { JobContext, JobFailure, JobSummary } from './runner';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const EMAIL_RETRY_DAYS = 7;
@@ -48,9 +50,9 @@ export function createBufferRetryJob(opts: {
   now?: () => Date;
   /** Called when a retry assigned or queued someone (the queue job may serve next). */
   onProgress?: () => void;
-}): JobFn {
+}): (ctx: JobContext, run?: ServingRun) => Promise<JobSummary> {
   const now = opts.now ?? (() => new Date());
-  return async () => {
+  return async (_ctx, run = servingRun()) => {
     const { knex } = opts;
     const entries = await knex('buffer_entries')
       .where({ status: 'PENDING' })
@@ -80,18 +82,26 @@ export function createBufferRetryJob(opts: {
         add('shadowKept');
         continue;
       }
-      if (asked >= QUEUE_RETRY_BOUND || silent >= QUEUE_SILENCE_LIMIT) {
+      if (
+        asked >= QUEUE_RETRY_BOUND ||
+        silent >= QUEUE_SILENCE_LIMIT ||
+        outOfTime(run)
+      ) {
         add('notAsked');
         continue;
       }
       asked++;
       try {
-        const check = await opts.requests.recheckRequest(Number(e.request_id));
+        const check = await opts.requests.recheckRequest(
+          Number(e.request_id),
+          undefined,
+          run,
+        );
         const unanswered = check.result === 'unchecked' && !check.answered;
         silent = unanswered ? silent + 1 : 0;
         await knex('buffer_entries')
           .where({ id: e.id })
-          .update({ check_tried_at: unanswered ? now() : null });
+          .update({ check_tried_at: now() });
         if (check.result !== 'ready') {
           // Refused: closed. Otherwise kept as it is, no attempt counted.
           if (check.result === 'refused') add('refused');

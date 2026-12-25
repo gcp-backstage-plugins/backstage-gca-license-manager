@@ -101,6 +101,8 @@ const ACCESS_UNMANAGED: [RagStatus, string, string] = [
   'This portal does not manage the project access. If Gemini Code Assist does not work in your IDE, contact support.',
 ];
 
+const NEEDS_ADMINISTRATOR = 'Your request needs an administrator.';
+
 const STAGES: Record<string, string> = {
   CREDENTIALS: 'Project access',
   LICENSE: 'License assignment',
@@ -632,7 +634,9 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
       return (
         <FrameSection title="Your request is being completed">
           <Text as="p">
-            Priority assignment in progress — check back in ~10 minutes.
+            {s.held
+              ? NEEDS_ADMINISTRATOR
+              : 'Priority assignment in progress — check back in ~10 minutes.'}
           </Text>
           {s.buffer ? (
             <Facts
@@ -698,8 +702,9 @@ function Frame(props: { status: MeStatus; now: Date; act: Act; api: Actions }) {
       return (
         <FrameSection title="Pool exhausted">
           <Text as="p">
-            You are on the waiting list: a license is assigned as soon as a seat
-            is free.
+            {s.held
+              ? NEEDS_ADMINISTRATOR
+              : 'You are on the waiting list: a license is assigned as soon as a seat is free.'}
           </Text>
           {s.queue ? (
             <Facts

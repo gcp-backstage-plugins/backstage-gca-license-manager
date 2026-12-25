@@ -47,6 +47,7 @@ import { logged } from './logged';
 import { renewalVars, renewedLicense } from './renewal';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { RequestService } from './requests';
+import { outOfTime, ServingRun, servingRun } from './servingRun';
 import { auditExport, auditIn } from './writes';
 
 const TABLE = 'license_requests';
@@ -517,7 +518,9 @@ export class ApprovalsService {
    * at the first refusal of the plugin's own access (each attempt grants the group), and at a busy pool (each would
    * wait for it in turn).
    */
-  async resume(): Promise<{ resumed: number; refusedBy?: string }> {
+  async resume(
+    run: ServingRun = servingRun(),
+  ): Promise<{ resumed: number; refusedBy?: string }> {
     const { knex, config } = this.options;
     if (config.shadowMode) return { resumed: 0 };
     const rows: Row[] = await knex(TABLE)
@@ -535,7 +538,12 @@ export class ApprovalsService {
     let silent = 0;
     for (const r of rows) {
       // Approved some time ago: the directory is asked again before anything is given.
-      const check = await this.options.requests.recheckRequest(Number(r.id));
+      if (outOfTime(run)) break;
+      const check = await this.options.requests.recheckRequest(
+        Number(r.id),
+        undefined,
+        run,
+      );
       if (check.result === 'unchecked' && !check.answered) {
         await knex(TABLE)
           .where({ id: r.id })

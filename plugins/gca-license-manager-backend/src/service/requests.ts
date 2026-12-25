@@ -81,10 +81,13 @@ import {
 } from './closing';
 import type { NoticeOutbox } from './noticeOutbox';
 import type { Notifier } from './notifier';
+import type { MembershipLister } from './credentials';
+import { WHOLE_ACCESS } from './credentials';
 import { inPool, PoolLockTimeoutError } from './pool';
+import { ServingRun, servingRun } from './servingRun';
 import { countingCodes } from './allowlist';
 import { renewalVars } from './renewal';
-import { auditIn } from './writes';
+import { auditIn, guardedShadowWrite } from './writes';
 
 // oracle: internal/service/request.go:145-147
 export const DIRECTORY_UNAVAILABLE_MESSAGE =
@@ -176,7 +179,10 @@ export interface RequestServiceOptions {
   notifier: Notifier;
   adminAlerts?: Pick<NoticeOutbox, 'alert' | 'escalated' | 'kick'>;
   /** Read to say whether a person not confirmed already holds the access. */
-  credentials: Pick<GcaCredentialsProvider, 'id' | 'listPrincipals'>;
+  credentials: Pick<
+    GcaCredentialsProvider,
+    'id' | 'listPrincipals' | 'revokeAccess'
+  >;
   audit: AuditLog;
   logger: LoggerService;
   now?: () => Date;
@@ -360,6 +366,8 @@ export class RequestService {
             ? latest
             : undefined);
     if (shown) out.request = this.requestView(shown);
+    // The person is told to see an administrator, not why.
+    if (!active && shown?.held_at) out.held = true;
 
     if (active) {
       const req = active.request_id
@@ -910,8 +918,9 @@ export class RequestService {
     id: number,
     /** Written with the closing of a refused request, when someone asked for this check. */
     refusalAudit?: Parameters<AuditLog['append']>[0],
+    run: ServingRun = servingRun(),
   ): Promise<Recheck> {
-    const res = await this.checkAgain(id, refusalAudit);
+    const res = await this.checkAgain(id, run, refusalAudit);
     if (res.result === 'unchecked' || res.result === 'no-code')
       await this.options.fulfilment.releaseReservation(id);
     return res;
@@ -919,6 +928,7 @@ export class RequestService {
 
   private async checkAgain(
     id: number,
+    run: ServingRun,
     refusalAudit?: Parameters<AuditLog['append']>[0],
   ): Promise<Recheck> {
     const kept = (result: Recheck['result'], answered = false): Recheck => ({
@@ -936,7 +946,7 @@ export class RequestService {
       )
       .first();
     if (!r) return kept('ready');
-    if (!needsNewCheck(r)) return this.stillThere(r);
+    if (!needsNewCheck(r)) return this.stillThere(r, run);
     // With an empty list everyone would be refused: the operator has not finished going live.
     if (!(await this.allowedCodes().first())) return kept('no-code');
     const failed = (why: string, answered: boolean) => {
@@ -1002,17 +1012,23 @@ export class RequestService {
    * after an administrator's approval (`judge`): a code or a rule changed since does not undo the acceptance, the
    * catalog not listing someone proves nothing, and no answer keeps the place for the next run.
    */
-  private async stillThere(r: Row): Promise<Recheck> {
+  private async stillThere(r: Row, run: ServingRun): Promise<Recheck> {
     const id = Number(r.id);
     const asked = this.now();
-    const judged = await this.judge(r.user_email, {}, true, true);
-    if (judged === 'unanswered') {
+    const judged = await this.judge(r.user_email, {}, true, true, true);
+    if (judged === 'unanswered' || judged === 'unjudged') {
       this.options.logger.warn(
-        `request ${id} could not be checked: the directory lookup failed`,
+        `request ${id} could not be checked: ${
+          judged === 'unjudged'
+            ? 'its account has no status'
+            : 'the directory lookup failed'
+        }`,
       );
-      return { result: 'unchecked', answered: false };
+      // What a held request was given is taken back whatever the directory says today.
+      if (r.held_at) await this.takeBack(id);
+      return { result: 'unchecked', answered: judged === 'unjudged' };
     }
-    if (judged === 'refused') return this.hold(r);
+    if (judged === 'refused') return this.hold(r, run);
     // A hold written since this lookup was asked is newer than its answer, and stays.
     await this.knex('license_requests')
       .where({ id })
@@ -1026,12 +1042,13 @@ export class RequestService {
    * processed goes to the waiting list, where an administrator can remove it. Unless Google already licenses the user
    * (`closing.ts`): the license is then recorded without the access. The administrators are told the first time.
    */
-  private async hold(r: Row): Promise<Recheck> {
+  private async hold(r: Row, run: ServingRun): Promise<Recheck> {
     const id = Number(r.id);
     const email: string = r.user_email;
     let first = false;
     const done = await this.unlessLicensed(r, {
       api: 'JOB',
+      run,
       audit: {
         actor: DIRECTORY_CHECK_ACTOR,
         action: 'request.record',
@@ -1079,6 +1096,7 @@ export class RequestService {
       },
     });
     if (done !== 'closed') return done;
+    await this.takeBack(id);
     if (first)
       await this.options.adminAlerts?.alert(
         'adminRequestHeld',
@@ -1086,6 +1104,59 @@ export class RequestService {
         id,
       );
     return { result: 'held', answered: true };
+  }
+
+  /**
+   * Takes back the access that was given for a held request (`access_added`: what the person did not hold then), unless
+   * a license or another request of theirs gives it. Kept on the request until it is done, and tried again at each
+   * look at it.
+   */
+  private async takeBack(id: number): Promise<void> {
+    const { credentials, logger } = this.options;
+    const r: Row | undefined = await this.knex('license_requests')
+      .where({ id })
+      .whereNotNull('held_at')
+      .first('user_email', 'access_added');
+    if (!r?.access_added?.length) return;
+    const email: string = r.user_email;
+    const elsewhere =
+      (await this.knex('license_assignments')
+        .where({ user_email: email })
+        .whereNull('ended_at')
+        .first('id')) ??
+      (await this.knex('license_requests')
+        .where({ user_email: email })
+        .whereNot({ id })
+        .whereNull('held_at')
+        .where('processing_until', '>', this.now())
+        .first('id'));
+    if (elsewhere) return;
+    const groups = credentials as typeof credentials &
+      Partial<MembershipLister>;
+    try {
+      await guardedShadowWrite({
+        shadowMode: this.options.config.shadowMode,
+        logger,
+        audit: this.options.audit,
+        action: 'credentials.revoke',
+        target: email,
+        actor: DIRECTORY_CHECK_ACTOR,
+        write: () =>
+          groups.removeFrom && !r.access_added.includes(WHOLE_ACCESS)
+            ? groups.removeFrom(email, r.access_added)
+            : credentials.revokeAccess(email),
+      });
+    } catch (e) {
+      logger.warn(
+        `request ${id}: the access given for it is not taken back yet, ${
+          (e as Error)?.name
+        }`,
+      );
+      return;
+    }
+    await this.knex('license_requests')
+      .where({ id })
+      .update({ access_added: null, credentials_at: null });
   }
 
   /**
@@ -1152,7 +1223,10 @@ export class RequestService {
    */
   private async unlessLicensed(
     r: Row,
-    opts: Pick<Closing, 'api' | 'audit' | 'close'>,
+    {
+      run,
+      ...opts
+    }: Pick<Closing, 'api' | 'audit' | 'close'> & { run?: ServingRun },
   ): Promise<Recheck | 'closed'> {
     const id = Number(r.id);
     const email: string = r.user_email;
@@ -1166,7 +1240,7 @@ export class RequestService {
         {
           knex: this.knex,
           shadowMode: false,
-          fulfilment: this.options.fulfilment,
+          fulfilment: run ? this.readingOnce(run) : this.options.fulfilment,
           // Just answered: not asked twice.
           requests: { accessAnswer: async () => 'refused' },
           credentials: this.options.credentials,
@@ -1198,6 +1272,26 @@ export class RequestService {
       return kept('licensed', { recorded: { withheld: done.withheld } });
     }
     return 'closed';
+  }
+
+  /** The fulfilment as a run sees it: Google's licensed users are read once for every request it holds. */
+  private readingOnce(run: ServingRun) {
+    const { fulfilment } = this.options;
+    return {
+      submit: fulfilment.submit.bind(fulfilment),
+      licensedNow: async (email: string, api: 'ADMIN' | 'UX' | 'JOB') => {
+        const current = await this.knex('subscriptions')
+          .where({ is_current: true })
+          .first('id');
+        if (!current) return { order: undefined, licensed: false };
+        let users = run.licensed.get(current.id);
+        if (!users) {
+          users = await fulfilment.licensedOn(current.id, api);
+          run.licensed.set(current.id, users);
+        }
+        return { order: current.id as string, licensed: users.has(email) };
+      },
+    };
   }
 
   /** Whether the directory answers a lookup, whatever it says of the account. */
@@ -1465,6 +1559,8 @@ export class RequestService {
     answers: Record<string, string>,
     trainingCompleted: boolean,
     approved: boolean,
+    /** An account the directory gives no status for is not judged: it is asked again. */
+    needsStatus = false,
   ): Promise<Judgment> {
     // For an approved person only the account counts: neither the codes nor the adopter's rules are asked.
     const checked = approved
@@ -1477,6 +1573,14 @@ export class RequestService {
         this.directorySource,
         this.policy.eligibility.allowedAccountStatuses,
       );
+    const noStatus =
+      needsStatus &&
+      !!checked.account &&
+      directoryActivity(
+        checked.account.status,
+        this.policy.eligibility.allowedAccountStatuses,
+      ) === 'unknown';
+    if (noStatus) return 'unjudged';
     if (approved ? stays : checked.outcome === 'OK') return 'confirmed';
     if (checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus)
       return 'unanswered';

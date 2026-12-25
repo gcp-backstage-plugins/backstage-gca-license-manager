@@ -13,7 +13,7 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
-| 2026-12-25 | `serving.recheck` | A request already approved, by an administrator or accepted automatically and waiting, is checked again in the directory just before the license is given: whoever is gone (inactive, or not found where that proves something) gets no license, the request is held, the administrators are told once and nobody behind is blocked; while the directory is down the person keeps the place and is asked again at the next run (#26). | Operator, 2026-12-25 (decision sheet, question 5) | in force |
+| 2026-12-25 | `serving.recheck` | A request already approved is checked again in the directory just before the license is given: whoever is gone gets no license, the request is held and the administrator is told; while the directory is down the place is kept (#26). | Operator, 2026-12-25 (decision sheet, question 5) | in force |
 | 2026-12-25 | `reconciliation.last-check` | A holder the last re-check did not confirm is put back in the access groups only when the directory, asked again, confirms them as a closing would (an account it knows and does not name inactive for one an administrator approved, an accepted check for the others; no eligibility code allowed yet is not a refusal, the catalog not listing someone proves nothing; while it does not answer, the last re-check stands); access still held is not removed by this, and those refused are counted at each run and e-mailed to the administrators once (#124). | Operator, 2026-12-25 (decision sheet, question 19) | in force |
 | 2026-12-25 | `approvals.no-status` | An account without a status gets "try again later" at its own check, and an administrator can approve its escalated request, the audit recording its status as `unknown` (#135). | Operator, 2026-12-25 (decision sheet, question 19) | in force |
 | 2026-12-23 | `approvals.inactive-account` | Only absence from a real directory (HTTP API, LDAP, Google Workspace) or the source's own `inactive` is a departure: such a person is blocked from the request on (no escalation, no administrator alert, *My License* asks them to have their record corrected and check again, the server says whether an escalation is possible) and cannot be approved; a person present with another status that is not allowed (for example `ON_LEAVE`) gets no automatic approval but may escalate and be approved, and the texts say which case it is; in `catalog` mode neither absence nor a status proves anything, at the escalation or at the approval; an outage or an ambiguous answer means try again later, never absent or inactive (#26). | Operator, 2026-12-23 (orchestrator relay) | in force |
@@ -60,6 +60,14 @@ answers that are not standing rules.
 ## Proposed (not binding until the operator records them above)
 
 Not asked to the operator.
+
+- `serving.recheck-automatic`: a request accepted automatically and waiting is checked again the same way; only the
+  account counts (a code or a rule changed since does not undo the acceptance, the catalog proves no departure, an
+  account without a status is asked again); the administrators are told once and nobody behind is blocked (#26).
+- `serving.held-access`: the access given for a request then held is taken back, not the access the person held
+  before or holds by another license (#26).
+- `serving.held-sentence`: a person whose request is held reads on *My License* that it needs an administrator, without
+  the reason (#26).
 
 - `accounts.one-match`: an account is external as soon as one pattern, the suffix, the directory flag or one rule matches (#117).
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
