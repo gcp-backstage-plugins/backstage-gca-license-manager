@@ -373,14 +373,15 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
-   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
-   the suite, install commits that pin the same one):
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>`. With several plugins of
+   the suite whose commits pin different gcp-core commits, use the newest of those gcp-core commits on every gcp-core
+   line:
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=1c2392f817414ce90439ce665e1d963b814e9332",
-    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=7f3f283e21e5932024d295ccae680f09b0152825",
     "@gcp-backstage/backstage-plugin-gca-license-manager": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gca-license-manager-backend": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-gca-license-manager-common": "git+https://github.com/gcp-backstage-plugins/backstage-gca-license-manager.git#workspace=@gcp-backstage/backstage-plugin-gca-license-manager-common&commit=<sha>",
