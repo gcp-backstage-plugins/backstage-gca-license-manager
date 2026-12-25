@@ -751,6 +751,25 @@ describeWithDatabase('renewal checks (PostgreSQL 16)', () => {
       expect((await plugin.reject(id)).status).toBe(200);
     });
 
+    // Issue #138: the dialog must not promise an extension that the server will refuse.
+    it('says on the request that the license was renewed since', async () => {
+      const { plugin, before } = await holding();
+      const id = await waiting(plugin);
+      const detail = async () =>
+        (await plugin.get(`/admin/approvals/${id}`, ME)).body.renewal;
+      expect(await detail()).toEqual({
+        licenseEndsAt: new Date(before).toISOString(),
+      });
+      await db
+        .knex('license_assignments')
+        .where({ user_email: OTHER })
+        .update({ expires_at: new Date(before + 30 * DAY) });
+      expect(await detail()).toEqual({
+        licenseEndsAt: new Date(before + 30 * DAY).toISOString(),
+        renewedSince: true,
+      });
+    });
+
     it('gives the rules the last answers of a holder whose license has no request', async () => {
       const seen: unknown[] = [];
       const { plugin, before } = await holding({

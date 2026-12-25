@@ -2,13 +2,48 @@
  * The administration (issue #90): the frame of every admin view. It offers the views whose permission the user holds
  * and refuses the others in words; each route of the backend checks its permission whatever is shown here.
  */
+import { useApi } from '@backstage/core-plugin-api';
 import { Alert, Box, Container, Flex, Text } from '@backstage/ui';
 import type { AdminCapabilities } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { ShadowModeBadge } from '@gcp-backstage/backstage-plugin-gcp-core-react';
+import { useCallback, useEffect, useState } from 'react';
+import { gcaLicenseManagerApiRef } from '../api';
 import { AdminSection, allowedSections } from './adminSections';
 import { ErrorText, READABLE_ERRORS } from './format';
 import { LoadError } from './LoadError';
+import { useLoad } from './useLoad';
 import { ViewLink } from './ViewLink';
+
+/** The link of one view, with its count when it has one that can be read; `counted` asks for it again. */
+function SectionLink(props: {
+  section: AdminSection;
+  current: boolean;
+  counted: number;
+}) {
+  const { section, current, counted } = props;
+  const api = useApi(gcaLicenseManagerApiRef);
+  const read = useCallback(
+    async () => section.count?.(api),
+    // Read again when the view says so.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [api, section.count, counted],
+  );
+  const { data, error } = useLoad(read);
+  // While it is read again the former count stays; a failed read shows none.
+  const [count, setCount] = useState<number>();
+  useEffect(() => {
+    if (data !== undefined || error) setCount(data);
+  }, [data, error]);
+  return (
+    <ViewLink
+      level="view"
+      search={`?view=admin&section=${section.id}`}
+      current={current}
+    >
+      {count === undefined ? section.label : `${section.label} (${count})`}
+    </ViewLink>
+  );
+}
 
 export function AdminPage(props: {
   capabilities: AdminCapabilities | undefined;
@@ -21,6 +56,8 @@ export function AdminPage(props: {
   const { capabilities, error, sections, section } = props;
   const allowed = allowedSections(sections, capabilities);
   const shown = section ? allowed.find(s => s.id === section) : allowed[0];
+  const [counted, setCounted] = useState(0);
+  const recount = useCallback(() => setCounted(n => n + 1), []);
 
   let body;
   if (error) {
@@ -57,19 +94,17 @@ export function AdminPage(props: {
         <Box as="nav" aria-label="Administration views">
           <Flex gap="2" style={{ flexWrap: 'wrap' }}>
             {allowed.map(s => (
-              <ViewLink
+              <SectionLink
                 key={s.id}
-                level="view"
-                search={`?view=admin&section=${s.id}`}
+                section={s}
                 current={s.id === shown?.id}
-              >
-                {s.label}
-              </ViewLink>
+                counted={counted}
+              />
             ))}
           </Flex>
         </Box>
         {shown ? (
-          shown.render(capabilities)
+          shown.render(capabilities, recount)
         ) : (
           <Alert
             role="alert"

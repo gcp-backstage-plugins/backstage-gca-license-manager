@@ -1,7 +1,7 @@
 /**
- * The escalated requests waiting for a decision (issue #93, spec §5.1): filtered and paged cards, and one request by
- * its id (`&request=<id>`). No address goes into a URL or into the storage of the browser, so there is no search by
- * e-mail.
+ * The escalated requests waiting for a decision (issue #93, spec §5.1): a search by e-mail, filtered and paged cards
+ * of two lines, and one request by its id (`&request=<id>`). No address goes into a URL or into the storage of the
+ * browser: a search is sent in the body of its call (issue #138).
  */
 import { useApi } from '@backstage/core-plugin-api';
 import {
@@ -29,13 +29,10 @@ import {
   durationLabel,
   Durations,
   expiry,
-  licenseEnd,
   or,
 } from './approvalText';
 import { ChoiceField } from './ChoiceField';
-import { Fact, Facts } from './Facts';
 import { FieldAlert } from './FieldAlert';
-import { day } from './format';
 import { LoadError } from './LoadError';
 import { Notice, RequestDetail } from './RequestDetail';
 import { CsvExport } from './CsvExport';
@@ -46,6 +43,7 @@ export const REQUESTS_PAGE_SIZE = 20;
 
 const ANY = 'any';
 const NO_FILTER = {
+  search: '',
   accountType: ANY,
   directoryOutcome: ANY,
   duration: ANY,
@@ -82,7 +80,14 @@ function toQuery(f: Filters): Query {
     'source',
   ] as const)
     if (f[key] !== ANY) set[key] = f[key];
-  for (const key of ['businessUnit', 'division', 'site', 'from', 'to'] as const)
+  for (const key of [
+    'search',
+    'businessUnit',
+    'division',
+    'site',
+    'from',
+    'to',
+  ] as const)
     if (f[key].trim()) set[key] = f[key].trim();
   return { ...set, ...SORTS[f.sort] };
 }
@@ -125,6 +130,16 @@ function FilterForm(props: {
           }}
         >
           <Flex direction="column" gap="3">
+            <Box style={{ maxWidth: '28rem' }}>
+              <TextField
+                label="Requester e-mail"
+                placeholder="All of it, or a part"
+                // Addresses are not to be remembered by the browser.
+                autoComplete="off"
+                value={filters.search}
+                onChange={set('search')}
+              />
+            </Box>
             <Flex gap="3" style={{ flexWrap: 'wrap' }}>
               <ChoiceField
                 style={field}
@@ -232,6 +247,44 @@ function FilterForm(props: {
   );
 }
 
+/** One value of a card, its label before it. */
+function Item(props: { label: string; value: string; long?: boolean }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        gap: 'var(--bui-space-1)',
+        minWidth: 0,
+        // The reason takes what is left of its line, and is cut there: the detail has it whole.
+        ...(props.long ? { flex: '1 1 14rem' } : {}),
+      }}
+    >
+      <dt>
+        <Text variant="body-small" color="secondary">
+          {`${props.label}:`}
+        </Text>
+      </dt>
+      <dd
+        title={props.long ? props.value : undefined}
+        style={{
+          margin: 0,
+          minWidth: 0,
+          ...(props.long
+            ? {
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }
+            : {}),
+        }}
+      >
+        <Text variant="body-small">{props.value}</Text>
+      </dd>
+    </div>
+  );
+}
+
+/** Who asks, then why, what the check said, for how long and until when. */
 function RequestCard(props: {
   request: ApprovalRequest;
   durations: Durations;
@@ -242,67 +295,88 @@ function RequestCard(props: {
   return (
     <Card>
       <CardBody>
-        <Flex direction="column" gap="3">
-          <Flex align="center" gap="2" style={{ flexWrap: 'wrap' }}>
-            <Text
-              as="h3"
-              variant="body-large"
-              weight="bold"
-              style={{ overflowWrap: 'anywhere' }}
+        <Flex direction="column" gap="2">
+          <Flex align="center" justify="between" gap="2">
+            <Flex
+              align="center"
+              gap="2"
+              style={{ flexWrap: 'wrap', minWidth: 0 }}
             >
-              {r.userEmail}
-            </Text>
-            {r.own ? (
-              <StatusChip status="grey" label="Your own request" />
-            ) : null}
-            {r.renewal ? <StatusChip status="grey" label="Renewal" /> : null}
-            {r.directory.accountType === 'external' ? (
-              <StatusChip status="amber" label="External account" />
-            ) : null}
-          </Flex>
-          <Facts
-            rows={[
-              ['Reason', or(r.escalation.reason)],
-              ['What the requester was told', or(r.directory.reason)],
-              ['Directory check', directoryOutcome(r)],
-              ['Duration asked', durationLabel(props.durations, r.duration)],
-              ...(r.renewal
-                ? ([
-                    ['License runs out', licenseEnd(r.renewal.licenseEndsAt)],
-                  ] as Fact[])
-                : []),
-              ['Escalated on', or(day(r.escalatedAt))],
-              [
-                r.renewal ? 'Request expires on' : 'Expires on',
-                expiry(r, props.shadowMode),
-              ],
-              [
-                'Earlier requests',
-                `${r.previousRequests}, ${r.previousRejections} rejected`,
-              ],
-            ]}
-          />
-          <Flex>
+              <Text
+                as="h3"
+                variant="body-medium"
+                weight="bold"
+                style={{ overflowWrap: 'anywhere' }}
+              >
+                {r.userEmail}
+              </Text>
+              {r.own ? (
+                <StatusChip status="grey" label="Your own request" />
+              ) : null}
+              {r.renewal ? <StatusChip status="grey" label="Renewal" /> : null}
+              {r.directory.accountType === 'external' ? (
+                <StatusChip status="amber" label="External account" />
+              ) : null}
+            </Flex>
             <Button
               size="small"
               variant="secondary"
               id={`gca-open-${r.id}`}
               aria-label={`Open the request of ${r.userEmail}`}
               onPress={props.onOpen}
+              style={{ flexShrink: 0 }}
             >
-              Open the request
+              Open
             </Button>
           </Flex>
+          <dl
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              columnGap: 'var(--bui-space-4)',
+              rowGap: 'var(--bui-space-1)',
+              margin: 0,
+            }}
+          >
+            <Item label="Reason" value={or(r.escalation.reason)} long />
+            <Item label="Check" value={directoryOutcome(r)} />
+            <Item
+              label="Duration"
+              value={durationLabel(props.durations, r.duration)}
+            />
+            <Item label="Expires" value={expiry(r, props.shadowMode)} />
+          </dl>
         </Flex>
       </CardBody>
     </Card>
   );
 }
 
+/** What an empty list says; of a person searched for, only that no request of theirs waits. */
+function nothing(query: Query, filtered: boolean) {
+  if (query.search)
+    return {
+      title: 'No waiting request for this person',
+      description: 'Check the address, or clear the filters.',
+    };
+  if (filtered)
+    return {
+      title: 'No waiting request matches these filters',
+      description: 'Clear the filters to see every waiting request.',
+    };
+  return {
+    title: 'No request is waiting',
+    description:
+      'A request appears here when someone refused by the directory check asks for an exception.',
+  };
+}
+
 export function RequestsView(props: {
   durations: Durations;
   shadowMode: boolean;
   rejectionEmail: boolean;
+  /** A decision may have changed how many requests wait. */
+  onDecided?: () => void;
 }) {
   const api = useApi(gcaLicenseManagerApiRef);
   const [params, setParams] = useSearchParams();
@@ -311,7 +385,8 @@ export function RequestsView(props: {
   const [query, setQuery] = useState<Query>({});
   const [offset, setOffset] = useState(0);
   const exportUrl = useCallback(
-    (filters: Query) => api.approvalsExportUrl(filters),
+    // The address of a file never holds a search: none is offered while one is set.
+    ({ search: _, ...filters }: Query) => api.approvalsExportUrl(filters),
     [api],
   );
   const csvUrl = useExportUrl(exportUrl, query);
@@ -334,6 +409,7 @@ export function RequestsView(props: {
       count: (last?.count ?? 0) + 1,
     }));
     reload();
+    props.onDecided?.();
   };
 
   const open = (id: number | undefined) =>
@@ -394,18 +470,7 @@ export function RequestsView(props: {
   } else if (data.total === 0) {
     list = (
       <div ref={position} tabIndex={-1}>
-        <EmptyState
-          title={
-            filtered
-              ? 'No waiting request matches these filters'
-              : 'No request is waiting'
-          }
-          description={
-            filtered
-              ? 'Clear the filters to see every waiting request.'
-              : 'A request appears here when someone refused by the directory check asks for an exception.'
-          }
-        />
+        <EmptyState {...nothing(query, filtered)} />
       </div>
     );
   } else {
@@ -424,7 +489,9 @@ export function RequestsView(props: {
             margin: 0,
             padding: 0,
             display: 'grid',
-            gap: 'var(--bui-space-3)',
+            // Never wider than the page: a long reason is cut, not the card widened.
+            gridTemplateColumns: 'minmax(0, 1fr)',
+            gap: 'var(--bui-space-2)',
           }}
         >
           {data.items.map(r => (
@@ -499,6 +566,7 @@ export function RequestsView(props: {
               setLate(undefined);
               open(undefined);
             }}
+            onDecided={props.onDecided}
             onLeftOutcome={(email, notice) =>
               leftOutcome(openId, email, notice)
             }
@@ -514,7 +582,13 @@ export function RequestsView(props: {
                 setQuery(next);
               }}
             />
-            {csvUrl ? (
+            {query.search ? (
+              <Text as="p" variant="body-small" color="secondary">
+                The CSV file takes no search by e-mail: clear the filters to
+                export.
+              </Text>
+            ) : null}
+            {csvUrl && !query.search ? (
               <Flex>
                 <CsvExport url={csvUrl} filename="gca-escalated-requests.csv" />
               </Flex>

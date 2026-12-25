@@ -20,6 +20,7 @@ import {
   allowlistQuerySchema,
   approvalsExportSchema,
   approvalsQuerySchema,
+  approvalsSearchSchema,
   approveBodySchema,
   bufferExportSchema,
   bufferQuerySchema,
@@ -162,6 +163,17 @@ export function createAdminRouter(opts: {
       opts.approvals.list(
         res.locals.actor,
         parse(approvalsQuerySchema, req.query),
+      ),
+    ),
+  );
+  router.post(
+    '/v1/admin/approvals/search',
+    approvals,
+    ...jsonBody,
+    handle((req, res) =>
+      opts.approvals.list(
+        res.locals.actor,
+        parse(approvalsSearchSchema, req.body),
       ),
     ),
   );

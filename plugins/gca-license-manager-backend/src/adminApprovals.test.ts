@@ -461,6 +461,80 @@ describeWithDatabase('waiting escalations (PostgreSQL 16)', () => {
     });
   });
 
+  // Issue #138: an address searched for goes in the body, never in an address a server or a browser keeps.
+  describe('the search by e-mail', () => {
+    const rows = async () => {
+      await request({ user_email: 'ann@example.com', duration_code: '3M' });
+      await request({ user_email: 'bob.ext@example.com' });
+      await request({ user_email: 'bobby@example.com' });
+    };
+    const logged: string[] = [];
+    const log = (message: string) => void logged.push(message);
+    const logger: LoggerService = {
+      error: log,
+      warn: log,
+      info: log,
+      debug: log,
+      child: () => logger,
+    };
+
+    it('finds the requests of a part of an address, with the filters and the paging of the list', async () => {
+      const plugin = await start({ logger });
+      await rows();
+      logged.length = 0;
+      const find = async (body: object) => {
+        const res = await plugin.post('/admin/approvals/search').send(body);
+        expect(res.status).toBe(200);
+        return res.body;
+      };
+      const names = (page: { items: Array<{ userEmail: string }> }) =>
+        page.items.map(i => i.userEmail.split('@')[0]);
+      expect(names(await find({ search: 'BOB' }))).toEqual([
+        'bob.ext',
+        'bobby',
+      ]);
+      expect(await find({ search: 'bob', limit: 1, offset: 1 })).toMatchObject({
+        total: 2,
+        limit: 1,
+        offset: 1,
+      });
+      expect(names(await find({ search: 'example', duration: '3M' }))).toEqual([
+        'ann',
+      ]);
+      expect(await find({ search: 'nobody@example.com' })).toMatchObject({
+        items: [],
+        total: 0,
+      });
+      expect(await find({ search: '%' })).toMatchObject({ total: 0 });
+      expect(logged.filter(line => line.includes('@'))).toEqual([]);
+    });
+
+    it.each([
+      [{}, 'search'],
+      [{ search: '' }, 'search'],
+      [{ search: 'a', colour: 'red' }, 'colour'],
+      [{ search: 'a', limit: 1000 }, 'limit'],
+      [{ search: 'a', offset: -1 }, 'offset'],
+    ])('answers 400 to %j', async (body, field) => {
+      const plugin = await start();
+      const res = await plugin.post('/admin/approvals/search').send(body);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatchObject({
+        code: 'INVALID_REQUEST',
+        details: { field },
+      });
+    });
+
+    it('needs gca.admin.approvals.manage', async () => {
+      const plugin = await start({ denied: [MANAGE] });
+      const res = await plugin
+        .post('/admin/approvals/search')
+        .send({ search: 'ann' });
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('FORBIDDEN');
+    });
+  });
+
   it('answers 404 for a request nobody escalated, and 400 for no id', async () => {
     const { get } = await start();
     const draft = await request({ user_email: OTHER, status: 'DRAFT' });

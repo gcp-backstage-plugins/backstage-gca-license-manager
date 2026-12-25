@@ -3,6 +3,7 @@
  * progress tracker and the center frame of the seven user states. Everything renders from `GET /v1/me/status`: the
  * backend computes the steps and the state, the page holds no rule. A backend error shows its code and a retry.
  */
+import { LoadError } from './LoadError';
 import { useApi } from '@backstage/core-plugin-api';
 import {
   Alert,
@@ -928,16 +929,10 @@ export function MyLicensePage(props: { now?: () => Date }) {
   let body: ReactNode;
   if (loadError) {
     body = (
-      <Alert
-        role="alert"
-        status="danger"
-        icon
-        title={`Your license status could not be loaded (${loadError.code}): ${loadError.message}`}
-        customActions={
-          <Button size="small" variant="secondary" onPress={() => load()}>
-            Retry
-          </Button>
-        }
+      <LoadError
+        what="Your license status"
+        error={loadError}
+        onRetry={() => load()}
       />
     );
   } else if (!status) {

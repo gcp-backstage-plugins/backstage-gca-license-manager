@@ -57,12 +57,6 @@ export const extendsLicense = (r: ApprovalRequest) => !!renewedUntil(r);
 
 const ranOut = (end: string) => Date.parse(end) <= Date.now();
 
-/** What the card of a renewal says of its license. */
-export function licenseEnd(end: string | null): string {
-  if (!end) return 'Ended meanwhile: an approval gives a new license';
-  return ranOut(end) ? `${day(end)} (ran out)` : day(end);
-}
-
 /** What the page of a request says when it is a renewal. */
 export function renewalNote(r: ApprovalRequest): string | undefined {
   if (!r.renewal) return undefined;
@@ -73,6 +67,10 @@ export function renewalNote(r: ApprovalRequest): string | undefined {
       : 'This was a renewal of a license that has ended.';
   if (!end)
     return 'This is a renewal, and the license it asked to extend has ended meanwhile: approving gives a new license.';
+  if (r.renewal.renewedSince && !ranOut(end))
+    return `This is a renewal, and the license was renewed since this was asked for: it runs out on ${day(
+      end,
+    )}, and approving is refused. Reject the request.`;
   return ranOut(end)
     ? `This is a renewal, and the license ran out on ${day(
         end,

@@ -38,20 +38,20 @@ import {
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 
 /**
- * Paging, sort and filters of the waiting requests. The search by e-mail of the route is left out on purpose: it
- * would put an address in a URL.
+ * Paging, sort and filters of the waiting requests. A search by e-mail (`search`) is sent in the body of a `POST`: an
+ * address is never put in a URL.
  *
  * @public
  */
 export type ApprovalsListQuery = Partial<
-  Omit<ApprovalsQuery, 'search' | 'limit' | 'offset'>
+  Omit<ApprovalsQuery, 'limit' | 'offset'>
 > &
   Pick<ApprovalsQuery, 'limit' | 'offset'>;
 
 /** @public */
 export type ApprovalsExportFilters = Omit<
   ApprovalsListQuery,
-  'limit' | 'offset'
+  'limit' | 'offset' | 'search'
 >;
 
 /** @public */
@@ -204,6 +204,7 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
   }
 
   listApprovals(query: ApprovalsListQuery): Promise<ApprovalsPage> {
+    if (query.search) return this.post('/v1/admin/approvals/search', query);
     return this.call(`/v1/admin/approvals${search(query)}`);
   }
 

@@ -751,12 +751,12 @@ A person refused by the directory check can ask for an exception; the request th
 with the permission `gca.admin.approvals.manage` decide on them in the *Administration* of the plugin page (view
 *Escalated requests*, `?view=admin&section=requests`) or through the REST API below.
 
-The view lists the waiting requests with filters (no search by e-mail: no address goes into a URL), opens one by its
-id, and offers *Approve* (with the duration asked or another one of `policy.durations`) and *Reject* (with a reason the
+The view lists the waiting requests with a search by e-mail and filters (no address goes into a URL: a search travels
+in the body of a `POST`), shows their number next to its name, opens one by its id, and offers *Approve* (with the duration asked or another one of `policy.durations`) and *Reject* (with a reason the
 requester reads). In shadow mode it offers *Reject* only. The line about free seats comes from the administrator's own
 `/v1/me/status`: without `gca.license.self.read`, or while Google cannot be read, it says they are not known.
-A renewal (below) is marked as one, with the day its license runs out: approving it extends that license, so no seat and
-no waiting list are mentioned. Once that license has ended, the view says that an approval gives a new one.
+A renewal (below) is marked as one, and its page says the day its license runs out: approving it extends that license, so
+no seat and no waiting list are mentioned. Once that license has ended, the view says that an approval gives a new one.
 
 **A lost answer** (every change made from the pages): only an error envelope of the backend with a code answered before
 any write (`INVALID_REQUEST`, `UNAUTHENTICATED`, `FORBIDDEN`, `PROJECT_OUT_OF_SCOPE`, `NOT_FOUND`, `CONFLICT`,
@@ -780,6 +780,9 @@ or inactive.
   `imported`), `directoryOutcome` (`OK`, `FUNCTIONAL_KO`, `TECHNICAL_KO`, `NONE`), `accountType` (`internal`,
   `external`), `businessUnit`, `division`, `site`, `duration`, `from` and `to` (escalation date, `YYYY-MM-DD`, UTC). An
   unknown parameter or value answers `400` (`duration` aside, below).
+- `POST .../v1/admin/approvals/search` gives the same list, under the same permission, with the search and the rest in
+  the body: `{"search": "<part of the e-mail>", "limit": 50, "offset": 0}` and any filter or sort above. `search` is
+  required. Use it rather than `?search=`, which leaves the address in the logs of whatever serves the request.
 - `GET .../v1/admin/approvals.csv` takes the same filters and order (no `limit` or `offset`) and gives every matching
   row as a CSV file, separated by `,` or with `delimiter=;`; the view's *Export CSV* button uses the filters applied.
   Cells that a spreadsheet would run as a formula are prefixed with `'`. The file holds e-mail addresses and what the
@@ -866,7 +869,8 @@ training is not attested again.
   waiting list for a new license of a full period, and the e-mail that says so tells them their renewal request is
   closed.
 - The lists and the detail of the administrators mark these requests: `renewal.licenseEndsAt` is until when the
-  license runs (`null` once it ended), and `renewal` is `null` for any other request. `GET .../v1/me/status` gives the
+  license runs (`null` once it ended), `renewal.renewedSince` is `true` while the request waits and the license was
+  renewed since it was asked for (an approval is refused), and `renewal` is `null` for any other request. `GET .../v1/me/status` gives the
   holder's in `activeLicense.renewalRequest`, its state in `outcome` (`REFUSED`, `PENDING_ADMIN`, `APPROVED`,
   `REJECTED`, `EXPIRED`).
 

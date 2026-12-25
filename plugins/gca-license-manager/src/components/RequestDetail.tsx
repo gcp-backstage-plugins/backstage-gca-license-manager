@@ -303,6 +303,8 @@ export function RequestDetail(props: {
   shadowMode: boolean;
   rejectionEmail: boolean;
   onBack: () => void;
+  /** A call that may have decided the request ended. */
+  onDecided?: () => void;
   /** The outcome of a call that ended after this request was left. */
   onLeftOutcome: (email: string, notice: Notice) => void;
 }) {
@@ -332,11 +334,13 @@ export function RequestDetail(props: {
     if (notice || refusal) noticeRef.current?.focus();
   }, [notice, refusal]);
   const trigger = useRef<HTMLButtonElement | null>(null);
-  const cancelled = useRef(false);
+  // Where the focus goes once a cancelled dialog is gone: never moved while one is open.
+  const cancelled = useRef<'trigger' | 'heading'>();
   useEffect(() => {
-    if (deciding || !cancelled.current) return;
-    cancelled.current = false;
-    trigger.current?.focus();
+    const to = cancelled.current;
+    if (deciding || !to) return;
+    cancelled.current = undefined;
+    (to === 'heading' ? heading : trigger).current?.focus();
   }, [deciding]);
 
   const start = (kind: 'approve' | 'reject', button: EventTarget) => {
@@ -349,19 +353,26 @@ export function RequestDetail(props: {
     reload();
     refresh();
   };
+  const decided = () => {
+    readNow();
+    props.onDecided?.();
+  };
   const done = (next: Notice) => {
     if (shownHere.current) {
       setDeciding(undefined);
       setNotice(next);
-      readNow();
+      decided();
     } else props.onLeftOutcome(data?.userEmail ?? '', next);
   };
   const dialog = data
     ? {
         request: data,
-        onCancel: () => {
-          cancelled.current = true;
+        onCancel: (changed: boolean) => {
           setDeciding(undefined);
+          // The dialog read a newer request than the page shows: the page reads it too, and the button that opened
+          // the dialog is gone meanwhile.
+          cancelled.current = changed ? 'heading' : 'trigger';
+          if (changed) readNow();
         },
         onChanged: () =>
           done({
@@ -374,7 +385,7 @@ export function RequestDetail(props: {
           if (shownHere.current) {
             setDeciding(undefined);
             setRefusal(failure);
-            readNow();
+            decided();
           } else props.onLeftOutcome(data.userEmail, refusalNotice(failure));
         },
         onUnread: (failure: ErrorText) =>

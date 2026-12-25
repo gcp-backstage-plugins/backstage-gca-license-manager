@@ -119,6 +119,20 @@ const DAY = 24 * 60 * 60 * 1000;
 type Row = Record<string, any>;
 
 const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
+
+/** The license a waiting renewal asks to extend: its end now, and whether that moved since it was asked. */
+function renewalOf(r: Record<string, any>): ApprovalRequest['renewal'] {
+  const end: Date | null = r.renewed_until;
+  const moved =
+    r.status === 'PENDING_ADMIN' &&
+    !!end &&
+    !!r.renewal_expires_at &&
+    new Date(end).getTime() !== new Date(r.renewal_expires_at).getTime();
+  return {
+    licenseEndsAt: iso(end),
+    ...(moved ? { renewedSince: true } : {}),
+  };
+}
 const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
 const like = (s: string) => `%${s.replace(/[\\%_]/g, '\\$&')}%`;
 
@@ -793,7 +807,7 @@ export class ApprovalsService {
       status: r.status,
       source: r.origin === 'IMPORT' ? 'imported' : 'portal',
       duration: r.duration_code,
-      renewal: r.renewal_of ? { licenseEndsAt: iso(r.renewed_until) } : null,
+      renewal: r.renewal_of ? renewalOf(r) : null,
       escalatedAt: iso(r.escalated_at),
       expiresAt:
         r.status === 'PENDING_ADMIN' && !r.decision

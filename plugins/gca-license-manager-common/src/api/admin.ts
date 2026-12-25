@@ -158,6 +158,18 @@ export const approvalsQuerySchema = z.strictObject({
 });
 export type ApprovalsQuery = z.infer<typeof approvalsQuerySchema>;
 
+/**
+ * Body of `POST /v1/admin/approvals/search`: the list of `GET /v1/admin/approvals` with the search in the body, so
+ * that no address is in a URL, a server log or the browser history.
+ */
+export const approvalsSearchSchema = z.strictObject({
+  ...approvalsFilters,
+  search: facet,
+  limit: z.number().int().min(1).max(APPROVALS_PAGE_MAX).default(50),
+  offset: z.number().int().min(0).max(999_999_999).default(0),
+});
+export type ApprovalsSearchBody = z.input<typeof approvalsSearchSchema>;
+
 /** `GET /v1/admin/approvals.csv`: the filters and the order of the list, every matching row. */
 export const approvalsExportSchema = z.strictObject({
   ...approvalsFilters,
@@ -186,7 +198,11 @@ export interface ApprovalRequest {
    * The request asks to extend a license: approving it extends that one. `licenseEndsAt`: until when it runs;
    * `null`: it ended, and an approval assigns a new license. `null` as a whole: not a renewal.
    */
-  renewal: { licenseEndsAt: string | null } | null;
+  renewal: {
+    licenseEndsAt: string | null;
+    /** The license was renewed since this renewal was asked for: approving it is refused. Absent otherwise. */
+    renewedSince?: boolean;
+  } | null;
   escalatedAt: string | null;
   /** From when the waiting request expires; `null`: none can be given, or it is not waiting. */
   expiresAt: string | null;
