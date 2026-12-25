@@ -178,6 +178,13 @@ export interface RequestServiceOptions {
 
 type Row = Record<string, any>;
 
+export type Judgment =
+  | 'confirmed'
+  | 'refused'
+  | 'unanswered'
+  | 'unjudged'
+  | 'unproven';
+
 const NOT_IN_CATALOG_REASON =
   'Your account was not found in the catalog. Your request is kept until it is found again or an administrator decides.';
 
@@ -1301,10 +1308,42 @@ export class RequestService {
   }
 
   /**
-   * Whether the directory, asked now, confirms the person of a request as one to give the access to: a check that
-   * accepts them, or, once an administrator approved them, an account it still knows and does not name inactive. It
-   * writes nothing. `unanswered`: the check could not be made (no answer from the directory, a rule that threw, no
-   * eligibility code allowed yet) and may be made again; every other doubt is `refused`.
+   * The one judgment of a person who is to be given, or given back, the access, on the directory asked now. It writes
+   * nothing.
+   * - `confirmed`: a check accepts them, or, once an administrator approved them, an account it still knows and does
+   *   not name inactive;
+   * - `unanswered`: no answer from the directory, or an adopter's rule threw;
+   * - `unjudged`: no eligibility code is allowed yet, for an account it has and does not name inactive;
+   * - `unproven`: gcp-core's catalog does not list them, which proves nothing (decision directory.sources);
+   * - `refused`: every other case.
+   */
+  private async judge(
+    email: string,
+    answers: Record<string, string>,
+    trainingCompleted: boolean,
+    approved: boolean,
+  ): Promise<Judgment> {
+    const checked = await this.assess(email, answers, trainingCompleted);
+    const stays =
+      !!checked.account &&
+      !departure(
+        checked.account,
+        this.directorySource,
+        this.policy.eligibility.allowedAccountStatuses,
+      );
+    if (approved ? stays : checked.outcome === 'OK') return 'confirmed';
+    if (checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus)
+      return 'unanswered';
+    if (!checked.account && this.directorySource === CATALOG_SOURCE)
+      return 'unproven';
+    return stays && !(await this.allowedCodes().first())
+      ? 'unjudged'
+      : 'refused';
+  }
+
+  /**
+   * Whether the person of a request is confirmed as one to give the access to (`judge`). A new access asks for a
+   * confirmation: what proves nothing is `refused`, and what was not judged may be asked again (`unanswered`).
    */
   async accessAnswer(
     requestId: number,
@@ -1313,38 +1352,59 @@ export class RequestService {
       .where({ id: requestId })
       .first();
     try {
-      const checked = await this.assess(
+      const judged = await this.judge(
         r.user_email,
         r.form_answers_json ?? {},
         r.origin === 'MIGRATION' || r.training_ack,
+        // An order switch carries an approval as the source of the check.
+        r.decision === 'APPROVED' || r.dir_provider === APPROVAL_SOURCE,
       );
-      const silent =
-        checked.outcome === 'TECHNICAL_KO' && !checked.unknownStatus;
-      // An order switch carries an approval as the source of the check.
-      const confirmed =
-        r.decision === 'APPROVED' || r.dir_provider === APPROVAL_SOURCE
-          ? !!checked.account &&
-            !departure(
-              checked.account,
-              this.directorySource,
-              this.policy.eligibility.allowedAccountStatuses,
-            )
-          : checked.outcome === 'OK';
-      if (confirmed) return 'confirmed';
-      if (silent) return 'unanswered';
-      // With no code allowed yet, a person the directory has and does not name inactive has not been judged.
-      const unjudged =
-        !!checked.account &&
-        !departure(
-          checked.account,
-          this.directorySource,
-          this.policy.eligibility.allowedAccountStatuses,
-        ) &&
-        !(await this.allowedCodes().first());
-      return unjudged ? 'unanswered' : 'refused';
+      if (judged === 'unjudged') return 'unanswered';
+      return judged === 'unproven' ? 'refused' : judged;
     } catch (e) {
       this.options.logger.warn(
         `request ${requestId}: the access is not confirmed, the check threw ${
+          (e as Error)?.name
+        }`,
+      );
+      return 'unanswered';
+    }
+  }
+
+  /**
+   * The same judgment of the holder of a license, for the access the reconciliation gives back. An administrator
+   * approved them when the request of the license, or a renewal of it, was approved.
+   */
+  async holderAnswer(assignmentId: number): Promise<Judgment> {
+    const a: Row = await this.knex('license_assignments')
+      .where({ id: assignmentId })
+      .first();
+    const approval = await this.knex('license_requests')
+      .where(q =>
+        q
+          .where(own =>
+            own
+              .where({ id: a.request_id ?? 0 })
+              .where(how =>
+                how
+                  .where({ decision: 'APPROVED' })
+                  .orWhere({ dir_provider: APPROVAL_SOURCE }),
+              ),
+          )
+          .orWhere({ renewal_of: a.id, decision: 'APPROVED' }),
+      )
+      .first('id');
+    try {
+      // The training was attested for the license: not asked again (as at a directory re-check).
+      return await this.judge(
+        a.user_email,
+        await this.answersOfLicense(a),
+        true,
+        !!approval,
+      );
+    } catch (e) {
+      this.options.logger.warn(
+        `license ${assignmentId}: the holder is not judged, the check threw ${
           (e as Error)?.name
         }`,
       );

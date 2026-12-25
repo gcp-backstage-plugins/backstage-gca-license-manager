@@ -160,6 +160,7 @@ gcaLicenseManager:
       # To the requester and the administrators: a request a job ended as FAILED.
       requestFailed: true
       adminAccessRefused: true
+      adminAccessLeftOut: true
       # To the requester: an administrator removed their waiting request or closed their delayed one, with the reason.
       requestCancelled: true
 

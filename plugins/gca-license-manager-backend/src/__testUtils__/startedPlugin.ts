@@ -383,5 +383,7 @@ export async function startPlugin(
     await settled();
     await backend.stop();
   };
-  return { post, get, del, anonymous, run, stop, settled };
+  /** The stop of the backend alone, without waiting first: what its own shutdown hooks wait for. */
+  const stopNow = () => backend.stop();
+  return { post, get, del, anonymous, run, stop, stopNow, settled };
 }

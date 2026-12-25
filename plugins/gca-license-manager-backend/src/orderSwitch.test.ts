@@ -914,6 +914,24 @@ describeWithDatabase('order switch and license records (PostgreSQL 16)', () => {
       expect(await s.members()).toEqual([ME]);
     });
 
+    it('leaves the access of who a fulfilment is about to give a license', async () => {
+      const s = await setup();
+      await s.holder(ME, ORDER, { expires_at: ago(1) });
+      // Claimed by a job as soon as the former license ends, its record not written yet.
+      await db.knex.raw(`
+        CREATE FUNCTION claimed() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO license_requests (user_email, status, duration_code, processing_until)
+          VALUES (OLD.user_email, 'QUEUED', '1M', now() + interval '5 minutes');
+          RETURN NULL;
+        END $$;
+        CREATE TRIGGER claimed AFTER UPDATE OF ended_at ON license_assignments
+          FOR EACH ROW EXECUTE FUNCTION claimed();`);
+      expect(await s.run('purge')).toMatchObject({ summary: { expired: 1 } });
+      expect(await s.records()).toEqual([]);
+      expect(await s.members()).toEqual([ME]);
+    });
+
     it('keeps a license moved while the removal waits for the pool', async () => {
       const s = await setup();
       await s.holder(ME, ORDER, { expires_at: ago(1) });

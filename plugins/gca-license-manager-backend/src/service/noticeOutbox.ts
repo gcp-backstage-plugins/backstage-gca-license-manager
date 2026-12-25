@@ -37,7 +37,7 @@ const SENDS_AT_ONCE = 5;
 const PASS_MS = 60 * 1000;
 const SEND_WAIT_MS = 30 * 1000;
 /** How long a stop waits for the pass in hand. */
-const STOP_WAIT_MS = 10 * 1000;
+export const STOP_WAIT_MS = 10 * 1000;
 const ROWS_PER_PASS = 500;
 /** A delivery to try again; any other journal status is final. */
 const RETRIED = ['FAILED', 'UNREACHABLE'];
@@ -199,13 +199,16 @@ export class NoticeOutbox {
   }
 
   /** Starts nothing more, and waits for the pass in hand. What is left is sent after the next start. */
-  async stop(): Promise<void> {
+  async stop(waitMs?: number): Promise<void> {
     this.stopped = true;
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([
       this.running,
       new Promise<void>(resolve => {
-        timer = setTimeout(resolve, this.options.stopWaitMs ?? STOP_WAIT_MS);
+        timer = setTimeout(
+          resolve,
+          waitMs ?? this.options.stopWaitMs ?? STOP_WAIT_MS,
+        );
       }),
     ]);
     clearTimeout(timer);

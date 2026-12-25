@@ -685,9 +685,9 @@ approvals API) is what its check found; a request that no check judged is read f
 
 **After a change of these settings**, requests already waiting are served as they were checked, like a removed
 eligibility code. Current holders who now match are only flagged by the monthly re-check (`INELIGIBLE`): nothing is
-removed, and reserved licenses are not re-checked. `subscription-refresh` follows that last check: it puts no holder
-flagged `INELIGIBLE` back in a target group, until a later check or renewal confirms them or an administrator approves
-their renewal; a re-check the directory did not answer changes nothing to that. A request validated but not yet submitted, whose address a pattern
+removed, and reserved licenses are not re-checked. `subscription-refresh` asks the directory again before it puts a
+holder flagged `INELIGIBLE` back in a target group (at most 20 people a run, not in shadow mode): see
+[Access given back](#access-given-back). A request validated but not yet submitted, whose address a pattern
 now covers, cannot be submitted: it has to be validated again. A request that no real directory had checked is checked
 with the current settings.
 
@@ -1004,6 +1004,26 @@ your own is checked for the authentication only. If you replace `clients.cloudId
 `gcpCore.clients.mode: google` (your client keeps priority; the other gcp-core clients you did not replace then call
 Google). In such a setup, a grant that gcp-core refuses at run time (for example `CONFIG_INVALID` from its shadow
 boundary) keeps the request waiting, as any [refused access](#when-google-refuses-the-plugin).
+
+### Access given back
+
+`subscription-refresh` puts a license holder back in the target group they miss. For a holder the last monthly re-check
+did not confirm (`INELIGIBLE`), it first judges them on the directory as it is now:
+
+| The directory now says | Request or renewal accepted automatically | Approved by an administrator (exception, external account) |
+|---|---|---|
+| Eligible | put back | put back |
+| Refused by an eligibility rule, a code not allowed, an external account | left out | put back |
+| No eligibility code allowed yet | put back | put back |
+| Inactive (`http`, `ldap`, `google-workspace`, your module) | left out | left out |
+| Not found (the same sources) | left out | left out |
+| `catalog`: not found | put back | put back |
+| `catalog`: a label that says inactive | left out | put back |
+| No answer, or not asked in this run | left out (the last re-check stands) | left out until it answers |
+
+Access still held is never removed by this. The summary of each run counts the holders left out (`credentials.leftOut`).
+Those the directory refuses are e-mailed to the administrators once per license (`adminAccessLeftOut`, audit
+`license.access.left_out`). In shadow mode nobody is asked or told.
 
 ### When Google refuses the plugin
 

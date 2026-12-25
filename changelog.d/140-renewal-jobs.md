@@ -10,4 +10,5 @@
 - A removal that an order switch overtakes releases the seat on the new order too before it ends the record (#140).
 - The purge sends no expiry reminder with an end date that changed while it ran, and no idle warning for a license
   that ended meanwhile (#140).
-- A stop of the plugin waits, ten seconds at most, for the e-mails being sent (#140).
+- A stop of the plugin waits, ten seconds at most, for the queue run a freed seat started and for the e-mails being
+  sent (#140).

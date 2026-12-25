@@ -142,6 +142,12 @@ export function registerGcaJobs(opts: {
       shadowMode: config.shadowMode,
       maxCredentialChanges: config.credentials.reconcileMaxChangesPerRun,
       askAccess: id => services.requests.accessAnswer(id),
+      askHolder: id => services.requests.holderAnswer(id),
+      tellLeftOut: holders =>
+        services.adminAlerts.alert('adminAccessLeftOut', {
+          at: new Date(),
+          holders,
+        }),
       onRefreshed: kickQueue('subscription-refresh'),
     }),
   );
