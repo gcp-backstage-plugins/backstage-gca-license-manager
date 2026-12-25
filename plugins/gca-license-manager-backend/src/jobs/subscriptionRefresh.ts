@@ -49,6 +49,7 @@ import {
   ProcurementClient,
   ProcurementError,
 } from '../procurement/client';
+import type { MembershipLister } from '../service/credentials';
 import type { Notifier } from '../service/notifier';
 import { lockPool } from '../service/pool';
 import { UNASSIGN_CHUNK } from '../service/removal';
@@ -936,8 +937,14 @@ export function createSubscriptionRefreshJob(
   ): Promise<Record<string, unknown>> {
     if (opts.credentials.id === 'none') return { unmanaged: true };
     let principals;
+    // A provider of several groups also says who misses one of them.
+    let partial: ReadonlyMap<string, () => Promise<void>> = new Map();
     try {
-      principals = await opts.credentials.listPrincipals();
+      const provider = opts.credentials as GcaCredentialsProvider &
+        Partial<MembershipLister>;
+      if (provider.listMemberships)
+        ({ principals, partial } = await provider.listMemberships());
+      else principals = await provider.listPrincipals();
     } catch (e) {
       logger.error(`credentials groups not listed: ${String(e)}`);
       return { error: true };
@@ -947,6 +954,7 @@ export function createSubscriptionRefreshJob(
       licensedInDb,
       licensedInGoogle,
       inFlight: flight,
+      partial: new Set(partial.keys()),
       withheld,
       maxChanges: opts.maxCredentialChanges,
     });
@@ -975,9 +983,13 @@ export function createSubscriptionRefreshJob(
         shadowSkipped: plan.revoke.length + plan.grant.length,
       };
     }
+    const revoke = (email: string) => () =>
+      opts.credentials.revokeAccess(email);
+    const grant = (email: string) => () => opts.credentials.grantAccess(email);
     const call = async (
       action: 'credentials.revoke' | 'credentials.grant',
       email: string,
+      write: () => Promise<void>,
     ) => {
       try {
         await guardedShadowWrite({
@@ -988,10 +1000,7 @@ export function createSubscriptionRefreshJob(
           target: email,
           actor: REFRESH_ACTOR,
           reason: 'credentials reconciliation',
-          write: () =>
-            action === 'credentials.revoke'
-              ? opts.credentials.revokeAccess(email)
-              : opts.credentials.grantAccess(email),
+          write,
         });
         return true;
       } catch {
@@ -1004,16 +1013,18 @@ export function createSubscriptionRefreshJob(
     let kept = 0;
     for (const e of plan.revoke) {
       if (await entitled(e)) kept++;
-      else if (await call('credentials.revoke', e)) {
+      else if (await call('credentials.revoke', e, revoke(e))) {
         revoked++;
         // Served between the look and the removal: the access is given back.
-        if (await entitled(e)) await call('credentials.grant', e);
+        if (await entitled(e)) await call('credentials.grant', e, grant(e));
       }
     }
     for (const e of plan.grant) {
       // The license may have ended while the calls above waited.
       if (!(await entitled(e))) kept++;
-      else if (await call('credentials.grant', e)) granted++;
+      // A member of some groups is added to the ones they miss, and to those alone.
+      else if (await call('credentials.grant', e, partial.get(e) ?? grant(e)))
+        granted++;
     }
     return {
       members: principals.length,

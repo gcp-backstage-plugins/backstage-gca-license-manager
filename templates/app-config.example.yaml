@@ -40,6 +40,7 @@ gcaLicenseManager:
     mode: simulated
     groups:
       - <group-email> # group bound to the two roles on your target projects (templates/terraform/)
+    # With several groups, `subscription-refresh` adds a holder to each one they are not a direct member of.
     reconcileMaxChangesPerRun: 200
 
   directory:
