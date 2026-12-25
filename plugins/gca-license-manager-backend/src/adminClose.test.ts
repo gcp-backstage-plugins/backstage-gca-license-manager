@@ -520,8 +520,8 @@ describeWithDatabase('closing a request that waits (PostgreSQL 16)', () => {
       const theirs = await plugin.stored('a@example.com', 'QUEUED');
       // No seat, so that the list is not served between the two removals.
       plugin.google.seats = 0;
-      await remove(plugin, mine.entryId);
-      await remove(plugin, theirs.entryId);
+      answered(await remove(plugin, mine.entryId));
+      answered(await remove(plugin, theirs.entryId));
       expect(
         (await plugin.audits('queue.remove')).map(
           a => a.details_json.ownRequest,

@@ -19,6 +19,10 @@ export async function startWithWaiting(
     ...options,
   });
 
+  // The first `subscription-refresh` starts a `queue` run in the background: it is let end, so that it claims and
+  // checks nothing a test stores next.
+  await plugin.settled();
+
   await knex('allowed_eligibility_codes')
     .insert({ code: 'eng1', added_by: 'system:test' })
     .onConflict('code')
