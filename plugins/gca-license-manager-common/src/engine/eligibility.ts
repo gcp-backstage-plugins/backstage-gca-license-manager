@@ -165,6 +165,8 @@ export function evaluateEligibility(
     );
   }
   // oracle: internal/policy/policy.go:282-284
+  // operator-configured pattern
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   if (policy.codePattern && !new RegExp(policy.codePattern).test(code)) {
     return refuse(
       'CODE_FORMAT',

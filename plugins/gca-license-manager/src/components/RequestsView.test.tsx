@@ -925,6 +925,8 @@ describe('the escalated requests view: an answer that says nothing', () => {
       const reads = api.listApprovals.mock.calls.length;
       finish();
       const notice = await screen.findByText(
+        // test: words come from the test, brackets and dots escaped
+        // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
         new RegExp(words.replace(/[().]/g, '\\$&')),
       );
       expect(notice).toHaveTextContent('john.doe@example.com');

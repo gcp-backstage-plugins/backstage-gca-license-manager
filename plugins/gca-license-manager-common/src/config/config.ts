@@ -76,6 +76,8 @@ export function validateLink(
 const regex = z.string().refine(
   s => {
     try {
+      // operator-configured expression, only compiled to validate it
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
       return RegExp(s) instanceof RegExp;
     } catch {
       return false;
@@ -332,6 +334,8 @@ function drop(obj: unknown, path: PropertyKey[]): boolean {
   let cur: unknown = obj;
   for (const key of path.slice(0, -1)) {
     if (!isObject(cur) && !Array.isArray(cur)) return false;
+    // follows the path of a validation issue of the operator's configuration, assigns nothing
+    // nosemgrep: javascript.lang.security.audit.prototype-pollution.prototype-pollution-loop.prototype-pollution-loop
     cur = (cur as Record<PropertyKey, unknown>)[key];
   }
   const last = path[path.length - 1];
