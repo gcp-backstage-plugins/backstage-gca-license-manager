@@ -24,6 +24,7 @@ url-host  CODE_OF_CONDUCT.md  www.contributor-covenant.org  # Contributor Covena
 email  .github/workflows/harness-sync.yml  41898282+github-actions[bot]@users.noreply.github.com  # the GitHub Actions bot's noreply commit identity (docs.github.com email reference)
 url-host  *  cloud.google.com  # Google Cloud official documentation and API reference (Consumer Procurement, IAM, Cloud Identity)
 url-host  docs/adr/0002-*  www.googleapis.com  # OAuth scope identifier .../auth/cloud-platform, a documented constant
+url-host  templates/ci/gitlab/*  docs.gitlab.com  # GitLab official documentation (ID token claims)
 url-host  templates/ci/gitlab/*  sts.googleapis.com  # Security Token Service endpoint of Workload Identity Federation (documented constant)
 url-host  templates/ci/gitlab/*  iamcredentials.googleapis.com  # IAM Credentials API endpoint for service account impersonation (documented constant)
 url-host  templates/ci/gitlab/*  iam.googleapis.com  # audience prefix of a workload identity provider (documented constant)
