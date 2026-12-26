@@ -114,6 +114,8 @@ export function isGcaOrder(order: Order, detection: OrderDetection): boolean {
     });
   }
   if (!detection.orderMatchPattern) return false;
+  // operator-configured pattern
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp(detection.orderMatchPattern, 'i').test(
     `${order.offers.join(' ')} ${order.displayName}`,
   );

@@ -110,6 +110,8 @@ const LICENSE = {
 
 /** The library's select is a button that opens a list, not a `<select>`. */
 const select = (label: string) =>
+  // test: label is a literal of the test
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   screen.getByRole('button', { name: new RegExp(label) });
 
 function choose(label: string, option: string) {
