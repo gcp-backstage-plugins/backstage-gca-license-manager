@@ -13,6 +13,8 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-26 | `serving.recheck-automatic` | Check the directory again for requests accepted automatically too: yes. | Owner, 2026-12-26 ([comment on #26](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/26#issuecomment-8097173450)) | in force |
+| 2026-12-26 | `serving.held-sentence` | The person only reads that the request needs an administrator. | Owner, 2026-12-26 ([comment on #26](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/26#issuecomment-8097173450)) | in force |
 | 2026-12-26 | `renewal.removed-license` | A license removed by an administrator closes the renewal that waits; the person may make a new request. | Owner, 2026-12-26 (session) | in force |
 | 2026-12-25 | `serving.recheck` | A request already approved is checked again in the directory just before the license is given: whoever is gone gets no license, the request is held and the administrator is told; while the directory is down the place is kept (#26). | Operator, 2026-12-25 (decision sheet, question 5) | in force |
 | 2026-12-25 | `reconciliation.last-check` | A holder the last re-check did not confirm is put back in the access groups only when the directory, asked again, confirms them as a closing would (an account it knows and does not name inactive for one an administrator approved, an accepted check for the others; no eligibility code allowed yet is not a refusal, the catalog not listing someone proves nothing; while it does not answer, the last re-check stands); access still held is not removed by this, and those refused are counted at each run and e-mailed to the administrators once (#124). | Operator, 2026-12-25 (decision sheet, question 19) | in force |
@@ -63,15 +65,13 @@ answers that are not standing rules.
 
 Not asked to the operator.
 
-- `serving.recheck-automatic`: a request accepted automatically and waiting is checked again the same way; only the
+- `serving.recheck-automatic-how`: in that check of a request accepted automatically, only the
   account counts (a code or a rule changed since does not undo the acceptance, the catalog proves no departure, an
   account without a status is asked again, which an administrator's approval does not need); the administrators are
   told once and nobody behind is blocked (#26).
 - `serving.held-access`: the access given for a request then held is taken back, not the access the person held
   before or holds by another license; so also when Google had already given the license, which is then recorded without
   the access, the administrators e-mailed once and nothing sent to the person (#26).
-- `serving.held-sentence`: a person whose request is held reads on *My License* that it needs an administrator, without
-  the reason (#26).
 
 - `accounts.one-match`: an account is external as soon as one pattern, the suffix, the directory flag or one rule matches (#117).
 - `approvals.past-approval`: for now, a past approval does not spare a new review (#26).
