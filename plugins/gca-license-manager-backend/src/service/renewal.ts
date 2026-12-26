@@ -2,7 +2,8 @@
  * A renewal that could not be accepted at once is a request with `renewal_of` (issue #95, docs/DECISIONS.md ›
  * renewal.checks). It is about one license record, and only while that record is active. Once it ended and no
  * administrator had answered, the renewal is closed (`requeueEndedRenewals`): a new request takes its place (decision
- * renewal.ended-license), unless an administrator removed the license (proposed).
+ * renewal.ended-license), unless an administrator removed the license (decision
+ * renewal.removed-license).
  */
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { GcaEvent } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
