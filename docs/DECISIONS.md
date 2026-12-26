@@ -13,6 +13,7 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-26 | `renewal.removed-license` | A license removed by an administrator closes the renewal that waits; the person may make a new request. | Owner, 2026-12-26 (session) | in force |
 | 2026-12-25 | `serving.recheck` | A request already approved is checked again in the directory just before the license is given: whoever is gone gets no license, the request is held and the administrator is told; while the directory is down the place is kept (#26). | Operator, 2026-12-25 (decision sheet, question 5) | in force |
 | 2026-12-25 | `reconciliation.last-check` | A holder the last re-check did not confirm is put back in the access groups only when the directory, asked again, confirms them as a closing would (an account it knows and does not name inactive for one an administrator approved, an accepted check for the others; no eligibility code allowed yet is not a refusal, the catalog not listing someone proves nothing; while it does not answer, the last re-check stands); access still held is not removed by this, and those refused are counted at each run and e-mailed to the administrators once (#124). | Operator, 2026-12-25 (decision sheet, question 19) | in force |
 | 2026-12-25 | `approvals.no-status` | An account without a status gets "try again later" at its own check, and an administrator can approve its escalated request, the audit recording its status as `unknown` (#135). | Operator, 2026-12-25 (decision sheet, question 19) | in force |
@@ -79,8 +80,6 @@ Not asked to the operator.
 - `renewal.ended-license-how`: the planned end and an inactivity removal both replace the renewal; the place is kept
   on the request and enters the waiting list at the approval; the administrators get the whole escalation delay again,
   from the replacement; the e-mail about it takes the place of the removal e-mail (#95).
-- `renewal.removed-license`: when an administrator removes the license while its renewal waits, the renewal is closed,
-  the person is told, and no request replaces it (#95).
 - `renewal.order-switch`: when an order switch cannot seat the holder, the escalated renewal is closed: the holder is
   already in the waiting list for a new license, and the e-mail of the switch says the request is closed (#95).
 - `renewal.extendable`: neither a renewal nor its approval extends a license past its planned end, and an approval does
