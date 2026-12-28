@@ -846,9 +846,21 @@ function isValidated(r: NonNullable<MeStatus['request']>, now: Date): boolean {
   );
 }
 
-function actionTitle(error: ErrorText, unanswered: boolean): string {
+/** What an action of this page can change: another mark, something was recorded. */
+function mark(status?: MeStatus): string {
+  return `${status?.state} ${status?.request?.id} ${status?.request?.status}`;
+}
+
+/** A CONFLICT after a lost answer; `recorded`: the status, read again, shows a change. */
+function actionTitle(
+  error: ErrorText,
+  unanswered: boolean,
+  recorded: boolean,
+): string {
   if (unanswered && error.code === 'CONFLICT')
-    return `This is already recorded (CONFLICT): ${error.message}. It may be your first try, whose answer was lost.`;
+    return recorded
+      ? `This is already recorded (CONFLICT): ${error.message}. It may be your first try, whose answer was lost.`
+      : `The server answered (CONFLICT): ${error.message}`;
   return changedNothing(error)
     ? `The action failed (${error.code}): ${error.message}`
     : `We do not know whether your action was done (${error.code}).`;
@@ -867,6 +879,8 @@ export function MyLicensePage(props: { now?: () => Date }) {
   const [actionError, setActionError] = useState<ErrorText>();
   // An answer was lost: a CONFLICT after it may be about that very try.
   const unanswered = useRef(false);
+  /** The mark of the status when the first unanswered action was sent. */
+  const before = useRef('');
   // A read after the first one is running: the state shown before it may not be true anymore.
   const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -906,7 +920,10 @@ export function MyLicensePage(props: { now?: () => Date }) {
       })
       .catch(e => {
         const failure = errorText(e);
-        if (!changedNothing(failure)) unanswered.current = true;
+        if (!changedNothing(failure) && !unanswered.current) {
+          unanswered.current = true;
+          before.current = mark(status);
+        }
         setReading(true);
         setActionError(failure);
       })
@@ -917,6 +934,16 @@ export function MyLicensePage(props: { now?: () => Date }) {
   let readState: ReadState = 'read';
   if (reading) readState = 'reading';
   else if (loadError) readState = 'failed';
+  const conflicted = unanswered.current && actionError?.code === 'CONFLICT';
+  const recorded =
+    readState === 'read' && !!status && mark(status) !== before.current;
+  let advice: string | undefined;
+  if (actionError && conflicted && !recorded)
+    advice = `Whether your first try was recorded is not known.${
+      readState === 'read' ? '' : ` ${readAgain(readState)}`
+    }`;
+  else if (actionError && (conflicted || !changedNothing(actionError)))
+    advice = readAgain(readState);
   const outcome = (
     <>
       {notice ? (
@@ -936,13 +963,8 @@ export function MyLicensePage(props: { now?: () => Date }) {
           icon
           tabIndex={-1}
           ref={result}
-          title={actionTitle(actionError, unanswered.current)}
-          description={
-            changedNothing(actionError) &&
-            !(unanswered.current && actionError.code === 'CONFLICT')
-              ? undefined
-              : readAgain(readState)
-          }
+          title={actionTitle(actionError, unanswered.current, recorded)}
+          description={advice}
         />
       ) : null}
     </>

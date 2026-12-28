@@ -7,16 +7,20 @@ import type { MeStatus } from '@gcp-backstage/backstage-plugin-gca-license-manag
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from '@testing-library/react';
+import { useNavigate } from 'react-router-dom';
 import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
 import {
   adminApi,
   approval,
   approvalsPage,
   capabilities,
+  code,
+  codesPage,
   delayedEntry,
   delayedPage,
   entryState,
@@ -26,6 +30,8 @@ import {
 import { CodesView } from './CodesView';
 import { DelayedView } from './DelayedView';
 import { LeftOutcomes } from './LeftOutcomes';
+import { LoadError } from './LoadError';
+import { AdminPage } from './AdminPage';
 import { MyLicensePage } from './MyLicensePage';
 import { RequestsView } from './RequestsView';
 import { WaitingView } from './WaitingView';
@@ -83,6 +89,24 @@ const confirmRemove = () =>
 const lostOnce = () =>
   jest.fn().mockRejectedValueOnce(lost()).mockRejectedValue(conflict());
 const delayed = () => <DelayedView shadowMode={false} closeEmail />;
+
+const held = () => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  return { wait, release: () => release() };
+};
+
+/** The back button of the browser. */
+function BrowserBack() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" data-testid="back" onClick={() => navigate(-1)}>
+      back
+    </button>
+  );
+}
 
 const requests = () => (
   <RequestsView
@@ -434,16 +458,33 @@ describe('a CONFLICT that says nothing of a lost answer', () => {
     );
   });
 
-  it('stays a refusal after a lost answer while the entry is still open', async () => {
-    await show(adminApi({ removeWaiting: lostOnce() }), waiting());
-    await remove();
-    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
-    confirmRemove();
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Nothing was changed (CONFLICT)',
-    );
-  });
+  it.each([
+    ['the entry is still open', false],
+    ['the entry cannot be read', true],
+  ])(
+    'after a lost answer, says the server’s words and claims nothing while %s',
+    async (_, unread) => {
+      const api = adminApi({ removeWaiting: lostOnce() });
+      await show(api, waiting());
+      await remove();
+      await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+      if (unread)
+        api.getWaiting.mockImplementation(async () => {
+          throw lost();
+        });
+      confirmRemove();
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(
+        'The server answered (CONFLICT): this request was already removed',
+      );
+      expect(alert).toHaveTextContent(
+        'Whether your first try was done is not known.',
+      );
+      expect(alert).not.toHaveTextContent('Nothing was changed');
+      expect(alert).not.toHaveTextContent('already decided');
+    },
+  );
 });
 
 describe('what a lost answer leaves behind', () => {
@@ -533,8 +574,14 @@ describe('what a lost answer leaves behind', () => {
     );
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     await waitFor(() =>
-      expect(document.body).toHaveTextContent('was not taken (CONFLICT)'),
+      expect(document.body).toHaveTextContent(
+        'The server answered (CONFLICT): this request was already removed',
+      ),
     );
+    expect(document.body).toHaveTextContent(
+      'Whether your first try was taken is not known.',
+    );
+    expect(document.body).not.toHaveTextContent('already decided');
   });
 
   it('says already decided when the dialog opened again finds it so', async () => {
@@ -564,14 +611,6 @@ describe('what a lost answer leaves behind', () => {
 });
 
 describe('the read of a closed dialog', () => {
-  const held = () => {
-    let release!: () => void;
-    const wait = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    return { wait, release: () => release() };
-  };
-
   it('touches nothing of the dialog opened since', async () => {
     const slow = held();
     let reads = 0;
@@ -760,45 +799,45 @@ describe('the codes', () => {
   });
 });
 
-describe('My license', () => {
-  const status = {
-    email: 'jane.doe@example.com',
-    state: 'DIRECTORY_KO',
-    shadowMode: false,
-    isAdmin: false,
-    pool: {
-      assigned: 7,
-      total: 10,
-      effectiveAvailable: 3,
-      exhausted: false,
-      nextPosition: 1,
-    },
-    steps: [],
-    counts: { requests: 1, rejections: 0 },
-    rejections: [],
-    previousLicenses: [],
-    lastFailure: null,
-    request: {
-      id: 5,
-      status: 'DIRECTORY_KO',
-      createdAt: '2030-03-10T08:00:00Z',
-      durationCode: '1M',
-      answers: {},
-      trainingAck: false,
-      dirReason: 'No eligibility code.',
-      canEscalate: true,
-    },
-    form: {
-      durations: [{ code: '1M', label: '1 month', days: 30 }],
-      defaultDuration: '1M',
-      questions: [],
-      trainingRequired: false,
-      codeLabel: 'Job code',
-      renewalWindowDays: 30,
-    },
-    links: {},
-  } as unknown as MeStatus;
+const status = {
+  email: 'jane.doe@example.com',
+  state: 'DIRECTORY_KO',
+  shadowMode: false,
+  isAdmin: false,
+  pool: {
+    assigned: 7,
+    total: 10,
+    effectiveAvailable: 3,
+    exhausted: false,
+    nextPosition: 1,
+  },
+  steps: [],
+  counts: { requests: 1, rejections: 0 },
+  rejections: [],
+  previousLicenses: [],
+  lastFailure: null,
+  request: {
+    id: 5,
+    status: 'DIRECTORY_KO',
+    createdAt: '2030-03-10T08:00:00Z',
+    durationCode: '1M',
+    answers: {},
+    trainingAck: false,
+    dirReason: 'No eligibility code.',
+    canEscalate: true,
+  },
+  form: {
+    durations: [{ code: '1M', label: '1 month', days: 30 }],
+    defaultDuration: '1M',
+    questions: [],
+    trainingRequired: false,
+    codeLabel: 'Job code',
+    renewalWindowDays: 30,
+  },
+  links: {},
+} as unknown as MeStatus;
 
+describe('My license', () => {
   it('keeps what was typed when the connection is lost, and says that the outcome is not known', async () => {
     const { read, state } = once(status);
     await show(
@@ -873,19 +912,19 @@ describe('My license', () => {
     await send('The action failed (CONFLICT): later refusal');
   });
 
-  it('says after a lost answer that a CONFLICT means it is already recorded', async () => {
-    await show(
-      {
-        getStatus: jest.fn(async () => status),
-        escalate: jest
-          .fn()
-          .mockRejectedValueOnce(lost())
-          .mockRejectedValue(
-            new GcaApiError('CONFLICT', 'already escalated', 409),
-          ),
-      },
-      <MyLicensePage />,
-    );
+  const conflicting = (
+    getStatus: jest.Mock,
+    message = 'this validation is too old',
+  ) => ({
+    getStatus,
+    escalate: jest
+      .fn()
+      .mockRejectedValueOnce(lost())
+      .mockRejectedValue(new GcaApiError('CONFLICT', message, 409)),
+  });
+  /** Sends the form, loses the answer, sends it again. */
+  const sendTwice = async (api: ReturnType<typeof conflicting>) => {
+    await show(api, <MyLicensePage />);
     const field = await screen.findByRole('textbox', {
       name: /Justification/,
     });
@@ -894,9 +933,552 @@ describe('My license', () => {
       expect(document.body).toHaveTextContent('what is recorded now'),
     );
     fireEvent.submit(field.closest('form')!);
+    await waitFor(() => expect(api.escalate).toHaveBeenCalledTimes(2));
+  };
+  const UNKNOWN = 'Whether your first try was recorded is not known.';
+
+  it('says already recorded only when the status read shows a change', async () => {
+    let sent = 0;
+    const api = conflicting(
+      jest.fn(async () =>
+        sent > 1 ? { ...status, state: 'PENDING_ADMIN' as const } : status,
+      ),
+    );
+    api.escalate.mockReset();
+    api.escalate.mockImplementation(async () => {
+      sent += 1;
+      if (sent === 1) throw lost();
+      throw new GcaApiError('CONFLICT', 'already escalated', 409);
+    });
+    await sendTwice(api);
     await waitFor(() =>
-      expect(document.body).toHaveTextContent('already recorded'),
+      expect(document.body).toHaveTextContent('This is already recorded'),
     );
     expect(document.body).not.toHaveTextContent('The action failed');
+  });
+
+  it('gives the server’s words when the status read shows nothing new', async () => {
+    await sendTwice(conflicting(jest.fn(async () => status)));
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent(
+        'The server answered (CONFLICT): this validation is too old',
+      ),
+    );
+    expect(document.body).toHaveTextContent(UNKNOWN);
+    expect(document.body).not.toHaveTextContent('already recorded');
+  });
+
+  /** The status shows another request from the second read on; the reads of `failing` fail. */
+  const changed = (failing: number[]) => {
+    let reads = 0;
+    return jest.fn(async () => {
+      reads += 1;
+      if (failing.includes(reads)) throw lost();
+      return reads === 1
+        ? status
+        : ({
+            ...status,
+            request: { ...status.request!, id: 6 },
+          } as MeStatus);
+    });
+  };
+
+  it('compares with what was shown before the first unanswered try', async () => {
+    const api = conflicting(changed([]));
+    api.escalate
+      .mockReset()
+      .mockRejectedValueOnce(lost())
+      .mockRejectedValueOnce(lost())
+      .mockRejectedValue(new GcaApiError('CONFLICT', 'already sent', 409));
+    await sendTwice(api);
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('what is recorded now'),
+    );
+    const field = screen.getByRole('textbox', { name: /Justification/ });
+    fireEvent.submit(field.closest('form')!);
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('This is already recorded'),
+    );
+  });
+
+  it('claims nothing from an earlier read when the one after the CONFLICT fails', async () => {
+    await sendTwice(conflicting(changed([3])));
+    await waitFor(() => expect(document.body).toHaveTextContent(UNKNOWN));
+    await waitFor(() => expect(document.body).toHaveTextContent(EARLIER));
+    expect(document.body).not.toHaveTextContent('already recorded');
+  });
+
+  it('claims nothing when the status cannot be read after the CONFLICT', async () => {
+    let reads = 0;
+    await sendTwice(
+      conflicting(
+        jest.fn(async () => {
+          if (++reads > 2) throw lost();
+          return status;
+        }),
+      ),
+    );
+    await waitFor(() => expect(document.body).toHaveTextContent(EARLIER));
+    expect(document.body).toHaveTextContent(UNKNOWN);
+    expect(document.body).not.toHaveTextContent('already recorded');
+  });
+});
+
+describe('a CONFLICT on a request after a lost answer, without a read that shows it decided', () => {
+  const holds = () =>
+    new GcaApiError('CONFLICT', 'this person already holds a license', 409);
+  const again = () =>
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Reject the request' }),
+    );
+
+  it.each([
+    ['the request still waits', 'waits'],
+    ['the request cannot be read', 'fails'],
+  ])('gives the server’s words while %s', async (_, then) => {
+    let tries = 0;
+    await show(
+      adminApi({
+        getApproval: jest.fn(async () => {
+          if (tries > 1 && then === 'fails') throw lost();
+          return approval();
+        }),
+        rejectRequest: jest.fn(async () => {
+          if (++tries === 1) throw lost();
+          throw holds();
+        }),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    again();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent(
+        'The server answered (CONFLICT): this person already holds a license',
+      ),
+    );
+    expect(document.body).toHaveTextContent(
+      'Whether your first try was taken is not known.',
+    );
+    expect(document.body).not.toHaveTextContent('already decided');
+  });
+});
+
+describe('a request the dialog read as decided', () => {
+  it('is told as decided even when the page cannot read it after', async () => {
+    let reads = 0;
+    await show(
+      adminApi({
+        // The page, the dialog, the reads after the lost answer and the cancel, then the dialog that finds it decided.
+        getApproval: jest.fn(async () => {
+          reads += 1;
+          if (reads > 5) throw lost();
+          return reads === 5 ? approval({ status: 'REJECTED' }) : approval();
+        }),
+        rejectRequest: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reject…' }));
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent(
+        'This request is already decided.',
+      ),
+    );
+    expect(document.body).not.toHaveTextContent('The server answered');
+  });
+});
+
+// The survivors of the review: each of these fails without its line.
+describe('what stays on screen while Retry reads again', () => {
+  /** Answers until the read of rank `fails`, which fails; the next ones wait. */
+  const then = <T,>(value: T, fails = 2) => {
+    const slow = held();
+    let calls = 0;
+    const read = jest.fn(async (..._: unknown[]) => {
+      calls += 1;
+      if (calls === fails) throw lost();
+      if (calls > fails) await slow.wait;
+      return value;
+    });
+    return read;
+  };
+  const retry = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByRole('button', { name: 'Retrying…' });
+  };
+
+  it('keeps the entries of a list, and says the outcome is being read', async () => {
+    const read = then(waitingPage([waitingEntry()]));
+    await show(
+      adminApi({
+        listWaiting: read as any,
+        removeWaiting: jest.fn(async () => {
+          throw new GcaApiError('CONFLICT', 'already served', 409);
+        }),
+      }),
+      waiting(),
+    );
+    await remove();
+    await retry();
+    expect(screen.getByRole('listitem')).toBeInTheDocument();
+  });
+
+  it('says that an unknown outcome is being read again', async () => {
+    const read = then(waitingPage([waitingEntry()]));
+    await show(
+      adminApi({
+        listWaiting: read as any,
+        removeWaiting: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      waiting(),
+    );
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    await retry();
+    expect(document.body).toHaveTextContent('It is being read again.');
+  });
+
+  it('keeps the request', async () => {
+    // The page, the dialog, then the read after the decision.
+    const read = then(approval(), 3);
+    await show(
+      adminApi({
+        getApproval: read as any,
+        rejectRequest: jest.fn(async () => approval({ status: 'REJECTED' })),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await retry();
+    expect(
+      screen.getByRole('heading', { name: 'john.doe@example.com' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText('Reading the request again…'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps the list of requests', async () => {
+    const read = then(approvalsPage([approval()]));
+    await show(
+      adminApi({ listApprovals: read as any }),
+      requests(),
+      '/?view=admin&section=requests',
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /^Open/ }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Back to the requests' }),
+    );
+    await retry();
+    expect(screen.getByRole('listitem')).toBeInTheDocument();
+  });
+
+  it('keeps the codes', async () => {
+    // The page, the dialog, then the read after the removal.
+    const read = then(codesPage([code('eng1')]), 3);
+    await show(
+      adminApi({
+        listCodes: read as any,
+        removeCodes: jest.fn(async () => ({
+          removed: [{ code: 'eng1', activeLicenses: 0, waitingRequests: 0 }],
+          notFound: [],
+        })),
+      }),
+      <CodesView codeLabel="Job code" shadowMode={false} />,
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Remove code eng1' }),
+    );
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: /^Remove the code/ }),
+    );
+    await retry();
+    expect(screen.getByRole('rowheader', { name: 'eng1' })).toBeInTheDocument();
+  });
+});
+
+describe('another page that cannot be read gives Retry the focus', () => {
+  const thenLost = <T,>(value: T) => {
+    let calls = 0;
+    return jest.fn(async (..._: unknown[]) => {
+      if (++calls > 1) throw lost();
+      return value;
+    });
+  };
+  const next = async () => {
+    const button = await screen.findByRole('button', { name: 'Next page' });
+    button.focus();
+    fireEvent.click(button);
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    await waitFor(() => expect(retry).toHaveFocus());
+  };
+
+  it('of the codes', async () => {
+    await show(
+      adminApi({
+        listCodes: thenLost(codesPage([code('eng1')], { total: 60 })) as any,
+      }),
+      <CodesView codeLabel="Job code" shadowMode={false} />,
+    );
+    await next();
+  });
+
+  it('of the escalated requests', async () => {
+    await show(
+      adminApi({
+        listApprovals: thenLost(
+          approvalsPage([approval()], { total: 60 }),
+        ) as any,
+      }),
+      requests(),
+      '/?view=admin&section=requests',
+    );
+    await next();
+  });
+});
+
+describe('the alert of a failed read', () => {
+  const alert = (message: string, retrying = false) => (
+    <LoadError
+      what="The list"
+      error={{ code: 'X', message }}
+      old
+      retrying={retrying}
+      onRetry={() => {}}
+    />
+  );
+
+  it.each([
+    ['It failed', 'It failed. What is shown'],
+    ['It failed.', 'It failed. What is shown'],
+  ])('puts one full stop after "%s"', (message, words) => {
+    render(alert(message));
+    expect(screen.getByRole('alert')).toHaveTextContent(words);
+    expect(screen.getByRole('alert')).not.toHaveTextContent('..');
+  });
+
+  it('moves no focus that it did not hold', async () => {
+    const view = render(
+      <div>
+        {alert('x')}
+        <p>after</p>
+      </div>,
+    );
+    view.rerender(
+      <div>
+        <p>after</p>
+      </div>,
+    );
+    await act(() => new Promise(resolve => setTimeout(resolve, 10)));
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe('a dialog after a lost answer', () => {
+  const approveLost = () =>
+    jest.fn(async () => {
+      throw lost();
+    });
+  const openApprove = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve…' }));
+    const confirm = within(dialog()).getByRole('button', {
+      name: 'Approve the request',
+    });
+    await waitFor(() =>
+      expect(confirm).not.toHaveAttribute('data-pending', 'true'),
+    );
+    return confirm;
+  };
+
+  it('shows the request as read again, with nothing more to read', async () => {
+    let called = false;
+    await show(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          approval({ externalSinceRequest: called }),
+        ),
+        approveRequest: jest.fn(async () => {
+          called = true;
+          throw lost();
+        }),
+      }),
+      requests(),
+      DETAIL,
+    );
+    fireEvent.click(await openApprove());
+    expect(await within(dialog()).findByRole('checkbox')).toBeInTheDocument();
+    expect(
+      within(dialog()).queryByRole('button', { name: 'Read again' }),
+    ).toBeNull();
+  });
+
+  it('keeps a duration chosen before the request could be read', async () => {
+    let reads = 0;
+    let fail!: () => void;
+    await show(
+      adminApi({
+        getApproval: jest.fn(async () => {
+          reads += 1;
+          if (reads === 1) return approval();
+          if (reads === 2)
+            await new Promise<void>(resolve => {
+              fail = resolve;
+            });
+          throw lost();
+        }),
+        approveRequest: approveLost(),
+      }),
+      requests(),
+      DETAIL,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve…' }));
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: /License duration/ }),
+    );
+    fireEvent.click(screen.getByRole('option', { name: '3 months' }));
+    await act(async () => fail());
+    await within(dialog()).findByRole('button', { name: 'Read again' });
+    const confirm = within(dialog()).getByRole('button', {
+      name: 'Approve the request',
+    });
+    expect(confirm).not.toHaveAttribute('data-pending', 'true');
+    expect(confirm).toBeDisabled();
+  });
+
+  it('keeps a delayed request that is still pending', async () => {
+    await show(
+      adminApi({
+        abandonDelayed: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      delayed(),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Abandon john.doe@example.com',
+      }),
+    );
+    fireEvent.change(within(dialog()).getByLabelText(/Reason for abandoning/), {
+      target: { value: 'Stuck' },
+    });
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Abandon the request' }),
+    );
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+  });
+
+  it('drops what it said of the lost answer at the next try', async () => {
+    await show(
+      adminApi({
+        removeWaiting: jest
+          .fn()
+          .mockRejectedValueOnce(lost())
+          .mockRejectedValue(
+            new GcaApiError('UPSTREAM_UNAVAILABLE', 'Google cannot say', 503),
+          ),
+      }),
+      waiting(),
+    );
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    confirmRemove();
+    await waitFor(() =>
+      expect(dialog()).toHaveTextContent('Google cannot say'),
+    );
+    expect(dialog()).not.toHaveTextContent('We do not know');
+  });
+
+  it('left by the back button, tells a CONFLICT without claiming', async () => {
+    const slow = held();
+    await show(
+      adminApi({
+        rejectRequest: jest
+          .fn()
+          .mockRejectedValueOnce(lost())
+          .mockImplementation(async () => {
+            await slow.wait;
+            throw conflict();
+          }),
+      }),
+      <>
+        {requests()}
+        <BrowserBack />
+      </>,
+      '/?view=admin&section=requests',
+    );
+    // Opened from the list, so that the back button leaves it.
+    fireEvent.click(await screen.findByRole('button', { name: /^Open/ }));
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Reject the request' }),
+    );
+    fireEvent.click(screen.getByTestId('back'));
+    await act(async () => slow.release());
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent(
+        'The server answered (CONFLICT): this request was already removed',
+      ),
+    );
+    expect(document.body).toHaveTextContent(
+      'Whether your first try was taken is not known.',
+    );
+  });
+});
+
+describe('the last survivors', () => {
+  it('keeps what was read on screen while My license reads again after a failure', async () => {
+    const slow = held();
+    let reads = 0;
+    const getStatus = jest.fn(async () => {
+      reads += 1;
+      if (reads === 2) throw lost();
+      if (reads > 2) await slow.wait;
+      return status;
+    });
+    await show(
+      { getStatus, escalate: jest.fn().mockRejectedValue(lost()) },
+      <MyLicensePage />,
+    );
+    const field = await screen.findByRole('textbox', {
+      name: /Justification/,
+    });
+    fireEvent.change(field, { target: { value: 'I need it' } });
+    fireEvent.submit(field.closest('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    await screen.findByRole('button', { name: 'Retrying…' });
+    expect(
+      screen.getByRole('textbox', { name: /Justification/ }),
+    ).toBeVisible();
+    expect(screen.queryByText('Reading your license status again…')).toBeNull();
+  });
+
+  it('says that the administration rights shown were read earlier', async () => {
+    await show(
+      adminApi(),
+      <AdminPage
+        capabilities={capabilities()}
+        error={{ code: 'X', message: 'no answer' }}
+        onRetry={() => {}}
+        sections={[]}
+        section={null}
+      />,
+    );
+    expect(document.body).toHaveTextContent(EARLIER);
   });
 });

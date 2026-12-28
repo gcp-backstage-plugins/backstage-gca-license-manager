@@ -167,15 +167,27 @@ function refusalNotice(
   const { code, message } = refusal;
   const waiting =
     read?.state === 'read' && !!read.request && isWaiting(read.request);
-  if (unanswered && code === 'CONFLICT' && !waiting)
+  if (unanswered && code === 'CONFLICT') {
+    // Said only when a read showed it: this one, or the dialog's, which has no server message (`onChanged`).
+    if (!message || (read?.state === 'read' && read.request && !waiting))
+      return {
+        kind: 'info',
+        refused: true,
+        title: 'This request is already decided.',
+        description: `${recorded(
+          read,
+        )} It may be your own first try, whose answer was lost.`,
+      };
+    let description = 'Whether your first try was taken is not known.';
+    if (waiting) description += ' The request is still waiting.';
+    else if (read) description += ` ${readAgain(read.state)}`;
     return {
-      kind: 'info',
+      kind: 'danger',
       refused: true,
-      title: 'This request is already decided.',
-      description: `${recorded(
-        read,
-      )} It may be your own first try, whose answer was lost.`,
+      title: `The server answered (CONFLICT): ${message}`,
+      description,
     };
+  }
   if (!changedNothing(refusal)) {
     let description = 'Open the request to see what is recorded.';
     if (read)

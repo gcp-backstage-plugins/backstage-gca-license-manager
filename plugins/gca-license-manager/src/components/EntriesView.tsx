@@ -174,11 +174,19 @@ function ActionDialog<T extends Entry>(props: {
   /** A CONFLICT after a lost answer: what is recorded says whether it is decided, perhaps by that try. */
   const decided = async (failure: ErrorText): Promise<Notice | undefined> => {
     if (failure.code !== 'CONFLICT' || !props.unanswered()) return undefined;
+    let still = true;
     try {
-      if (await stillToDo()) return undefined;
+      still = await stillToDo();
     } catch {
-      return undefined;
+      // Not read: nothing is claimed.
     }
+    if (still)
+      return {
+        kind: 'danger',
+        refused: true,
+        title: `The server answered (CONFLICT): ${failure.message}`,
+        description: 'Whether your first try was done is not known.',
+      };
     return {
       kind: 'info',
       refused: true,

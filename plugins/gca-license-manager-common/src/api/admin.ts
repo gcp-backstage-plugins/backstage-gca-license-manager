@@ -386,11 +386,6 @@ export interface WaitingPage {
 export const closeBodySchema = rejectBodySchema;
 export type CloseBody = z.infer<typeof closeBodySchema>;
 
-/**
- * What became of a removal or an abandon. `CLOSED`: the request is closed. `LICENSED`: Google had already given the
- * license, which is now recorded instead. `UNRECORDED`: Google has given it and it could not be recorded yet: the
- * request is kept.
- */
 /** One entry of the waiting list or of the delayed requests, read by its id. @public */
 export interface EntryState {
   id: number;
@@ -405,6 +400,11 @@ export interface EntryState {
   lastAttemptAt?: string | null;
 }
 
+/**
+ * What became of a removal or an abandon. `CLOSED`: the request is closed. `LICENSED`: Google had already given the
+ * license, which is now recorded instead. `UNRECORDED`: Google has given it and it could not be recorded yet: the
+ * request is kept.
+ */
 export interface CloseResult {
   outcome: 'CLOSED' | 'LICENSED' | 'UNRECORDED';
   message: string;
