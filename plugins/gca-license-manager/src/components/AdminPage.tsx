@@ -60,16 +60,8 @@ export function AdminPage(props: {
   const recount = useCallback(() => setCounted(n => n + 1), []);
 
   let body;
-  if (error) {
-    body = (
-      <LoadError
-        what="Your administration rights"
-        error={error}
-        onRetry={props.onRetry}
-      />
-    );
-  } else if (!capabilities) {
-    body = (
+  if (!capabilities) {
+    body = error ? null : (
       <Text as="p" aria-busy="true">
         Loading the administration…
       </Text>
@@ -134,6 +126,14 @@ export function AdminPage(props: {
               <ShadowModeBadge shadowMode={capabilities.shadowMode} />
             ) : null}
           </Flex>
+          {error ? (
+            <LoadError
+              what="Your administration rights"
+              error={error}
+              old={!!capabilities}
+              onRetry={props.onRetry}
+            />
+          ) : null}
           {body}
         </Flex>
       </Container>

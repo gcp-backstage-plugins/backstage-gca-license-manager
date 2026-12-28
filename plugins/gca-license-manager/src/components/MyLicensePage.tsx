@@ -867,10 +867,10 @@ export function MyLicensePage(props: { now?: () => Date }) {
   }, [busy, notice, actionError]);
 
   const load = useCallback(async () => {
-    setLoadError(undefined);
     setReading(true);
     try {
       setStatus(await api.getStatus());
+      setLoadError(undefined);
     } catch (e) {
       setLoadError(errorText(e));
     } finally {
@@ -936,19 +936,12 @@ export function MyLicensePage(props: { now?: () => Date }) {
     </>
   );
   // Kept mounted while the status is read again, so that what was typed stays; only hidden.
-  const again = reading && !!status;
+  // After a failed read, what was read before stays, told as such, with what was typed in it.
+  const again = reading && !!status && !loadError;
 
   let body: ReactNode;
-  if (loadError) {
-    body = (
-      <LoadError
-        what="Your license status"
-        error={loadError}
-        onRetry={() => load()}
-      />
-    );
-  } else if (!status) {
-    body = (
+  if (!status) {
+    body = loadError ? null : (
       <Text as="p" aria-busy="true">
         Loading your license status…
       </Text>
@@ -976,7 +969,7 @@ export function MyLicensePage(props: { now?: () => Date }) {
           <Grid.Item colSpan={{ initial: '1', md: '2' }}>
             {/* Every control is disabled while an action runs: no second click, no other action meanwhile (#18). */}
             <fieldset
-              disabled={busy}
+              disabled={busy || !!loadError}
               style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}
             >
               <Busy.Provider value={busy}>
@@ -1029,6 +1022,15 @@ export function MyLicensePage(props: { now?: () => Date }) {
             ) : null}
           </Flex>
           {outcome}
+          {loadError ? (
+            <LoadError
+              what="Your license status"
+              error={loadError}
+              old={!!status}
+              retrying={reading}
+              onRetry={() => load()}
+            />
+          ) : null}
           {body}
         </Flex>
       </Container>

@@ -447,25 +447,16 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
     }
   };
 
+  // What a failed read leaves is shown, told as read earlier, and nothing is removed from it.
+  const codes = !stale || error ? data : undefined;
   let list;
-  if (error) {
-    list = (
-      <LoadError
-        what="The codes"
-        error={error}
-        onRetry={() => {
-          moved.current = true;
-          reload();
-        }}
-      />
-    );
-  } else if (!data || stale) {
-    list = (
+  if (!codes) {
+    list = error ? null : (
       <Text as="p" aria-busy="true">
         {data ? 'Reading the codes again…' : 'Loading the codes…'}
       </Text>
     );
-  } else if (data.total === 0) {
+  } else if (codes.total === 0) {
     list = (
       <EmptyState
         title="No code yet"
@@ -501,7 +492,7 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
               ))}
             </TableHeader>
             <TableBody>
-              {data.items.map(item => (
+              {codes.items.map(item => (
                 <Row key={item.code} id={item.code}>
                   <Cell>
                     <Box style={CODE}>
@@ -543,7 +534,7 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
                       size="small"
                       variant="secondary"
                       aria-label={`Remove code ${item.code}`}
-                      isDisabled={busy}
+                      isDisabled={busy || !!error}
                       onPress={e => {
                         trigger.current = e.target as HTMLButtonElement;
                         setNotice(undefined);
@@ -573,24 +564,26 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
             tabIndex={-1}
             aria-live="polite"
           >
-            {`Codes ${data.offset + 1} to ${
-              data.offset + data.items.length
-            } of ${data.total}`}
+            {`Codes ${codes.offset + 1} to ${
+              codes.offset + codes.items.length
+            } of ${codes.total}`}
           </Text>
           <Flex gap="2">
             <Button
               size="small"
               variant="secondary"
-              isDisabled={busy || data.offset === 0}
-              onPress={() => page(Math.max(0, data.offset - CODES_PAGE_SIZE))}
+              isDisabled={busy || codes.offset === 0}
+              onPress={() => page(Math.max(0, codes.offset - CODES_PAGE_SIZE))}
             >
               Previous page
             </Button>
             <Button
               size="small"
               variant="secondary"
-              isDisabled={busy || data.offset + data.items.length >= data.total}
-              onPress={() => page(data.offset + CODES_PAGE_SIZE)}
+              isDisabled={
+                busy || codes.offset + codes.items.length >= codes.total
+              }
+              onPress={() => page(codes.offset + CODES_PAGE_SIZE)}
             >
               Next page
             </Button>
@@ -682,6 +675,19 @@ export function CodesView(props: { codeLabel: string; shadowMode: boolean }) {
             <CsvExport url={csvUrl} filename="gca-approved-codes.csv" />
           ) : null}
         </Flex>
+        {error ? (
+          <LoadError
+            what="The codes"
+            error={error}
+            old={!!codes}
+            retrying={stale}
+            takeFocus={moved.current}
+            onRetry={() => {
+              moved.current = true;
+              reload();
+            }}
+          />
+        ) : null}
         {list}
       </Flex>
       {confirming ? (

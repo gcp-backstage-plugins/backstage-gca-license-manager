@@ -103,6 +103,10 @@ describe('the waiting list view', () => {
     );
     fireEvent.change(await openRemove(), { target: { value: 'x' } });
     confirm();
+    expect(await within(dialog()).findByRole('alert')).toHaveTextContent(
+      'It is being read again.',
+    );
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(
       'We do not know whether it was done (HTTP_502).',

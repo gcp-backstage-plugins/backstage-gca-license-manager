@@ -404,10 +404,8 @@ export function RequestDetail(props: {
     (refusal ? refusalNotice(refusal, { state, request: data }) : undefined);
 
   let body: ReactNode;
-  if (error) {
-    body = <LoadError what="The request" error={error} onRetry={reload} />;
-  } else if (!data) {
-    body = (
+  if (!data) {
+    body = error ? null : (
       <Text as="p" aria-busy="true">
         Loading the request…
       </Text>
@@ -427,80 +425,85 @@ export function RequestDetail(props: {
       </Text>
     );
     // What was read before a decision is not shown as the request: no status, advice or button until read again.
-    body = stale ? (
-      <>
-        {title}
-        <Text as="p" aria-busy="true">
-          Reading the request again…
-        </Text>
-      </>
-    ) : (
-      <>
-        {title}
-        {data.own ? (
-          <Alert
-            role="note"
-            status="info"
-            icon
-            title="This is your own request. You may decide on it; the audit log records it as yours."
+    body =
+      stale && !error ? (
+        <>
+          {title}
+          <Text as="p" aria-busy="true">
+            Reading the request again…
+          </Text>
+        </>
+      ) : (
+        <>
+          {title}
+          {data.own ? (
+            <Alert
+              role="note"
+              status="info"
+              icon
+              title="This is your own request. You may decide on it; the audit log records it as yours."
+            />
+          ) : null}
+          {data.renewal || data.licenseEndedAt ? (
+            <Alert role="note" status="info" icon title={renewalNote(data)} />
+          ) : null}
+          {waiting && data.externalSinceRequest === true ? (
+            <Alert
+              role="note"
+              status="warning"
+              icon
+              title="This account became external since the request: approving it takes your explicit confirmation."
+            />
+          ) : null}
+          {data.decision?.decision === 'APPROVED' &&
+          data.status === 'PENDING_ADMIN' ? (
+            <Alert
+              role="note"
+              status="info"
+              icon
+              title={`Approved by ${data.decision.by} on ${day(
+                data.decision.at,
+              )}, being processed.`}
+            />
+          ) : null}
+          <RequestFacts
+            request={data}
+            durations={durations}
+            shadowMode={shadowMode}
+            seats={seats}
           />
-        ) : null}
-        {data.renewal || data.licenseEndedAt ? (
-          <Alert role="note" status="info" icon title={renewalNote(data)} />
-        ) : null}
-        {waiting && data.externalSinceRequest === true ? (
-          <Alert
-            role="note"
-            status="warning"
-            icon
-            title="This account became external since the request: approving it takes your explicit confirmation."
-          />
-        ) : null}
-        {data.decision?.decision === 'APPROVED' &&
-        data.status === 'PENDING_ADMIN' ? (
-          <Alert
-            role="note"
-            status="info"
-            icon
-            title={`Approved by ${data.decision.by} on ${day(
-              data.decision.at,
-            )}, being processed.`}
-          />
-        ) : null}
-        <RequestFacts
-          request={data}
-          durations={durations}
-          shadowMode={shadowMode}
-          seats={seats}
-        />
-        {waiting ? (
-          <Flex direction="column" gap="3">
-            {shadowMode ? (
-              <Alert
-                role="note"
-                status="info"
-                icon
-                title="Shadow mode is on: no request can be approved until the plugin assigns licenses."
-                description="This one keeps waiting and does not expire. It can be rejected."
-              />
-            ) : null}
-            <Flex gap="2" style={{ flexWrap: 'wrap' }}>
-              {shadowMode ? null : (
-                <Button onPress={e => start('approve', e.target)}>
-                  Approve…
+          {waiting ? (
+            <Flex direction="column" gap="3">
+              {shadowMode ? (
+                <Alert
+                  role="note"
+                  status="info"
+                  icon
+                  title="Shadow mode is on: no request can be approved until the plugin assigns licenses."
+                  description="This one keeps waiting and does not expire. It can be rejected."
+                />
+              ) : null}
+              <Flex gap="2" style={{ flexWrap: 'wrap' }}>
+                {shadowMode ? null : (
+                  <Button
+                    isDisabled={!!error}
+                    onPress={e => start('approve', e.target)}
+                  >
+                    Approve…
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  isDisabled={!!error}
+                  onPress={e => start('reject', e.target)}
+                >
+                  Reject…
                 </Button>
-              )}
-              <Button
-                variant="secondary"
-                onPress={e => start('reject', e.target)}
-              >
-                Reject…
-              </Button>
+              </Flex>
             </Flex>
-          </Flex>
-        ) : null}
-      </>
-    );
+          ) : null}
+        </>
+      );
   }
 
   return (
@@ -520,6 +523,15 @@ export function RequestDetail(props: {
           ref={noticeRef}
           title={shown.title}
           description={shown.description}
+        />
+      ) : null}
+      {error ? (
+        <LoadError
+          what="The request"
+          error={error}
+          old={!!data}
+          retrying={stale}
+          onRetry={reload}
         />
       ) : null}
       {body}
