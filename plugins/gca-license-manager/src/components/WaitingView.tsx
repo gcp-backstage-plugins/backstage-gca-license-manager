@@ -35,6 +35,7 @@ export function WaitingView(props: {
     }) => api.listWaiting({ limit, offset, ...filters }),
     [api],
   );
+  const read = useCallback((id: number) => api.getWaiting(id), [api]);
   const exportUrl = useCallback(
     (filters: Record<string, string>) => api.waitingExportUrl(filters),
     [api],
@@ -69,6 +70,7 @@ export function WaitingView(props: {
         },
       ]}
       load={load}
+      read={read}
       exportUrl={exportUrl}
       exportName="gca-waiting-list.csv"
       facts={e => [

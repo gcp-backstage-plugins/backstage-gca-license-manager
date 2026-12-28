@@ -52,6 +52,8 @@ export interface DecisionProps {
   onRefused: (error: ErrorText) => void;
   /** The request could not be read again before the decision: nothing is decided on what was read before. */
   onUnread: (error: ErrorText) => void;
+  /** An answer was lost: a later CONFLICT may be about that very try. */
+  onLost?: () => void;
 }
 
 /** A refusal the dialog can show and keep: nothing about the request changed. */
@@ -156,16 +158,20 @@ function useDecision(props: DecisionProps) {
       const gone = !shown.current;
       if (!gone && handled?.(failure)) return;
       if (!gone && staysOpen(failure)) setError(failure);
-      else if (!gone && !changedNothing(failure)) look(failure);
-      else latest.current.onRefused(failure);
+      else if (!gone && !changedNothing(failure)) {
+        latest.current.onLost?.();
+        look(failure);
+      } else latest.current.onRefused(failure);
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   };
   const cancel = () => {
+    const sent = lost?.sent;
+    forget();
     // Left without knowing: the page says it.
-    if (lost?.sent) props.onRefused(lost.failure);
+    if (lost && sent) props.onRefused(lost.failure);
     else
       props.onCancel(
         !!fresh && JSON.stringify(fresh) !== JSON.stringify(props.request),

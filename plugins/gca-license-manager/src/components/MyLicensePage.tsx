@@ -846,6 +846,14 @@ function isValidated(r: NonNullable<MeStatus['request']>, now: Date): boolean {
   );
 }
 
+function actionTitle(error: ErrorText, unanswered: boolean): string {
+  if (unanswered && error.code === 'CONFLICT')
+    return `This is already recorded (CONFLICT): ${error.message}. It may be your first try, whose answer was lost.`;
+  return changedNothing(error)
+    ? `The action failed (${error.code}): ${error.message}`
+    : `We do not know whether your action was done (${error.code}).`;
+}
+
 /** @public */
 export function MyLicensePage(props: { now?: () => Date }) {
   const api = useApi(gcaLicenseManagerApiRef);
@@ -857,6 +865,8 @@ export function MyLicensePage(props: { now?: () => Date }) {
   }>();
   const [notice, setNotice] = useState<RequestResult>();
   const [actionError, setActionError] = useState<ErrorText>();
+  // An answer was lost: a CONFLICT after it may be about that very try.
+  const unanswered = useRef(false);
   // A read after the first one is running: the state shown before it may not be true anymore.
   const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -890,12 +900,15 @@ export function MyLicensePage(props: { now?: () => Date }) {
     run()
       // Read again from the moment an outcome is told: the state shown before it may not be true anymore.
       .then(r => {
+        unanswered.current = false;
         setReading(true);
         setNotice(r);
       })
       .catch(e => {
+        const failure = errorText(e);
+        if (!changedNothing(failure)) unanswered.current = true;
         setReading(true);
-        setActionError(errorText(e));
+        setActionError(failure);
       })
       .then(load)
       .finally(() => setBusy(false));
@@ -923,13 +936,12 @@ export function MyLicensePage(props: { now?: () => Date }) {
           icon
           tabIndex={-1}
           ref={result}
-          title={
-            changedNothing(actionError)
-              ? `The action failed (${actionError.code}): ${actionError.message}`
-              : `We do not know whether your action was done (${actionError.code}).`
-          }
+          title={actionTitle(actionError, unanswered.current)}
           description={
-            changedNothing(actionError) ? undefined : readAgain(readState)
+            changedNothing(actionError) &&
+            !(unanswered.current && actionError.code === 'CONFLICT')
+              ? undefined
+              : readAgain(readState)
           }
         />
       ) : null}

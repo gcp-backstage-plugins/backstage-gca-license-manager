@@ -1022,6 +1022,8 @@ The administration page has a _Waiting list_ view for `gca.admin.queue.manage`.
   URL.
 - `GET .../v1/admin/queue.csv` takes the same filters and gives every matching row, separated by `,` or with
   `delimiter=;`. Each export is audited (`queue.export`: number of rows, separator and filters).
+- `GET .../v1/admin/queue/<id>` reads one entry as it is recorded, waiting or not: `state`, `requestStatus`,
+  `closedBy` and `closeReason`. The page reads it when the answer of a removal is lost.
 - `POST .../v1/admin/queue/<id>/remove` with `{"reason": "..."}` (required, at most 1000 characters) removes a request.
   The requester reads the reason on _My License_ and, unless `notifications.events.requestCancelled` is `false`, in an
   e-mail; they may ask again. A `queue` run passes over a request that such an action holds, and looks at it again at
@@ -1068,6 +1070,7 @@ The administration page has a _Delayed requests_ view for `gca.admin.queue.manag
   matching row, separated by `,` or with `delimiter=;`; each export is audited (`buffer.export`).
 - Both CSV files hold every matching row, without paging, and are built in memory. Abandoned requests stay in the list,
   so its file grows with time: filter on `state=PENDING` for the delayed ones only.
+- `GET .../v1/admin/buffer/<id>` reads one delayed request the same way, with `attempts` and `lastAttemptAt`.
 - `POST .../v1/admin/buffer/<id>/retry` does at once what a `buffer-retry` run does for this entry: a new check when
   one is needed (`outcome: REFUSED` closes the request, `ASSIGNED` when the check refuses a person Google already
   licenses, whose license is then recorded, `KEPT` tries nothing), then the fulfilment, which first asks

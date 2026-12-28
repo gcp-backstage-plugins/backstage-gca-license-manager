@@ -140,6 +140,20 @@ function outcomeNotice(result: ApprovalResult): Notice {
   };
 }
 
+/** What the request, read again, says was done with it, and by whom. */
+function recorded(read?: {
+  state: ReadState;
+  request: ApprovalDetail | undefined;
+}): string {
+  if (!read) return 'Open the request to see what is recorded.';
+  if (read.state !== 'read' || !read.request) return readAgain(read.state);
+  const { decision } = read.request;
+  if (!decision) return `Recorded: ${statusText(read.request)}.`;
+  return `${decision.decision === 'APPROVED' ? 'Approved' : 'Rejected'} by ${
+    decision.by
+  } on ${day(decision.at)}.`;
+}
+
 /**
  * What a refusal says depends on what the request, read again, has become. Without `read`, the request left is not
  * shown anymore.
@@ -147,10 +161,21 @@ function outcomeNotice(result: ApprovalResult): Notice {
 function refusalNotice(
   refusal: ErrorText,
   read?: { state: ReadState; request: ApprovalDetail | undefined },
+  /** An answer was lost for this request before this refusal. */
+  unanswered = false,
 ): Notice {
   const { code, message } = refusal;
   const waiting =
     read?.state === 'read' && !!read.request && isWaiting(read.request);
+  if (unanswered && code === 'CONFLICT' && !waiting)
+    return {
+      kind: 'info',
+      refused: true,
+      title: 'This request is already decided.',
+      description: `${recorded(
+        read,
+      )} It may be your own first try, whose answer was lost.`,
+    };
   if (!changedNothing(refusal)) {
     let description = 'Open the request to see what is recorded.';
     if (read)
@@ -323,6 +348,7 @@ export function RequestDetail(props: {
   const [deciding, setDeciding] = useState<'approve' | 'reject'>();
   const [notice, setNotice] = useState<Notice>();
   const [refusal, setRefusal] = useState<ErrorText>();
+  const unanswered = useRef(false);
 
   const heading = useRef<HTMLHeadingElement>(null);
   const loaded = !!data;
@@ -374,19 +400,32 @@ export function RequestDetail(props: {
           cancelled.current = changed ? 'heading' : 'trigger';
           if (changed) readNow();
         },
-        onChanged: () =>
-          done({
-            kind: 'danger',
-            refused: true,
-            title:
-              'This request changed while you were reading it: nothing was sent.',
-          }),
+        onLost: () => {
+          unanswered.current = true;
+        },
+        onChanged: () => {
+          if (unanswered.current && shownHere.current) {
+            setDeciding(undefined);
+            setRefusal({ code: 'CONFLICT', message: '' });
+            decided();
+          } else
+            done({
+              kind: 'danger',
+              refused: true,
+              title:
+                'This request changed while you were reading it: nothing was sent.',
+            });
+        },
         onRefused: (failure: ErrorText) => {
           if (shownHere.current) {
             setDeciding(undefined);
             setRefusal(failure);
             decided();
-          } else props.onLeftOutcome(data.userEmail, refusalNotice(failure));
+          } else
+            props.onLeftOutcome(
+              data.userEmail,
+              refusalNotice(failure, undefined, unanswered.current),
+            );
         },
         onUnread: (failure: ErrorText) =>
           done({
@@ -401,7 +440,9 @@ export function RequestDetail(props: {
   else if (error) state = 'failed';
   const shown =
     notice ??
-    (refusal ? refusalNotice(refusal, { state, request: data }) : undefined);
+    (refusal
+      ? refusalNotice(refusal, { state, request: data }, unanswered.current)
+      : undefined);
 
   let body: ReactNode;
   if (!data) {

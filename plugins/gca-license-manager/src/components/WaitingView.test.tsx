@@ -99,6 +99,7 @@ describe('the waiting list view', () => {
         removeWaiting: jest.fn(async () => {
           throw new GcaApiError('HTTP_502', 'Bad Gateway', 502);
         }),
+        getWaiting: jest.fn(() => new Promise<never>(() => {})),
       }),
     );
     fireEvent.change(await openRemove(), { target: { value: 'x' } });

@@ -39,6 +39,8 @@ import { CsvExport } from './CsvExport';
 import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
 import { useLostAnswer } from './useLostAnswer';
+import { recordedWords } from './entryText';
+import type { EntryState } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 
 export const ENTRIES_PAGE_SIZE = 20;
 const ANY = 'any';
@@ -57,6 +59,10 @@ export interface Filter {
   values: Record<string, string>;
 }
 
+/** An entry is open while it can still be acted on: waiting, or delayed. */
+const isOpen = (state: EntryState) =>
+  state.state === 'WAITING' || state.state === 'PENDING';
+
 /** What one action on an entry asks before it runs, and what it does. */
 export interface Action<T extends Entry> {
   label: string;
@@ -64,6 +70,8 @@ export interface Action<T extends Entry> {
   confirm: string;
   consequences: (entry: T) => string;
   destructive?: boolean;
+  /** Whether the entry, still open, shows that this action was recorded. */
+  recorded?: (entry: T, now: EntryState) => boolean;
   /** Asks for a reason, under this label; the requester reads it. */
   reasonLabel?: string;
   run: (
@@ -112,8 +120,11 @@ function ActionDialog<T extends Entry>(props: {
   entry: T;
   onCancel: () => void;
   onDone: (notice: Notice) => void;
-  /** Reads the list again: whether the entry is still in it. */
-  stillThere: () => Promise<boolean>;
+  /** The entry as it is recorded now, read by its id. */
+  read: (id: number) => Promise<EntryState>;
+  /** An answer about this entry was lost, in this dialog or an earlier one. */
+  unanswered: () => boolean;
+  onLost: () => void;
 }) {
   const { action, entry } = props;
   const [reason, setReason] = useState('');
@@ -141,10 +152,40 @@ function ActionDialog<T extends Entry>(props: {
           : notice.description,
       });
   };
+  const now = useRef<EntryState>();
+  const stillToDo = async () => {
+    const state = await props.read(entry.id);
+    now.current = state;
+    return isOpen(state) && !action.recorded?.(entry, state);
+  };
   const { lost, look, forget } = useLostAnswer({
-    stillToDo: props.stillThere,
-    settled: ({ failure }) => told(failureNotice(failure)),
+    stillToDo,
+    settled: ({ failure }) =>
+      told(
+        now.current
+          ? {
+              ...failureNotice(failure),
+              unknown: false,
+              description: `Read again: ${recordedWords(now.current)}`,
+            }
+          : failureNotice(failure),
+      ),
   });
+  /** A CONFLICT after a lost answer: what is recorded says whether it is decided, perhaps by that try. */
+  const decided = async (failure: ErrorText): Promise<Notice | undefined> => {
+    if (failure.code !== 'CONFLICT' || !props.unanswered()) return undefined;
+    try {
+      if (await stillToDo()) return undefined;
+    } catch {
+      return undefined;
+    }
+    return {
+      kind: 'info',
+      refused: true,
+      title: `This request is already decided: ${recordedWords(now.current!)}`,
+      description: 'It may be your own first try, whose answer was lost.',
+    };
+  };
   const field = useRef<HTMLDivElement>(null);
   const focusField = () => field.current?.querySelector('textarea')?.focus();
   useEffect(() => {
@@ -174,8 +215,10 @@ function ActionDialog<T extends Entry>(props: {
     } catch (e) {
       const failure = errorText(e);
       if (shown.current && staysOpen(failure)) setError(failure);
-      else if (shown.current && !changedNothing(failure)) look(failure);
-      else told(failureNotice(failure));
+      else if (shown.current && !changedNothing(failure)) {
+        props.onLost();
+        look(failure);
+      } else told((await decided(failure)) ?? failureNotice(failure));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -195,6 +238,7 @@ function ActionDialog<T extends Entry>(props: {
       kind="action"
       onReadAgain={() => look(lost!.failure)}
       onCancel={() => {
+        forget();
         if (lost) told(failureNotice(lost.failure));
         else props.onCancel();
       }}
@@ -247,6 +291,8 @@ export function EntriesView<T extends Entry>(props: {
   }) => Promise<{ items: T[]; total: number; offset: number }>;
   exportUrl: (filters: Record<string, string>) => Promise<string>;
   exportName: string;
+  /** One entry as it is recorded now. */
+  read: (id: number) => Promise<EntryState>;
   chips?: (entry: T) => ReactNode;
   facts: (entry: T) => Fact[];
   actions: (entry: T) => Action<T>[];
@@ -260,6 +306,7 @@ export function EntriesView<T extends Entry>(props: {
   );
   const { data, error, stale, reload } = useLoad(read);
   const [asked, setAsked] = useState<{ action: Action<T>; entry: T }>();
+  const unanswered = useRef(new Set<number>());
   const [notice, setNotice] = useState<Notice>();
   const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -464,14 +511,9 @@ export function EntriesView<T extends Entry>(props: {
         <ActionDialog
           action={asked.action}
           entry={asked.entry}
-          stillThere={async () => {
-            const found = await load({
-              limit: ENTRIES_PAGE_SIZE,
-              offset,
-              filters: chosen,
-            });
-            return found.items.some(i => i.id === asked.entry.id);
-          }}
+          read={props.read}
+          unanswered={() => unanswered.current.has(asked.entry.id)}
+          onLost={() => unanswered.current.add(asked.entry.id)}
           onCancel={() => setAsked(undefined)}
           onDone={outcome => {
             setAsked(undefined);

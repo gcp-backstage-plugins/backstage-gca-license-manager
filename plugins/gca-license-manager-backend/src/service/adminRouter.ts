@@ -230,6 +230,11 @@ export function createAdminRouter(opts: {
       opts.waiting.csv(actor, parse(queueExportSchema, req.query)),
     ),
   );
+  router.get(
+    '/v1/admin/queue/:id',
+    queue,
+    handle(req => opts.waiting.state(requestId(req.params.id))),
+  );
   router.post(
     '/v1/admin/queue/:id/remove',
     queue,
@@ -255,6 +260,11 @@ export function createAdminRouter(opts: {
     csv('gca-delayed-requests.csv', (req, actor) =>
       opts.delayed.csv(actor, parse(bufferExportSchema, req.query)),
     ),
+  );
+  router.get(
+    '/v1/admin/buffer/:id',
+    queue,
+    handle(req => opts.delayed.state(requestId(req.params.id))),
   );
   router.post(
     '/v1/admin/buffer/:id/retry',

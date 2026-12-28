@@ -45,6 +45,7 @@ export function DelayedView(props: {
     }) => api.listDelayed({ limit, offset, ...filters }),
     [api],
   );
+  const read = useCallback((id: number) => api.getDelayed(id), [api]);
   const exportUrl = useCallback(
     (filters: Record<string, string>) => api.delayedExportUrl(filters),
     [api],
@@ -53,6 +54,8 @@ export function DelayedView(props: {
     label: 'Retry now',
     title: e => `Retry the request of ${e.userEmail} now?`,
     confirm: 'Retry the request',
+    recorded: (e, now) =>
+      now.attempts !== e.attempts || now.lastAttemptAt !== e.lastAttemptAt,
     consequences: e =>
       `The step that failed is tried again at once. It counts as an attempt: the request fails after ${plural(
         e.maxAttempts,
@@ -109,6 +112,7 @@ export function DelayedView(props: {
         },
       ]}
       load={load}
+      read={read}
       exportUrl={exportUrl}
       exportName="gca-delayed-requests.csv"
       chips={e =>

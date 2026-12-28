@@ -24,6 +24,7 @@ import {
   BEING_PROCESSED,
   closeEntry,
   EntryDeps,
+  entryState,
   openEntry,
   withheldSentence,
 } from './adminClose';
@@ -117,6 +118,10 @@ export class DelayedService {
       { rows: rows.length, delimiter, filters },
     );
     return file;
+  }
+
+  state(id: number) {
+    return entryState(this.deps.knex, 'buffer', id);
   }
 
   async retry(actor: string, id: number): Promise<RetryResult> {

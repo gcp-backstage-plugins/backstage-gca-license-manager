@@ -23,6 +23,7 @@ import {
   CloseBody,
   CloseResult,
   DelayedPage,
+  EntryState,
   DirectoryCheckBody,
   EscalateBody,
   GCA_LICENSE_MANAGER_PLUGIN_ID,
@@ -99,12 +100,16 @@ export interface GcaLicenseManagerApi {
   rejectRequest(id: number, body: RejectBody): Promise<ApprovalDetail>;
   /** A page of the waiting list, in serving order. */
   listWaiting(query: QueueListQuery): Promise<WaitingPage>;
+  /** One entry of the waiting list as it is recorded now, open or not. */
+  getWaiting(id: number): Promise<EntryState>;
   /** Removes a waiting request; its user reads the reason. */
   removeWaiting(id: number, body: CloseBody): Promise<CloseResult>;
   /** Where the CSV file of the waiting list is, for a download with the user's credentials. */
   waitingExportUrl(filters: QueueExportFilters): Promise<string>;
   /** A page of the delayed requests, then of the abandoned ones. */
   listDelayed(query: BufferListQuery): Promise<DelayedPage>;
+  /** One delayed request as it is recorded now, open or not. */
+  getDelayed(id: number): Promise<EntryState>;
   /** Retries one delayed request now. */
   retryDelayed(id: number): Promise<RetryResult>;
   /** Abandons a delayed request; its user reads the reason. */
@@ -222,6 +227,14 @@ export class GcaLicenseManagerClient implements GcaLicenseManagerApi {
 
   listWaiting(query: QueueListQuery): Promise<WaitingPage> {
     return this.call(`/v1/admin/queue${search(query)}`);
+  }
+
+  getWaiting(id: number): Promise<EntryState> {
+    return this.call(`/v1/admin/queue/${id}`);
+  }
+
+  getDelayed(id: number): Promise<EntryState> {
+    return this.call(`/v1/admin/buffer/${id}`);
   }
 
   removeWaiting(id: number, body: CloseBody): Promise<CloseResult> {

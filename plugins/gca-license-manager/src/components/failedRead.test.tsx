@@ -4,17 +4,28 @@
  */
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
 import type { MeStatus } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { GcaApiError, gcaLicenseManagerApiRef } from '../api';
 import {
   adminApi,
   approval,
   approvalsPage,
   capabilities,
+  delayedEntry,
+  delayedPage,
+  entryState,
   waitingEntry,
   waitingPage,
 } from './adminTestData';
 import { CodesView } from './CodesView';
+import { DelayedView } from './DelayedView';
+import { LeftOutcomes } from './LeftOutcomes';
 import { MyLicensePage } from './MyLicensePage';
 import { RequestsView } from './RequestsView';
 import { WaitingView } from './WaitingView';
@@ -56,6 +67,45 @@ async function remove(reason = 'Left the team') {
   );
 }
 const reason = () => within(dialog()).getByLabelText(/Reason for the removal/);
+
+const removedByJane = entryState({
+  state: 'CANCELLED',
+  requestStatus: 'ABANDONED',
+  closedBy: 'jane.doe@example.com',
+  closeReason: 'Left the team',
+});
+const conflict = () =>
+  new GcaApiError('CONFLICT', 'this request was already removed', 409);
+const confirmRemove = () =>
+  fireEvent.click(
+    within(dialog()).getByRole('button', { name: 'Remove from the list' }),
+  );
+const lostOnce = () =>
+  jest.fn().mockRejectedValueOnce(lost()).mockRejectedValue(conflict());
+const delayed = () => <DelayedView shadowMode={false} closeEmail />;
+
+const requests = () => (
+  <RequestsView
+    durations={capabilities().durations}
+    shadowMode={false}
+    rejectionEmail
+  />
+);
+const DETAIL = '/?view=admin&section=requests&request=7';
+
+async function reject(text = 'Not this year') {
+  fireEvent.click(await screen.findByRole('button', { name: 'Reject…' }));
+  const field = within(dialog()).getByLabelText(/Reason for the rejection/);
+  const confirm = within(dialog()).getByRole('button', {
+    name: 'Reject the request',
+  });
+  await waitFor(() =>
+    expect(confirm).not.toHaveAttribute('data-pending', 'true'),
+  );
+  fireEvent.change(field, { target: { value: text } });
+  fireEvent.click(confirm);
+  return field;
+}
 
 describe('a list, when the read after an action fails', () => {
   it('keeps the entries, told as read earlier, and the result, which has the focus', async () => {
@@ -124,7 +174,7 @@ describe('a decision on an entry whose answer is lost', () => {
     );
     await remove();
     const alert = await within(dialog()).findByRole('alert');
-    await waitFor(() => expect(alert).toHaveTextContent('still in the list'));
+    await waitFor(() => expect(alert).toHaveTextContent('still waiting'));
     expect(alert).toHaveTextContent(
       'We do not know whether it was done (NETWORK).',
     );
@@ -137,13 +187,14 @@ describe('a decision on an entry whose answer is lost', () => {
     );
   });
 
-  it('closes the dialog once the entry is found gone', async () => {
+  it('closes the dialog once the entry is found removed, and says by whom', async () => {
     let called = false;
     await show(
       adminApi({
         listWaiting: jest.fn(async () =>
           waitingPage(called ? [] : [waitingEntry()]),
         ),
+        getWaiting: jest.fn(async () => removedByJane),
         removeWaiting: jest.fn(async () => {
           called = true;
           throw lost();
@@ -160,8 +211,12 @@ describe('a decision on an entry whose answer is lost', () => {
   });
 
   it('keeps the reason while nothing can be read, and reads again on demand', async () => {
-    const { read, state } = once(waitingPage([waitingEntry()]));
-    const api = failing(read);
+    const state = { back: false };
+    const api = failing(jest.fn(async () => waitingPage([waitingEntry()])));
+    api.getWaiting.mockImplementation(async () => {
+      if (!state.back) throw lost();
+      return entryState();
+    });
     await show(api, waiting());
     await remove();
     const again = await within(dialog()).findByRole('button', {
@@ -174,36 +229,402 @@ describe('a decision on an entry whose answer is lost', () => {
     ).toBeDisabled();
     state.back = true;
     fireEvent.click(again);
-    await waitFor(() =>
-      expect(dialog()).toHaveTextContent('still in the list'),
-    );
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
     expect(reason()).toHaveValue('Left the team');
     expect(api.removeWaiting).toHaveBeenCalledTimes(1);
   });
 });
 
-const requests = () => (
-  <RequestsView
-    durations={capabilities().durations}
-    shadowMode={false}
-    rejectionEmail
-  />
-);
-const DETAIL = '/?view=admin&section=requests&request=7';
-
-async function reject(text = 'Not this year') {
-  fireEvent.click(await screen.findByRole('button', { name: 'Reject…' }));
-  const field = within(dialog()).getByLabelText(/Reason for the rejection/);
-  const confirm = within(dialog()).getByRole('button', {
-    name: 'Reject the request',
+// The truth is the state of the entry, read by its id: never its presence on the page read.
+describe('a lost answer, and the entry read by its id', () => {
+  it('closes on an entry abandoned that stays listed', async () => {
+    let called = false;
+    await show(
+      adminApi({
+        listDelayed: jest.fn(async () =>
+          delayedPage([
+            delayedEntry(
+              called ? { state: 'ABANDONED', waitingFor: null } : {},
+            ),
+          ]),
+        ),
+        getDelayed: jest.fn(async () =>
+          entryState({
+            state: called ? 'ABANDONED' : 'PENDING',
+            requestStatus: 'ABANDONED',
+            closedBy: 'jane.doe@example.com',
+          }),
+        ),
+        abandonDelayed: jest.fn(async () => {
+          called = true;
+          throw lost();
+        }),
+      }),
+      delayed(),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Abandon john.doe@example.com',
+      }),
+    );
+    fireEvent.change(within(dialog()).getByLabelText(/Reason for abandoning/), {
+      target: { value: 'Stuck' },
+    });
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Abandon the request' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent(
+        'abandoned by jane.doe@example.com',
+      ),
+    );
   });
-  await waitFor(() =>
-    expect(confirm).not.toHaveAttribute('data-pending', 'true'),
-  );
-  fireEvent.change(field, { target: { value: text } });
-  fireEvent.click(confirm);
-  return field;
-}
+
+  it('keeps the dialog for an entry that moved off the page and is still open', async () => {
+    let called = false;
+    await show(
+      adminApi({
+        listWaiting: jest.fn(async () =>
+          waitingPage(called ? [] : [waitingEntry()]),
+        ),
+        removeWaiting: jest.fn(async () => {
+          called = true;
+          throw lost();
+        }),
+      }),
+      waiting(),
+    );
+    await remove();
+    const alert = await within(dialog()).findByRole('alert');
+    await waitFor(() => expect(alert).toHaveTextContent('still waiting'));
+    expect(reason()).toHaveValue('Left the team');
+  });
+
+  it('says that a retry was recorded when the attempts moved', async () => {
+    await show(
+      adminApi({
+        getDelayed: jest.fn(async () =>
+          entryState({
+            state: 'PENDING',
+            requestStatus: 'BUFFERED',
+            attempts: 3,
+            lastAttemptAt: '2030-03-02T11:00:00.000Z',
+          }),
+        ),
+        retryDelayed: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      delayed(),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Retry now john.doe@example.com',
+      }),
+    );
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Retry the request' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('the attempt is recorded'),
+    );
+  });
+});
+
+describe('a CONFLICT after a lost answer', () => {
+  it('says that a removal is already decided, and by whom', async () => {
+    let reads = 0;
+    await show(
+      adminApi({
+        getWaiting: jest.fn(async () =>
+          ++reads > 1 ? removedByJane : entryState(),
+        ),
+        removeWaiting: lostOnce(),
+      }),
+      waiting(),
+    );
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    confirmRemove();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('already decided');
+    expect(alert).toHaveTextContent('removed by jane.doe@example.com');
+    expect(alert).not.toHaveTextContent('Nothing was changed');
+  });
+
+  it('says it too when the dialog was left and opened again', async () => {
+    let reads = 0;
+    await show(
+      adminApi({
+        getWaiting: jest.fn(async () =>
+          ++reads > 1 ? removedByJane : entryState(),
+        ),
+        removeWaiting: lostOnce(),
+      }),
+      waiting(),
+    );
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    await remove();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('already decided'),
+    );
+  });
+
+  it('says that a decision on a request is already taken, and by whom', async () => {
+    let decided = false;
+    await show(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          decided
+            ? approval({
+                status: 'REJECTED',
+                decision: {
+                  decision: 'REJECTED',
+                  by: 'jane.doe@example.com',
+                  at: '2030-03-03T09:00:00.000Z',
+                  reason: 'Not this year',
+                },
+              })
+            : approval(),
+        ),
+        rejectRequest: jest
+          .fn()
+          .mockRejectedValueOnce(lost())
+          .mockImplementation(async () => {
+            decided = true;
+            throw conflict();
+          }),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Reject the request' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    const alert = await screen.findByRole('alert');
+    await waitFor(() => expect(alert).toHaveTextContent('already decided'));
+    expect(alert).toHaveTextContent('Rejected by jane.doe@example.com');
+    expect(alert).not.toHaveTextContent('was not taken');
+  });
+});
+
+describe('a CONFLICT that says nothing of a lost answer', () => {
+  it('stays a refusal when no answer was lost, whatever is recorded', async () => {
+    await show(
+      adminApi({
+        getWaiting: jest.fn(async () => removedByJane),
+        removeWaiting: jest.fn(async () => {
+          throw conflict();
+        }),
+      }),
+      waiting(),
+    );
+    await remove();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nothing was changed (CONFLICT)',
+    );
+  });
+
+  it('stays a refusal after a lost answer while the entry is still open', async () => {
+    await show(adminApi({ removeWaiting: lostOnce() }), waiting());
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    confirmRemove();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Nothing was changed (CONFLICT)',
+    );
+  });
+});
+
+describe('what a lost answer leaves behind', () => {
+  it('tells a cancelled removal once, also to the rest of the page', async () => {
+    await show(
+      adminApi({
+        removeWaiting: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      <LeftOutcomes>
+        <WaitingView shadowMode={false} closeEmail />
+      </LeftOutcomes>,
+    );
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(
+      screen.getAllByText(/We do not know whether it was done/),
+    ).toHaveLength(1);
+  });
+
+  it('reads a cancelled decision once', async () => {
+    const api = adminApi({
+      rejectRequest: jest.fn(async () => {
+        throw lost();
+      }),
+    });
+    await show(api, requests(), DETAIL);
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    const before = api.getApproval.mock.calls.length;
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    await screen.findByRole('button', { name: 'Reject…' });
+    await act(async () => {});
+    expect(api.getApproval).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it.each([
+    ['the attempts', { attempts: 3 }],
+    ['the date of the last one', { lastAttemptAt: '2030-03-02T11:00:00.000Z' }],
+  ])('sees a retry recorded by %s alone', async (_, moved) => {
+    await show(
+      adminApi({
+        getDelayed: jest.fn(async () =>
+          entryState({
+            state: 'PENDING',
+            requestStatus: 'BUFFERED',
+            attempts: 2,
+            lastAttemptAt: '2030-03-02T10:00:00.000Z',
+            ...moved,
+          }),
+        ),
+        retryDelayed: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      delayed(),
+    );
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Retry now john.doe@example.com',
+      }),
+    );
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Retry the request' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('keeps a CONFLICT a refusal while the request still waits', async () => {
+    await show(
+      adminApi({
+        rejectRequest: jest
+          .fn()
+          .mockRejectedValueOnce(lost())
+          .mockRejectedValue(conflict()),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(
+      within(dialog()).getByRole('button', { name: 'Reject the request' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('was not taken (CONFLICT)'),
+    );
+  });
+
+  it('says already decided when the dialog opened again finds it so', async () => {
+    let decided = false;
+    await show(
+      adminApi({
+        getApproval: jest.fn(async () =>
+          decided ? approval({ status: 'REJECTED' }) : approval(),
+        ),
+        rejectRequest: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('still waiting'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    const again = await screen.findByRole('button', { name: 'Reject…' });
+    decided = true;
+    fireEvent.click(again);
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('already decided'),
+    );
+  });
+});
+
+describe('the read of a closed dialog', () => {
+  const held = () => {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    return { wait, release: () => release() };
+  };
+
+  it('touches nothing of the dialog opened since', async () => {
+    const slow = held();
+    let reads = 0;
+    await show(
+      adminApi({
+        getWaiting: jest.fn(async () => {
+          if (++reads === 1) await slow.wait;
+          return removedByJane;
+        }),
+        removeWaiting: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      waiting(),
+    );
+    await remove();
+    await waitFor(() => expect(dialog()).toHaveTextContent('being read again'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: REMOVE }));
+    fireEvent.change(reason(), { target: { value: 'Typed anew' } });
+    await act(async () => slow.release());
+    expect(reason()).toHaveValue('Typed anew');
+    expect(screen.queryByText(/We do not know whether it was done/)).toBeNull();
+  });
+
+  it('touches nothing of a decision dialog opened since', async () => {
+    const slow = held();
+    let reads = 0;
+    await show(
+      adminApi({
+        getApproval: jest.fn(async () => {
+          // The page, the dialog, then the read after the lost answer.
+          if (++reads === 3) await slow.wait;
+          return approval();
+        }),
+        rejectRequest: jest.fn(async () => {
+          throw lost();
+        }),
+      }),
+      requests(),
+      DETAIL,
+    );
+    await reject();
+    await waitFor(() => expect(dialog()).toHaveTextContent('being read again'));
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reject…' }));
+    const field = within(dialog()).getByLabelText(/Reason for the rejection/);
+    fireEvent.change(field, { target: { value: 'Typed anew' } });
+    await act(async () => slow.release());
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(field).toHaveValue('Typed anew');
+  });
+});
 
 describe('an escalated request', () => {
   it('keeps the dialog and the reason when the connection is lost, and says what it finds', async () => {
@@ -409,5 +830,73 @@ describe('My license', () => {
     await waitFor(() => expect(retry).not.toBeInTheDocument());
     expect(field).toHaveValue('I need it for the migration');
     await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  });
+
+  it('disables the actions while the status cannot be read', async () => {
+    const { read } = once(status);
+    await show(
+      {
+        getStatus: read,
+        escalate: jest.fn(async () => {
+          throw lost();
+        }),
+      },
+      <MyLicensePage />,
+    );
+    const field = await screen.findByRole('textbox', {
+      name: /Justification/,
+    });
+    fireEvent.submit(field.closest('form')!);
+    await waitFor(() => expect(document.body).toHaveTextContent(EARLIER));
+    await waitFor(() => expect(field.closest('fieldset')).toBeDisabled());
+  });
+
+  it('forgets the lost answer once an action is answered', async () => {
+    const api = {
+      getStatus: jest.fn(async () => status),
+      escalate: jest
+        .fn()
+        .mockRejectedValueOnce(lost())
+        .mockResolvedValueOnce({ outcome: 'PENDING_ADMIN', message: 'Sent.' })
+        .mockRejectedValue(new GcaApiError('CONFLICT', 'later refusal', 409)),
+    };
+    await show(api, <MyLicensePage />);
+    const field = await screen.findByRole('textbox', {
+      name: /Justification/,
+    });
+    const send = async (words: string) => {
+      fireEvent.submit(field.closest('form')!);
+      await waitFor(() => expect(document.body).toHaveTextContent(words));
+    };
+    await send('what is recorded now');
+    await send('Sent.');
+    await send('The action failed (CONFLICT): later refusal');
+  });
+
+  it('says after a lost answer that a CONFLICT means it is already recorded', async () => {
+    await show(
+      {
+        getStatus: jest.fn(async () => status),
+        escalate: jest
+          .fn()
+          .mockRejectedValueOnce(lost())
+          .mockRejectedValue(
+            new GcaApiError('CONFLICT', 'already escalated', 409),
+          ),
+      },
+      <MyLicensePage />,
+    );
+    const field = await screen.findByRole('textbox', {
+      name: /Justification/,
+    });
+    fireEvent.submit(field.closest('form')!);
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('what is recorded now'),
+    );
+    fireEvent.submit(field.closest('form')!);
+    await waitFor(() =>
+      expect(document.body).toHaveTextContent('already recorded'),
+    );
+    expect(document.body).not.toHaveTextContent('The action failed');
   });
 });

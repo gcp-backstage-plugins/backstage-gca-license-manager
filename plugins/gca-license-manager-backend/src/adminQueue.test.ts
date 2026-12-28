@@ -156,6 +156,8 @@ describeWithDatabase('waiting list administration (PostgreSQL 16)', () => {
 
   it('takes the permission on every route', async () => {
     const plugin = await start({ denied: [MANAGE] });
+    expect((await plugin.get('/admin/queue/1')).status).toBe(403);
+    expect((await plugin.get('/admin/buffer/1')).status).toBe(403);
     const { entryId } = await plugin.stored('a@example.com', 'QUEUED');
     for (const res of [
       await list(plugin),
@@ -235,6 +237,27 @@ describeWithDatabase('waiting list administration (PostgreSQL 16)', () => {
     expect(res.body.error.message).toMatch(/being processed/);
     expect((await plugin.request(requestId)).status).toBe('QUEUED');
     expect(await plugin.audits('queue.remove')).toEqual([]);
+  });
+
+  it('reads one entry by its id: its state, who closed it and why', async () => {
+    const plugin = await start();
+    const { entryId } = await plugin.queue();
+    const url = `/admin/queue/${entryId}`;
+    expect((await plugin.get(url)).body).toEqual({
+      id: entryId,
+      state: 'WAITING',
+      requestStatus: 'QUEUED',
+      closedBy: null,
+      closeReason: null,
+    });
+    await remove(plugin, entryId);
+    expect((await plugin.get(url)).body).toMatchObject({
+      state: 'CANCELLED',
+      requestStatus: 'ABANDONED',
+      closedBy: ME,
+      closeReason: expect.any(String),
+    });
+    expect((await plugin.get('/admin/queue/999999')).status).toBe(404);
   });
 
   it('waits for the pool lock: a seat given meanwhile is the decision', async () => {

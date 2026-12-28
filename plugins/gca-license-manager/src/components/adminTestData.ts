@@ -6,6 +6,7 @@ import type {
   ApprovalsPage,
   DelayedEntry,
   DelayedPage,
+  EntryState,
   MeStatus,
   WaitingEntry,
   WaitingPage,
@@ -162,6 +163,18 @@ export const delayedPage = (items: DelayedEntry[]): DelayedPage => ({
   offset: 0,
 });
 
+/** An entry read by its id: still open unless said otherwise. */
+export const entryState = (
+  overrides: Partial<EntryState> = {},
+): EntryState => ({
+  id: 3,
+  state: 'WAITING',
+  requestStatus: 'QUEUED',
+  closedBy: null,
+  closeReason: null,
+  ...overrides,
+});
+
 /** The seat counters, as the administrator's own status gives them. */
 export const poolStatus = (pool: MeStatus['pool']) => ({ pool } as MeStatus);
 
@@ -194,6 +207,15 @@ export function adminApi(
     })),
     waitingExportUrl: jest.fn(async () => 'http://backend/queue.csv'),
     listDelayed: jest.fn(async () => delayedPage([delayedEntry()])),
+    getWaiting: jest.fn(async () => entryState()),
+    getDelayed: jest.fn(async () =>
+      entryState({
+        state: 'PENDING',
+        requestStatus: 'BUFFERED',
+        attempts: 2,
+        lastAttemptAt: '2030-03-02T10:00:00.000Z',
+      }),
+    ),
     retryDelayed: jest.fn(async () => ({
       outcome: 'ASSIGNED' as const,
       message: 'The license is assigned.',
