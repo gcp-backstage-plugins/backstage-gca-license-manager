@@ -2,10 +2,12 @@
 # applies; a pull request is validated without any Google Cloud credential.
 # google-github-actions/auth with Workload Identity Federation:
 # https://github.com/google-github-actions/auth#preferred-direct-workload-identity-federation
-# Give this job a workload identity provider and a service account of its own. Bind the identity to the workflow that
+# Give this job a workload identity pool, a provider and a service account of its own: on a provider shared with
+# others, this condition would stop them. Bind the identity to the workflow that
 # needs it, at the branch that publishes, and protect that branch.
 # Attribute mappings, to add first or in the same command as the condition, keeping those already there
 # (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines):
+#   google.subject=assertion.sub
 #   attribute.repository_id=assertion.repository_id
 #   attribute.repository_owner_id=assertion.repository_owner_id
 #   attribute.ref=assertion.ref
@@ -19,9 +21,12 @@
 #     && assertion.event_name == "push"
 # Grant roles/iam.workloadIdentityUser on the service account to this member, not to the repository nor to the pool:
 #   principalSet://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool-id>/attribute.workflow_ref/<owner>/<repo>/.github/workflows/<workflow-file>@refs/heads/<protected-branch>
-# Moving an existing setup without losing access: add the mappings and the condition, grant the member above, then
-# remove the former grant. A binding on the name-based subject works only until the repository is renamed or
-# transferred (https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+# Moving an existing setup without losing access: create the new pool and provider, grant the member above, set
+# WIF_PROVIDER to the new provider, see one push run work (to go back, restore the former value), then remove the former
+# grant. Only if your present pool and provider serve this job alone: add the mappings and the condition to that
+# provider instead. A binding on the name-based subject works only until the repository is renamed or transferred
+# (https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+# Manual and scheduled runs have no identity, and a pull request no longer shows a plan.
 # To approve a run before it starts, give the apply job a GitHub environment with required reviewers (where your plan
 # has them), and map and require assertion.environment too.
 # The plan is printed by the apply run. A plan on the pull request needs its own read-only identity: issue #173 of
