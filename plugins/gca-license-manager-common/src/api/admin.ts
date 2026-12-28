@@ -386,6 +386,20 @@ export interface WaitingPage {
 export const closeBodySchema = rejectBodySchema;
 export type CloseBody = z.infer<typeof closeBodySchema>;
 
+/** One entry of the waiting list or of the delayed requests, read by its id. @public */
+export interface EntryState {
+  id: number;
+  /** The status of the entry: `WAITING` or `PENDING` while it can be acted on. */
+  state: string;
+  requestStatus: RequestStatus;
+  /** The administrator who removed or abandoned it, with their reason. */
+  closedBy: string | null;
+  closeReason: string | null;
+  /** Of a delayed request only. */
+  attempts?: number;
+  lastAttemptAt?: string | null;
+}
+
 /**
  * What became of a removal or an abandon. `CLOSED`: the request is closed. `LICENSED`: Google had already given the
  * license, which is now recorded instead. `UNRECORDED`: Google has given it and it could not be recorded yet: the

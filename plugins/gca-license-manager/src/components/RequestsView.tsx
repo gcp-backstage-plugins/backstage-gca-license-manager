@@ -461,16 +461,16 @@ export function RequestsView(props: {
   };
   const filtered = Object.keys(query).some(k => k !== 'sort' && k !== 'order');
 
+  // What a failed read leaves is shown, told as read earlier.
+  const requests = !stale || error ? data : undefined;
   let list;
-  if (error) {
-    list = <LoadError what="The requests" error={error} onRetry={reload} />;
-  } else if (!data || stale) {
-    list = (
+  if (!requests) {
+    list = error ? null : (
       <Text as="p" aria-busy="true">
         Loading the requests…
       </Text>
     );
-  } else if (data.total === 0) {
+  } else if (requests.total === 0) {
     list = (
       <div ref={position} tabIndex={-1}>
         <EmptyState {...nothing(query, filtered)} />
@@ -481,9 +481,9 @@ export function RequestsView(props: {
       <Flex direction="column" gap="3">
         <div ref={position} tabIndex={-1}>
           <Text as="p" color="secondary" aria-live="polite" tabIndex={-1}>
-            {`Requests ${data.offset + 1} to ${
-              data.offset + data.items.length
-            } of ${data.total}`}
+            {`Requests ${requests.offset + 1} to ${
+              requests.offset + requests.items.length
+            } of ${requests.total}`}
           </Text>
         </div>
         <ul
@@ -497,7 +497,7 @@ export function RequestsView(props: {
             gap: 'var(--bui-space-2)',
           }}
         >
-          {data.items.map(r => (
+          {requests.items.map(r => (
             <li key={r.id}>
               <RequestCard
                 request={r}
@@ -515,16 +515,20 @@ export function RequestsView(props: {
           <Button
             size="small"
             variant="secondary"
-            isDisabled={data.offset === 0}
-            onPress={() => page(Math.max(0, data.offset - REQUESTS_PAGE_SIZE))}
+            isDisabled={requests.offset === 0}
+            onPress={() =>
+              page(Math.max(0, requests.offset - REQUESTS_PAGE_SIZE))
+            }
           >
             Previous page
           </Button>
           <Button
             size="small"
             variant="secondary"
-            isDisabled={data.offset + data.items.length >= data.total}
-            onPress={() => page(data.offset + REQUESTS_PAGE_SIZE)}
+            isDisabled={
+              requests.offset + requests.items.length >= requests.total
+            }
+            onPress={() => page(requests.offset + REQUESTS_PAGE_SIZE)}
           >
             Next page
           </Button>
@@ -595,6 +599,16 @@ export function RequestsView(props: {
               <Flex>
                 <CsvExport url={csvUrl} filename="gca-escalated-requests.csv" />
               </Flex>
+            ) : null}
+            {error ? (
+              <LoadError
+                what="The requests"
+                error={error}
+                old={!!requests}
+                retrying={stale}
+                takeFocus={paged.current}
+                onRetry={reload}
+              />
             ) : null}
             {list}
           </Flex>

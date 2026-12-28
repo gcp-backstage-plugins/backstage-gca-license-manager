@@ -5,6 +5,7 @@ import type {
   EntrySource,
   PriorityClass,
   WaitingFor,
+  EntryState,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 
 export const PRIORITY_WORDS: Record<PriorityClass, string> = {
@@ -59,3 +60,20 @@ export const STAGE_WORDS: Record<string, string> = {
   CREDENTIALS: 'Project access',
   LICENSE: 'License assignment',
 };
+
+/** What an entry read by its id says was done with it, and by whom. */
+export function recordedWords(entry: EntryState): string {
+  const by = entry.closedBy ? ` by ${entry.closedBy}` : '';
+  const why = entry.closeReason ? ` Reason: ${entry.closeReason}` : '';
+  const words: Record<string, string> = {
+    WAITING: 'the request is still waiting.',
+    PENDING: `the attempt is recorded: the request is still delayed (${entry.attempts} attempts).`,
+    CANCELLED: `removed${by || ' from the list'}.${why}`,
+    ABANDONED: `abandoned${by || ', without a license'}.${why}`,
+    SERVED: 'the request was served.',
+    DONE: 'the request was processed.',
+    BUFFERED: 'the request left the list and is being assigned.',
+    LEFT: 'the person left the list.',
+  };
+  return words[entry.state] ?? `the entry is ${entry.state.toLowerCase()}.`;
+}

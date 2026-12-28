@@ -64,4 +64,38 @@ describe('useLoad, two reads answered in reverse order', () => {
       stale: false,
     });
   });
+
+  it('keeps what an earlier answer to the same question gave when a read fails', async () => {
+    const { calls, read } = deferredReads();
+    const hook = renderHook(() => useLoad(read));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await act(async () => calls[0].resolve('kept'));
+    act(() => {
+      hook.result.current.reload();
+    });
+    await act(async () => calls[1].reject(new Error('down')));
+    expect(hook.result.current).toMatchObject({ data: 'kept', stale: false });
+    expect(hook.result.current.error?.message).toBe('down');
+    // Until an answer, the failure stays said, so that Retry stays under the finger.
+    act(() => {
+      hook.result.current.reload();
+    });
+    expect(hook.result.current.error?.message).toBe('down');
+    await act(async () => calls[2].resolve('new'));
+    expect(hook.result.current).toMatchObject({ data: 'new' });
+    expect(hook.result.current.error).toBeUndefined();
+  });
+
+  it('keeps nothing, and says no failure, for another question', async () => {
+    const first = deferredReads();
+    const second = deferredReads();
+    const hook = renderHook(({ read }) => useLoad(read), {
+      initialProps: { read: first.read },
+    });
+    await act(async () => first.calls[0].reject(new Error('down')));
+    hook.rerender({ read: second.read });
+    expect(hook.result.current.error).toBeUndefined();
+    await act(async () => second.calls[0].reject(new Error('again')));
+    expect(hook.result.current.data).toBeUndefined();
+  });
 });

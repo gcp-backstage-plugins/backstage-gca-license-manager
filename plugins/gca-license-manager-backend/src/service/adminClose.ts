@@ -11,6 +11,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import type {
   CloseResult,
+  EntryState,
   GcaConfig,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import type { GcaCredentialsProvider } from '@gcp-backstage/backstage-plugin-gca-license-manager-node';
@@ -81,6 +82,39 @@ export async function openEntry(knex: Knex, kind: EntryKind, id: number) {
   if (entry.status !== open)
     throw conflict(LEFT[entry.status] ?? 'this request is not waiting anymore');
   return entry as { id: string; request_id: string; user_email: string };
+}
+
+/** One entry as it is recorded now, whether it is still open or not. */
+export async function entryState(
+  knex: Knex,
+  kind: EntryKind,
+  id: number,
+): Promise<EntryState> {
+  const row = await knex(`${ENTRIES[kind].table} as e`)
+    .join('license_requests as r', 'r.id', 'e.request_id')
+    .where('e.id', id)
+    .first(
+      'e.*',
+      'r.status as request_status',
+      'r.closed_by',
+      'r.close_reason',
+    );
+  if (!row) throw new GcpCoreError('NOT_FOUND', 'no such entry');
+  return {
+    id,
+    state: row.status,
+    requestStatus: row.request_status,
+    closedBy: row.closed_by ?? null,
+    closeReason: row.close_reason ?? null,
+    ...(kind === 'buffer'
+      ? {
+          attempts: row.attempts,
+          lastAttemptAt: row.last_attempt_at
+            ? new Date(row.last_attempt_at).toISOString()
+            : null,
+        }
+      : {}),
+  };
 }
 
 /** What the administrator reads of the group access of a person the directory did not confirm. */

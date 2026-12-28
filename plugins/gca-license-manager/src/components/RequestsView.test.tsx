@@ -637,11 +637,11 @@ describe('the escalated requests view: approving', () => {
       }),
     );
     fireEvent.click(await openApprove());
-    const notice = await screen.findByRole('alert');
+    const notice = await within(dialog()).findByRole('alert');
     expect(notice).toHaveTextContent(
       'We do not know whether your decision was taken (NETWORK)',
     );
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(dialog()).not.toHaveTextContent('nothing was decided');
   });
 
   it('gives another of the durations offered', async () => {
@@ -826,8 +826,15 @@ describe('the escalated requests view: an answer that says nothing', () => {
         async () => PENDING,
       ),
     );
-    await openReject('no');
+    const field = await openReject('no');
     confirmReject();
+    const asked = await within(dialog()).findByRole('alert');
+    await waitFor(() =>
+      expect(asked).toHaveTextContent('it is still waiting for a decision'),
+    );
+    expect(field).toHaveValue('no');
+    // Left there, the page says it.
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
     const notice = await screen.findByRole('alert');
     expect(notice).toHaveTextContent(
       'We do not know whether your decision was taken (HTTP_503).',
@@ -839,7 +846,6 @@ describe('the escalated requests view: an answer that says nothing', () => {
   });
 
   it.each([
-    ['a lost answer', new GcaApiError('NETWORK', 'cut')],
     ['a refusal', conflict('this request was already approved by someone')],
     ['a success', undefined],
   ])(
@@ -854,6 +860,14 @@ describe('the escalated requests view: an answer that says nothing', () => {
     },
   );
 
+  it('says in the dialog that a lost answer is being read again', async () => {
+    await open(decides(new GcaApiError('NETWORK', 'cut'), never));
+    fireEvent.click(await openApprove());
+    const asked = await within(dialog()).findByRole('alert');
+    expect(asked).toHaveTextContent('It is being read again.');
+    expect(document.body).not.toHaveTextContent('nothing was decided');
+  });
+
   it('says that the request could not be read again, and offers no decision', async () => {
     await open(
       decides(new GcaApiError('NETWORK', 'cut'), async () => {
@@ -861,9 +875,17 @@ describe('the escalated requests view: an answer that says nothing', () => {
       }),
     );
     fireEvent.click(await openApprove());
+    await within(dialog()).findByRole('button', { name: 'Read again' });
+    expect(dialog()).toHaveTextContent('It could not be read again');
+    expect(
+      within(dialog()).getByRole('button', { name: 'Approve the request' }),
+    ).toBeDisabled();
+    fireEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
     await screen.findByRole('button', { name: 'Retry' });
     expect(document.body).toHaveTextContent('It could not be read again');
-    expectNoOldState();
+    expect(document.body).toHaveTextContent('read earlier');
+    expect(button('Approve…')).toBeDisabled();
+    expect(button('Reject…')).toBeDisabled();
   });
 
   it('offers no decision when the request cannot be read again before it', async () => {

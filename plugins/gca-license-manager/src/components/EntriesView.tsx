@@ -38,6 +38,9 @@ import { LoadError } from './LoadError';
 import { CsvExport } from './CsvExport';
 import { useExportUrl } from './useExportUrl';
 import { useLoad } from './useLoad';
+import { useLostAnswer } from './useLostAnswer';
+import { recordedWords } from './entryText';
+import type { EntryState } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 
 export const ENTRIES_PAGE_SIZE = 20;
 const ANY = 'any';
@@ -56,6 +59,10 @@ export interface Filter {
   values: Record<string, string>;
 }
 
+/** An entry is open while it can still be acted on: waiting, or delayed. */
+const isOpen = (state: EntryState) =>
+  state.state === 'WAITING' || state.state === 'PENDING';
+
 /** What one action on an entry asks before it runs, and what it does. */
 export interface Action<T extends Entry> {
   label: string;
@@ -63,6 +70,8 @@ export interface Action<T extends Entry> {
   confirm: string;
   consequences: (entry: T) => string;
   destructive?: boolean;
+  /** Whether the entry, still open, shows that this action was recorded. */
+  recorded?: (entry: T, now: EntryState) => boolean;
   /** Asks for a reason, under this label; the requester reads it. */
   reasonLabel?: string;
   run: (
@@ -111,6 +120,11 @@ function ActionDialog<T extends Entry>(props: {
   entry: T;
   onCancel: () => void;
   onDone: (notice: Notice) => void;
+  /** The entry as it is recorded now, read by its id. */
+  read: (id: number) => Promise<EntryState>;
+  /** An answer about this entry was lost, in this dialog or an earlier one. */
+  unanswered: () => boolean;
+  onLost: () => void;
 }) {
   const { action, entry } = props;
   const [reason, setReason] = useState('');
@@ -138,6 +152,48 @@ function ActionDialog<T extends Entry>(props: {
           : notice.description,
       });
   };
+  const now = useRef<EntryState>();
+  const stillToDo = async () => {
+    const state = await props.read(entry.id);
+    now.current = state;
+    return isOpen(state) && !action.recorded?.(entry, state);
+  };
+  const { lost, look, forget } = useLostAnswer({
+    stillToDo,
+    settled: ({ failure }) =>
+      told(
+        now.current
+          ? {
+              ...failureNotice(failure),
+              unknown: false,
+              description: `Read again: ${recordedWords(now.current)}`,
+            }
+          : failureNotice(failure),
+      ),
+  });
+  /** A CONFLICT after a lost answer: what is recorded says whether it is decided, perhaps by that try. */
+  const decided = async (failure: ErrorText): Promise<Notice | undefined> => {
+    if (failure.code !== 'CONFLICT' || !props.unanswered()) return undefined;
+    let still = true;
+    try {
+      still = await stillToDo();
+    } catch {
+      // Not read: nothing is claimed.
+    }
+    if (still)
+      return {
+        kind: 'danger',
+        refused: true,
+        title: `The server answered (CONFLICT): ${failure.message}`,
+        description: 'Whether your first try was done is not known.',
+      };
+    return {
+      kind: 'info',
+      refused: true,
+      title: `This request is already decided: ${recordedWords(now.current!)}`,
+      description: 'It may be your own first try, whose answer was lost.',
+    };
+  };
   const field = useRef<HTMLDivElement>(null);
   const focusField = () => field.current?.querySelector('textarea')?.focus();
   useEffect(() => {
@@ -161,12 +217,16 @@ function ActionDialog<T extends Entry>(props: {
     inFlight.current = true;
     setBusy(true);
     setError(undefined);
+    forget();
     try {
       told(await action.run(entry, text));
     } catch (e) {
       const failure = errorText(e);
       if (shown.current && staysOpen(failure)) setError(failure);
-      else told(failureNotice(failure));
+      else if (shown.current && !changedNothing(failure)) {
+        props.onLost();
+        look(failure);
+      } else told((await decided(failure)) ?? failureNotice(failure));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -182,7 +242,14 @@ function ActionDialog<T extends Entry>(props: {
       busy={busy}
       error={error}
       errorWords={words}
-      onCancel={props.onCancel}
+      lost={lost}
+      kind="action"
+      onReadAgain={() => look(lost!.failure)}
+      onCancel={() => {
+        forget();
+        if (lost) told(failureNotice(lost.failure));
+        else props.onCancel();
+      }}
       onSubmit={submit}
       focusCancel={!action.reasonLabel}
     >
@@ -232,6 +299,8 @@ export function EntriesView<T extends Entry>(props: {
   }) => Promise<{ items: T[]; total: number; offset: number }>;
   exportUrl: (filters: Record<string, string>) => Promise<string>;
   exportName: string;
+  /** One entry as it is recorded now. */
+  read: (id: number) => Promise<EntryState>;
   chips?: (entry: T) => ReactNode;
   facts: (entry: T) => Fact[];
   actions: (entry: T) => Action<T>[];
@@ -245,6 +314,7 @@ export function EntriesView<T extends Entry>(props: {
   );
   const { data, error, stale, reload } = useLoad(read);
   const [asked, setAsked] = useState<{ action: Action<T>; entry: T }>();
+  const unanswered = useRef(new Set<number>());
   const [notice, setNotice] = useState<Notice>();
   const noticeRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -271,20 +341,20 @@ export function EntriesView<T extends Entry>(props: {
   };
 
   let readState: ReadState = 'read';
-  if (error) readState = 'failed';
-  else if (!data || stale) readState = 'reading';
+  if (stale || (!data && !error)) readState = 'reading';
+  else if (error) readState = 'failed';
+  // What a failed read leaves is shown, told as read earlier, and nothing is done on it.
+  const entries = !stale || error ? data : undefined;
   const filtered = Object.keys(chosen).length > 0;
 
   let list;
-  if (error) {
-    list = <LoadError what={props.what} error={error} onRetry={reload} />;
-  } else if (!data || stale) {
-    list = (
+  if (!entries) {
+    list = error ? null : (
       <Text as="p" aria-busy="true">
         {`Loading ${props.what.toLowerCase()}…`}
       </Text>
     );
-  } else if (data.total === 0) {
+  } else if (entries.total === 0) {
     list = (
       <EmptyState
         title={filtered ? 'Nothing matches these filters' : props.empty.title}
@@ -300,9 +370,9 @@ export function EntriesView<T extends Entry>(props: {
       <Flex direction="column" gap="3">
         <div ref={position}>
           <Text as="p" color="secondary" aria-live="polite" tabIndex={-1}>
-            {`Requests ${data.offset + 1} to ${
-              data.offset + data.items.length
-            } of ${data.total}`}
+            {`Requests ${entries.offset + 1} to ${
+              entries.offset + entries.items.length
+            } of ${entries.total}`}
           </Text>
         </div>
         <ul
@@ -314,7 +384,7 @@ export function EntriesView<T extends Entry>(props: {
             gap: 'var(--bui-space-3)',
           }}
         >
-          {data.items.map(entry => (
+          {entries.items.map(entry => (
             <li key={entry.id}>
               <Card>
                 <CardBody>
@@ -341,6 +411,7 @@ export function EntriesView<T extends Entry>(props: {
                           size="small"
                           variant="secondary"
                           destructive={action.destructive}
+                          isDisabled={!!error}
                           aria-label={`${action.label} ${entry.userEmail}`}
                           onPress={() => {
                             setNotice(undefined);
@@ -361,16 +432,18 @@ export function EntriesView<T extends Entry>(props: {
           <Button
             size="small"
             variant="secondary"
-            isDisabled={data.offset === 0}
-            onPress={() => page(Math.max(0, data.offset - ENTRIES_PAGE_SIZE))}
+            isDisabled={entries.offset === 0}
+            onPress={() =>
+              page(Math.max(0, entries.offset - ENTRIES_PAGE_SIZE))
+            }
           >
             Previous page
           </Button>
           <Button
             size="small"
             variant="secondary"
-            isDisabled={data.offset + data.items.length >= data.total}
-            onPress={() => page(data.offset + ENTRIES_PAGE_SIZE)}
+            isDisabled={entries.offset + entries.items.length >= entries.total}
+            onPress={() => page(entries.offset + ENTRIES_PAGE_SIZE)}
           >
             Next page
           </Button>
@@ -430,12 +503,25 @@ export function EntriesView<T extends Entry>(props: {
           ))}
           {url ? <CsvExport url={url} filename={props.exportName} /> : null}
         </Flex>
+        {error ? (
+          <LoadError
+            what={props.what}
+            error={error}
+            old={!!entries}
+            retrying={stale}
+            takeFocus={paged.current}
+            onRetry={reload}
+          />
+        ) : null}
         {list}
       </Flex>
       {asked ? (
         <ActionDialog
           action={asked.action}
           entry={asked.entry}
+          read={props.read}
+          unanswered={() => unanswered.current.has(asked.entry.id)}
+          onLost={() => unanswered.current.add(asked.entry.id)}
           onCancel={() => setAsked(undefined)}
           onDone={outcome => {
             setAsked(undefined);

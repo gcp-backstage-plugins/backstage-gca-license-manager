@@ -20,7 +20,7 @@ import {
   sortQueue,
 } from '@gcp-backstage/backstage-plugin-gca-license-manager-common';
 import { toCsv } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import { closeEntry, EntryDeps } from './adminClose';
+import { closeEntry, EntryDeps, entryState } from './adminClose';
 import { countingCodes } from './allowlist';
 import { auditExport } from './writes';
 import { needsNewCheck } from './checkSource';
@@ -113,6 +113,10 @@ export class WaitingService {
       filters,
     });
     return file;
+  }
+
+  state(id: number) {
+    return entryState(this.deps.knex, 'queue', id);
   }
 
   async remove(

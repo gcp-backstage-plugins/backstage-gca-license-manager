@@ -2,12 +2,7 @@
 // (issue #99). ME administers, OTHER asks.
 import { failAuditOf } from './__testUtils__/auditFailure';
 import { startWithWaiting } from './__testUtils__/waiting';
-import {
-  GROUP,
-  ME,
-  OTHER,
-  StartOptions,
-} from './__testUtils__/startedPlugin';
+import { GROUP, ME, OTHER, StartOptions } from './__testUtils__/startedPlugin';
 import {
   createTestDatabase,
   describeWithDatabase,
@@ -133,6 +128,25 @@ describeWithDatabase('recovery buffer administration (PostgreSQL 16)', () => {
     expect(csv.text.trim().split(/\r?\n/)).toHaveLength(2);
     expect(csv.text).toContain("'=cmd@example.com");
     expect(csv.text).toContain("'=HYPERLINK");
+  });
+
+  it('reads one delayed request by its id, with its attempts', async () => {
+    const plugin = await start();
+    const { entryId } = await plugin.buffer();
+    const res = await plugin.get(`/admin/buffer/${entryId}`);
+    expect([res.status, res.body]).toEqual([
+      200,
+      {
+        id: entryId,
+        state: 'PENDING',
+        requestStatus: 'BUFFERED',
+        closedBy: null,
+        closeReason: null,
+        attempts: 0,
+        lastAttemptAt: expect.any(String),
+      },
+    ]);
+    expect((await plugin.get('/admin/buffer/999999')).status).toBe(404);
   });
 
   it('takes the permission on every route', async () => {

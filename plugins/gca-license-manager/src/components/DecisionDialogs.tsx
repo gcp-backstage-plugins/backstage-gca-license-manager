@@ -34,8 +34,9 @@ import {
 } from './approvalText';
 import { ChoiceField } from './ChoiceField';
 import { FieldAlert } from './FieldAlert';
-import { day, errorText, ErrorText } from './format';
+import { changedNothing, day, errorText, ErrorText } from './format';
 import { useAlertDialog } from './useAlertDialog';
+import { Lost, lostText, useLostAnswer } from './useLostAnswer';
 
 const FORM = 'gca-decision-form';
 const CONSEQUENCES = 'gca-decision-text';
@@ -51,6 +52,8 @@ export interface DecisionProps {
   onRefused: (error: ErrorText) => void;
   /** The request could not be read again before the decision: nothing is decided on what was read before. */
   onUnread: (error: ErrorText) => void;
+  /** An answer was lost: a later CONFLICT may be about that very try. */
+  onLost?: () => void;
 }
 
 /** A refusal the dialog can show and keep: nothing about the request changed. */
@@ -99,8 +102,22 @@ function useDecision(props: DecisionProps) {
   const inFlight = useRef(false);
   const latest = useRef(props);
   latest.current = props;
+  /** Something was written or chosen: a failed read keeps the dialog, so that it is not lost. */
+  const entered = useRef(false);
   const shown = useRef(true);
   const { id } = props.request;
+  const read = async () => {
+    const now = await api.getApproval(id);
+    if (isWaiting(now)) setFresh(now);
+    return isWaiting(now);
+  };
+  const { lost, look, forget } = useLostAnswer({
+    stillToDo: read,
+    settled: ({ failure, sent }) => {
+      if (sent) latest.current.onRefused(failure);
+      else latest.current.onChanged();
+    },
+  });
   useEffect(() => {
     let open = true;
     shown.current = true;
@@ -110,12 +127,18 @@ function useDecision(props: DecisionProps) {
         if (isWaiting(now)) setFresh(now);
         else latest.current.onChanged();
       },
-      e => open && latest.current.onUnread(errorText(e)),
+      e => {
+        if (!open) return;
+        if (entered.current) look(errorText(e), false);
+        else latest.current.onUnread(errorText(e));
+      },
     );
     return () => {
       open = false;
       shown.current = false;
     };
+    // `look` reads what it needs when it is called.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, id]);
 
   const run = async (
@@ -126,6 +149,7 @@ function useDecision(props: DecisionProps) {
     inFlight.current = true;
     setBusy(true);
     setError(undefined);
+    forget();
     try {
       await decide();
     } catch (e) {
@@ -134,16 +158,25 @@ function useDecision(props: DecisionProps) {
       const gone = !shown.current;
       if (!gone && handled?.(failure)) return;
       if (!gone && staysOpen(failure)) setError(failure);
-      else latest.current.onRefused(failure);
+      else if (!gone && !changedNothing(failure)) {
+        latest.current.onLost?.();
+        look(failure);
+      } else latest.current.onRefused(failure);
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   };
-  const cancel = () =>
-    props.onCancel(
-      !!fresh && JSON.stringify(fresh) !== JSON.stringify(props.request),
-    );
+  const cancel = () => {
+    const sent = lost?.sent;
+    forget();
+    // Left without knowing: the page says it.
+    if (lost && sent) props.onRefused(lost.failure);
+    else
+      props.onCancel(
+        !!fresh && JSON.stringify(fresh) !== JSON.stringify(props.request),
+      );
+  };
   return {
     api,
     fresh,
@@ -151,6 +184,9 @@ function useDecision(props: DecisionProps) {
     error,
     run,
     cancel,
+    entered,
+    lost,
+    readAgain: () => look(lost!.failure, lost!.sent),
     request: fresh ?? props.request,
   };
 }
@@ -168,14 +204,18 @@ export function DecisionDialog(props: {
   focusCancel?: boolean;
   /** How a failure kept in the dialog is told; the words of a decision on a request otherwise. */
   errorWords?: (error: ErrorText) => string;
+  /** The answer of the call was lost, and what the read since found. */
+  lost?: Lost;
+  kind?: 'decision' | 'action';
+  onReadAgain?: () => void;
   children: ReactNode;
 }) {
-  const { busy, error, ready } = props;
+  const { busy, error, ready, lost } = props;
   const body = useAlertDialog(CONSEQUENCES);
   const failure = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!busy && error) failure.current?.focus();
-  }, [busy, error]);
+    if (!busy && (error || lost)) failure.current?.focus();
+  }, [busy, error, lost]);
   return (
     <Dialog
       isOpen
@@ -209,6 +249,27 @@ export function DecisionDialog(props: {
                 title={(props.errorWords ?? dialogError)(error)}
               />
             ) : null}
+            {lost ? (
+              <Alert
+                role="alert"
+                status="danger"
+                icon
+                tabIndex={-1}
+                ref={failure}
+                title={lostText(lost, props.kind ?? 'decision')}
+                customActions={
+                  lost.found === 'failed' ? (
+                    <Button
+                      size="small"
+                      variant="secondary"
+                      onPress={props.onReadAgain}
+                    >
+                      Read again
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : null}
           </Flex>
         </form>
       </DialogBody>
@@ -227,7 +288,8 @@ export function DecisionDialog(props: {
           type="submit"
           form={FORM}
           destructive={props.destructive}
-          isPending={busy || !ready}
+          isPending={busy || lost?.found === 'reading' || (!ready && !lost)}
+          isDisabled={lost?.found === 'failed'}
         >
           {props.confirm}
         </Button>
@@ -245,7 +307,8 @@ export function ApproveDialog(
   },
 ) {
   const { durations } = props;
-  const { api, fresh, busy, error, run, cancel, request } = useDecision(props);
+  const decision = useDecision(props);
+  const { api, fresh, busy, error, run, cancel, request } = decision;
   const asked = props.request.duration;
   const offered = durations.some(d => d.code === asked);
   const [duration, setDuration] = useState(offered ? asked : '');
@@ -289,6 +352,8 @@ export function ApproveDialog(
       ready={!!fresh}
       busy={busy}
       error={error}
+      lost={decision.lost}
+      onReadAgain={decision.readAgain}
       onCancel={cancel}
       onSubmit={submit}
       focusCancel
@@ -304,7 +369,10 @@ export function ApproveDialog(
       <ChoiceField
         label="License duration"
         value={duration}
-        onChange={setDuration}
+        onChange={value => {
+          decision.entered.current = true;
+          setDuration(value);
+        }}
         isRequired
         options={durations.map(d => ({
           id: d.code,
@@ -366,7 +434,8 @@ export function RejectDialog(
     onDone: (request: ApprovalDetail) => void;
   },
 ) {
-  const { api, fresh, busy, error, run, cancel, request } = useDecision(props);
+  const decision = useDecision(props);
+  const { api, fresh, busy, error, run, cancel, request } = decision;
   const [reason, setReason] = useState('');
   const [problem, setProblem] = useState<string>();
   const field = useRef<HTMLDivElement>(null);
@@ -401,6 +470,8 @@ export function RejectDialog(
       ready={!!fresh}
       busy={busy}
       error={error}
+      lost={decision.lost}
+      onReadAgain={decision.readAgain}
       onCancel={cancel}
       onSubmit={submit}
     >
@@ -424,6 +495,7 @@ export function RejectDialog(
         rows={4}
         value={reason}
         onChange={value => {
+          decision.entered.current = value !== '';
           setReason(value);
           setProblem(undefined);
         }}
