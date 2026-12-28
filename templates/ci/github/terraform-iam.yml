@@ -1,23 +1,39 @@
-# GitHub Actions job for the IAM template (templates/terraform): plan on pull requests, apply on the protected branch.
-# Keyless: Workload Identity Federation bound to ONE protected branch subject; no long-lived key. In the provider's
-# attribute condition, name the repository by the numeric ids Google recommends
-# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines).
-# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
-# mappings already there:
+# Terraform apply of the IAM template (templates/terraform), keyless: a push to the protected branch
+# applies; a pull request is validated without any Google Cloud credential.
+# google-github-actions/auth with Workload Identity Federation:
+# https://github.com/google-github-actions/auth#preferred-direct-workload-identity-federation
+# Give this job a workload identity pool, a provider and a service account of its own: on a provider shared with
+# others, this condition would stop them. Bind the identity to the workflow that
+# needs it, at the branch that publishes, and protect that branch.
+# Attribute mappings, to add first or in the same command as the condition, keeping those already there
+# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines):
+#   google.subject=assertion.sub
 #   attribute.repository_id=assertion.repository_id
 #   attribute.repository_owner_id=assertion.repository_owner_id
 #   attribute.ref=assertion.ref
-# Condition (the ids: gh api repos/<owner>/<repo> --jq '.id, .owner.id'):
+#   attribute.workflow_ref=assertion.workflow_ref
+#   attribute.event_name=assertion.event_name
+# Attribute condition (the ids: gh api repos/<owner>/<repo> --jq '.id, .owner.id'; the claims:
+# https://docs.github.com/en/actions/reference/security/oidc):
 #   assertion.repository_id == "<repository-id>" && assertion.repository_owner_id == "<owner-id>"
 #     && assertion.ref == "refs/heads/<protected-branch>"
-# Already bound by name? Put these in place of any assertion.repository comparison. A binding on the name-based subject
-# works only until the repository is renamed or transferred: since 2026-07-15 that changes the subject to a format with
-# ids (https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
-# The plan on pull requests is refused by this condition: a separate read-only identity for it is issue #173 of
+#     && assertion.workflow_ref == "<owner>/<repo>/.github/workflows/<workflow-file>@refs/heads/<protected-branch>"
+#     && assertion.event_name == "push"
+# Grant roles/iam.workloadIdentityUser on the service account to this member, not to the repository nor to the pool:
+#   principalSet://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool-id>/attribute.workflow_ref/<owner>/<repo>/.github/workflows/<workflow-file>@refs/heads/<protected-branch>
+# Moving an existing setup without losing access: create the new pool and provider, grant the member above, set
+# WIF_PROVIDER to the new provider, see one push run work (to go back, restore the former value), then remove the former
+# grant. Only if your present pool and provider serve this job alone: add the mappings and the condition to that
+# provider instead. A binding on the name-based subject works only until the repository is renamed or transferred
+# (https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+# Manual and scheduled runs have no identity, and a pull request no longer shows a plan.
+# To approve a run before it starts, give the apply job a GitHub environment with required reviewers (where your plan
+# has them), and map and require assertion.environment too.
+# The plan is printed by the apply run. A plan on the pull request needs its own read-only identity: issue #173 of
 # the GCA license manager.
 # Actions are pinned by full commit SHA (re-check each SHA against its release tag before use).
-# Variables (repository or environment): WIF_PROVIDER,
-# WIF_SERVICE_ACCOUNT (the deployer identity, not the backend's).
+# Variables (repository or environment): WIF_PROVIDER, WIF_SERVICE_ACCOUNT (the deployer identity, not the
+# backend's).
 name: gca-iam
 on:
   pull_request:
@@ -29,7 +45,24 @@ on:
 permissions: {}
 
 jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: iac/gca-license-manager
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
   terraform:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -49,5 +82,4 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
       - run: terraform init -input=false
       - run: terraform plan -input=false -out=tfplan
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: terraform apply -input=false tfplan
+      - run: terraform apply -input=false tfplan

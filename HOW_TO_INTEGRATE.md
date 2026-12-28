@@ -231,7 +231,8 @@ Reading the directory is not a write: in shadow mode the plugin queries the real
 
 **Do**: copy [`templates/terraform/`](templates/terraform/) into the company's IaC, fill its variables, open the change
 with the CI job of [`templates/ci/github/`](templates/ci/github/) or [`templates/ci/gitlab/`](templates/ci/gitlab/)
-(plan on review, apply from one protected branch, keyless). What each permission is for:
+(validation on review, plan and apply from one protected branch, keyless; bind the identity to the workflow or
+pipeline that applies, as each template's header says). What each permission is for:
 [docs/iam-permissions.md](docs/iam-permissions.md). A directory source needs its own rights, granted outside Google
 Cloud IAM ([Setting up a directory source](#setting-up-a-directory-source)).
 
