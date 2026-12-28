@@ -36,3 +36,5 @@ url-host  *  www.rfc-editor.org  # IETF RFCs (LDAP, the protocol the directory t
 url-host  plugins/*  admin.googleapis.com  # Admin SDK Directory API endpoint (the google-workspace directory's test fake)
 url-host  *  knowledge.workspace.google.com  # Google Workspace admin help (assigning an admin role to a service account)
 url-host  scripts/trivy-coverage-check.py  trivy.dev  # Trivy official documentation, cited for the JSON report format
+url-host  templates/ci/github/terraform-iam.yml  github.com/google-github-actions  # official documentation of the auth action
+url-host  templates/ci/github/terraform-iam.yml  iam.googleapis.com  # principalSet identifier format of Workload Identity Federation (documented constant)

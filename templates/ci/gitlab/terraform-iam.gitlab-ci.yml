@@ -1,33 +1,49 @@
-# GitLab CI job for the IAM template (templates/terraform): plan on merge requests, manual apply on the protected
-# default branch. Keyless: an ID token exchanged through Workload Identity Federation; bind the deployer service
-# account to ONE subject `project_path:<group>/<project>:ref_type:branch:ref:<protected-branch>`, never to the whole
-# project path. The subject holds names: in the attribute condition of a provider used by this project's jobs, also
-# require the project's numeric id
-# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines,
-# https://docs.gitlab.com/ci/secrets/id_token_authentication/).
-# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
-# mappings already there:
+# Terraform apply of the IAM template (templates/terraform), keyless (an ID token exchanged through Workload Identity
+# Federation); a merge request is validated without any Google Cloud credential.
+# GitLab OIDC id_tokens and their claims: https://docs.gitlab.com/ci/secrets/id_token_authentication/
+# Workload Identity Federation with GitLab: https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines
+# Protect the branch that publishes: the condition requires it.
+# Attribute mappings, to add first or in the same command as the condition, keeping those already there:
 #   attribute.project_id=assertion.project_id
 #   attribute.ref_type=assertion.ref_type
 #   attribute.ref=assertion.ref
-# Condition (the id is the CI variable CI_PROJECT_ID):
+#   attribute.ref_protected=assertion.ref_protected
+#   attribute.pipeline_source=assertion.pipeline_source
+# Attribute condition (the id is the CI variable CI_PROJECT_ID):
 #   assertion.project_id == "<project-id>" && assertion.ref_type == "branch" && assertion.ref == "<protected-branch>"
-# Optional: && assertion.ref_protected == "true", with attribute.ref_protected=assertion.ref_protected.
-# An existing binding on the subject stays as it is: add the mappings and the condition.
-# The plan on merge requests is refused by this condition: a separate read-only identity for it is issue #173 of
-# the GCA license manager.
+#     && assertion.ref_protected == "true" && assertion.pipeline_source == "push"
+# Grant roles/iam.workloadIdentityUser on the deployer service account to this subject, not to the project nor to the
+# pool:
+#   principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool-id>/subject/project_path:<group>/<project>:ref_type:branch:ref:<protected-branch>
+# Where your GitLab edition has protected environments (Premium or Ultimate), a protected environment with approval
+# separates the apply job: give it `environment:`, map and require assertion.environment == "<name>" &&
+# assertion.environment_protected == "true", and, in a pool of this project's own, grant on attribute.environment/<name>
+# instead; plan in that job, as no other job then has the identity.
+# Moving an existing setup without losing access: protect the branch, add the mappings and the condition, grant the
+# member above, then remove the former grant. Scheduled, web, API and triggered pipelines no longer get the identity.
+# A push pipeline plans; read that plan before starting the manual apply job.
+# A plan on the merge request needs its own read-only identity: issue #173 of the GCA license manager.
 # Variables: WIF_AUDIENCE, WIF_PROVIDER (full resource name), WIF_SERVICE_ACCOUNT, TERRAFORM_IMAGE
 # (an image you mirror and pin by digest). Credential configuration format:
 # https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines (GitLab section).
+# No id_tokens: nothing in this job reaches Google Cloud.
+gca-iam-validate:
+  image: ${TERRAFORM_IMAGE}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ['iac/gca-license-manager/**']
+  script:
+    - cd iac/gca-license-manager
+    - terraform init -backend=false -input=false
+    - terraform validate
+
 gca-iam-plan:
   image: ${TERRAFORM_IMAGE}
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: ${WIF_AUDIENCE}
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes: ['iac/gca-license-manager/**']
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: ['iac/gca-license-manager/**']
   script:
     - cd iac/gca-license-manager
@@ -46,7 +62,7 @@ gca-iam-apply:
   extends: gca-iam-plan
   needs: ['gca-iam-plan']
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: ['iac/gca-license-manager/**']
       when: manual
   script:
