@@ -1,33 +1,65 @@
-# GitLab CI job for the IAM template (templates/terraform): plan on merge requests, manual apply on the protected
-# default branch. Keyless: an ID token exchanged through Workload Identity Federation; bind the deployer service
-# account to ONE subject `project_path:<group>/<project>:ref_type:branch:ref:<protected-branch>`, never to the whole
-# project path. The subject holds names: in the attribute condition of a provider used by this project's jobs, also
-# require the project's numeric id
-# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines,
-# https://docs.gitlab.com/ci/secrets/id_token_authentication/).
-# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
-# mappings already there:
+# Terraform apply of the IAM template (templates/terraform), keyless (an ID token exchanged through Workload Identity
+# Federation); a merge request is validated without any Google Cloud credential.
+# GitLab OIDC id_tokens and their claims: https://docs.gitlab.com/ci/secrets/id_token_authentication/
+# Workload Identity Federation with GitLab: https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines
+# Give this project a workload identity pool and a provider of its own: the condition accepts this project only, so on
+# a provider shared with others it would stop them, and a grant on a subject holds for the whole pool.
+# Protect the branch that publishes: the condition requires it.
+# Attribute mappings, to add first or in the same command as the condition, keeping those already there:
+#   google.subject=assertion.sub
 #   attribute.project_id=assertion.project_id
 #   attribute.ref_type=assertion.ref_type
 #   attribute.ref=assertion.ref
-# Condition (the id is the CI variable CI_PROJECT_ID):
+#   attribute.ref_protected=assertion.ref_protected
+#   attribute.pipeline_source=assertion.pipeline_source
+# Attribute condition (the id is the CI variable CI_PROJECT_ID):
 #   assertion.project_id == "<project-id>" && assertion.ref_type == "branch" && assertion.ref == "<protected-branch>"
-# Optional: && assertion.ref_protected == "true", with attribute.ref_protected=assertion.ref_protected.
-# An existing binding on the subject stays as it is: add the mappings and the condition.
-# The plan on merge requests is refused by this condition: a separate read-only identity for it is issue #173 of
-# the GCA license manager.
+#     && assertion.ref_protected == "true" && assertion.pipeline_source == "push"
+# Grant roles/iam.workloadIdentityUser on the deployer service account to this subject, not to the project nor to the
+# pool:
+#   principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool-id>/subject/project_path:<group>/<project>:ref_type:branch:ref:<protected-branch>
+# google.subject holds 127 bytes at most. For a longer project path, map
+# google.subject="project_id:" + assertion.project_id + ":ref:" + assertion.ref instead, and grant that value.
+# Where your GitLab edition has protected environments (Premium or Ultimate), a protected environment with approval
+# separates the apply job: give it `environment:`, map and require assertion.environment == "<name>" &&
+# assertion.environment_protected == "true", and grant on attribute.environment/<name> instead; plan in that job, as no
+# other job then has the identity.
+# Moving an existing setup without losing access (nothing is removed before the last step):
+#   1. protect the branch, and keep a note of the grants on the service account;
+#   2. create the new pool and provider, with these mappings and this condition (a GitLab that Google cannot reach
+#      needs the provider's JWKS file, `--jwk-json-path`);
+#   3. grant the member above, the former grant still there;
+#   4. take this template and set the pipeline's WIF_PROVIDER and WIF_AUDIENCE to the new provider;
+#   5. see one push pipeline authenticate and work (to go back, restore the former variables);
+#   6. remove the former grant. Leave the former provider to whoever else uses it.
+# Only if your present pool and provider serve this project alone: add the mappings and the condition to that provider,
+# grant, see one run work, remove the former grant; the variables stay as they are.
+# Scheduled, web, API and triggered pipelines no longer get the identity, and a merge request no longer shows a plan.
+# A push pipeline plans; read that plan before starting the manual apply job.
+# A plan on the merge request needs its own read-only identity: issue #173 of the GCA license manager.
+# If TERRAFORM_IMAGE starts Terraform rather than a shell (as hashicorp/terraform does), write in both places
+# `image: { name: "${TERRAFORM_IMAGE}", entrypoint: [""] }`.
 # Variables: WIF_AUDIENCE, WIF_PROVIDER (full resource name), WIF_SERVICE_ACCOUNT, TERRAFORM_IMAGE
 # (an image you mirror and pin by digest). Credential configuration format:
 # https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines (GitLab section).
+# No id_tokens: nothing in this job reaches Google Cloud.
+gca-iam-validate:
+  image: ${TERRAFORM_IMAGE}
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: ['iac/gca-license-manager/**']
+  script:
+    - cd iac/gca-license-manager
+    - terraform init -backend=false -input=false
+    - terraform validate
+
 gca-iam-plan:
   image: ${TERRAFORM_IMAGE}
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: ${WIF_AUDIENCE}
   rules:
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes: ['iac/gca-license-manager/**']
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: ['iac/gca-license-manager/**']
   script:
     - cd iac/gca-license-manager
@@ -46,7 +78,7 @@ gca-iam-apply:
   extends: gca-iam-plan
   needs: ['gca-iam-plan']
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       changes: ['iac/gca-license-manager/**']
       when: manual
   script:
