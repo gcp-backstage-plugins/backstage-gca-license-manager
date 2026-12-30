@@ -93,6 +93,13 @@ function liveStartProblem(
     );
     changes.push('set gcpCore.shadowMode: false');
   }
+  // Without the groups, gcp-core's shadow mode would still swallow every notification.
+  if (!groups && !extensions.notifications && gcpCore.settings.shadowMode) {
+    reasons.push(
+      'gcpCore.shadowMode is true, its default (every notification would be skipped)',
+    );
+    changes.push('set gcpCore.shadowMode: false');
+  }
   if (!extensions.directory) {
     const simulatedProvider = config.directory.mode === 'simulated';
     const simulatedCore = gcpCore.directory.id === 'simulated';

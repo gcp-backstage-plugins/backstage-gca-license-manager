@@ -7,6 +7,8 @@
  * going live, installing this version, setting a delay again from 0 or shortening it gives every waiting request the
  * full delay; lengthening it keeps the count, so that nobody's gets shorter (docs/DECISIONS.md ›
  * approvals.expiry-delay). In shadow mode nothing expires, since nothing can be approved (approvals.shadow-mode).
+ * A request escalated in shadow mode was announced to nobody: live, those are announced in one alert, and the delay of
+ * each starts when an administrator was told (`admins_alert`, `admins_told_at`).
  *
  * Replicas holding different delays during a rolling change restart the count each time the shorter one runs: a request
  * only expires later, never sooner than the new delay after the last such restart.
@@ -27,7 +29,12 @@ const BATCH = 500;
 
 export interface EscalationStepOptions {
   knex: Knex;
-  notices: Pick<NoticeOutbox, 'toRequester' | 'escalated' | 'kick'>;
+  notices: Pick<
+    NoticeOutbox,
+    'toRequester' | 'escalated' | 'kick' | 'announceUntold'
+  >;
+  /** `notifications.events.adminNewEscalation`; off: the delay does not wait for anybody to be told. */
+  alerting: boolean;
   approvals: Pick<ApprovalsService, 'resume'>;
   logger: LoggerService;
   shadowMode: boolean;
@@ -60,13 +67,20 @@ export function createEscalationStep(opts: EscalationStepOptions) {
     return new Date(state.active_since) < before ? before : undefined;
   }
 
+  const overdue = (q: Knex.QueryBuilder, before: Date) => {
+    if (opts.alerting) q.whereNull('admins_alert');
+    q.whereRaw('coalesce(admins_told_at, escalated_at, created_at) < ?', [
+      before,
+    ]);
+  };
+
   /** One conditional update, as a decision takes: a request approved or rejected meanwhile is left alone. */
   async function expire(id: number, before: Date, at: Date): Promise<boolean> {
     return opts.knex.transaction(async trx => {
       const [row] = await trx('license_requests')
         .where({ id, status: 'PENDING_ADMIN' })
         .whereNull('decision')
-        .whereRaw('coalesce(escalated_at, created_at) < ?', [before])
+        .modify(overdue, before)
         .update({ status: 'EXPIRED', completed_at: at, updated_at: at })
         .returning(['user_email', 'created_at', 'renewal_of']);
       if (!row) return false;
@@ -96,6 +110,7 @@ export function createEscalationStep(opts: EscalationStepOptions) {
       decisionDays: opts.shadowMode ? 0 : opts.timeoutDays,
     });
     const { resumed, refusedBy } = await opts.approvals.resume(run);
+    if (!opts.shadowMode) await opts.notices.announceUntold();
     const at = now();
     const before = await cutoff(at);
     let expired = 0;
@@ -104,7 +119,7 @@ export function createEscalationStep(opts: EscalationStepOptions) {
         .knex('license_requests')
         .where({ status: 'PENDING_ADMIN' })
         .whereNull('decision')
-        .whereRaw('coalesce(escalated_at, created_at) < ?', [before])
+        .modify(overdue, before)
         .orderBy('id')
         .limit(BATCH)
         .pluck('id');

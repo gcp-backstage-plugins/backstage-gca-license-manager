@@ -593,6 +593,33 @@ recipient and notice until one gets through (an alert whose audit row could not 
 attempt). Fix the user's e-mail or catalog entry. With a gcp-core older than that reason, such a notice stays
 journalled `SHADOW_SKIPPED`.
 
+### The day you leave shadow mode
+
+**Look first**, while still in shadow mode:
+
+- *Escalated requests*: what waits there was announced to nobody. Decide what you can reject, and tell the
+  administrators that the rest is coming.
+- The open deviations. After a change of order seen in shadow mode, the records moved to the new order without being
+  assigned there (the `subscription-refresh` summary counts them in `notAssigned`, and a warning is logged): whoever
+  the previous tool did not move is a `DB_ONLY` deviation. Settle these before going live.
+- The `purge` summary: `shadowSkipped` is what it would have removed.
+
+**Switch gcp-core and the plugin in the same change**: `gcpCore.shadowMode: false` with `shadowMode: false`. A live
+plugin on a gcp-core in shadow mode does not start (unless the group writes and the notifications are both modules of
+your own).
+
+**What is carried out, and what is not:**
+
+| Left by shadow mode | Once live |
+| --- | --- |
+| Waiting and delayed requests | Served in turn, checked again in the directory first |
+| Escalated requests | One alert for all of them at the first `buffer-retry` run; approve or reject as usual. None expires before an administrator was told, then each has the whole delay. With no administrator found, or notifications that send nothing (`log`), they wait until decided |
+| Approvals | None to carry out: refused in shadow mode |
+| Removals the `purge` job reported | Judged again from the data of the day; nothing is replayed |
+| Idle warnings | Count for nothing: each holder is warned again, and an idle removal waits the whole delay of a warning (`unusedDays - idleWarningDays`) from the live one (`heldForWarning` in the `purge` summary) |
+| Expiry reminders | Sent again when still due; an expired license is removed at its date |
+| Other e-mails | Never sent afterwards |
+
 ### Who is told: the administrators
 
 `gcaLicenseManager.roles.adminGroups` lists the groups whose members are e-mailed when a request waits for a decision
@@ -889,8 +916,9 @@ external-since-request`); the audit entry records it. `GET .../v1/admin/approval
   waiting request has the full delay. Shortening the delay also gives every waiting request the new delay in full,
   counted from the first run that reads it; lengthening it never shortens anybody's. While replicas with different
   delays run side by side (a rolling change), the count can restart several times: requests only expire later.
-  Replicas that keep different delays for good would never expire anything: give them all the same. A request checked before going live does not send its alert again: read the
-  waiting list when you go live.
+  Replicas that keep different delays for good would never expire anything: give them all the same. A request escalated in shadow mode was announced to nobody: the first live
+  `buffer-retry` run sends one alert for all of those still waiting, and the days of each count from when an
+  administrator was told ([The day you leave shadow mode](#the-day-you-leave-shadow-mode)).
 
 ### Renewals
 
@@ -1090,7 +1118,7 @@ values, defaults included (also without a `gcpCore` block):
 | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Authentication is simulated (`gcpCore.clients.mode: simulated` without an authentication override, or a simulated override) | every setup: each call to Google would be refused                                                                 | `gcpCore.clients.mode: google` (Application Default Credentials) or a real authentication override; remove a simulated one |
 | `gcpCore.clients.mode` is `simulated`                                                                                       | `credentials.mode: cloud-identity-groups`, even with a real authentication override: the user would get no access | `gcpCore.clients.mode: google`                                                                                             |
-| `gcpCore.shadowMode` is `true` (its default)                                                                                | `credentials.mode: cloud-identity-groups`: every group write would be refused                                     | `gcpCore.shadowMode: false`                                                                                                |
+| `gcpCore.shadowMode` is `true` (its default)                                                                                | `credentials.mode: cloud-identity-groups`, and every setup without a notification module of your own              | every group write would be refused, every notification skipped                                                             |
 | `gcaLicenseManager.directory.mode` is `simulated` (its default)                                                             | every setup without a directory module of your own                                                                | `gcaLicenseManager.directory.mode: gcp-core`                                                                               |
 | gcp-core's directory is simulated (`gcpCore.directory.mode` absent or `simulated`, or a simulated override)                 | every setup without a directory module of your own                                                                | `gcpCore.directory.mode: http`, `ldap` or `google-workspace`; remove a simulated override                                  |
 | gcp-core's notifications are simulated (`gcpCore.notifications.mode: simulated`, or a simulated override)                   | every setup without a notification module of your own                                                             | `gcpCore.notifications.mode: smtp`, `backstage-notifications` or `log`; remove a simulated override                        |

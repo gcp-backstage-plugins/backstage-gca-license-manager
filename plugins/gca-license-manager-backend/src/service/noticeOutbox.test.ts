@@ -38,6 +38,7 @@ describeWithDatabase('NoticeOutbox (PostgreSQL 16)', () => {
     let now = 0;
     let most = 0;
     const outbox = new NoticeOutbox({
+      shadowMode: false,
       knex: db.knex,
       notifier: {
         notify: async (_event, vars) => {

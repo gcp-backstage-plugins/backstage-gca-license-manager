@@ -17,6 +17,9 @@
  * A renewal that keeps the license inside the window of the reminder already sent does not repeat it (issue #49; the
  * renewals come from the `license.renew` audit rows, and from the `request.approve` ones of an approved renewal).
  *
+ * Leaving shadow mode: a warning or reminder that shadow mode skipped does not count as told, and an idle removal
+ * whose holder was only warned in shadow mode waits the whole delay of a warning sent live.
+ *
  * Shadow mode: a removal stays due at every run; it is reported (notice journalled SHADOW_SKIPPED, `license.unassign`
  * audited dry-run) once per license and reason, then only counted in `shadowSkipped`.
  */
@@ -50,14 +53,31 @@ export interface PurgeNotices {
 
 type NoticeEvent = 'expiryReminder' | 'idleWarning';
 
-/** Last notice of each kind journalled per recipient; a FAILED or UNREACHABLE notice does not count as told. */
+/**
+ * A journal row written because the plugin was in shadow mode: nothing left, and nobody chose that (a provider that
+ * sends nothing on purpose leaves its reason in `error`).
+ */
+const SKIPPED_BY_SHADOW = (r: { status: string; error: string | null }) =>
+  r.status === 'SHADOW_SKIPPED' && r.error === null;
+
+/**
+ * Last notice of each kind journalled per recipient; a FAILED or UNREACHABLE notice does not count as told, nor, live,
+ * one that shadow mode skipped.
+ */
 async function lastNotices(
   knex: Knex,
+  shadowMode: boolean,
 ): Promise<Map<string, Partial<Record<NoticeEvent, Date>>>> {
   const rows: { recipient: string; event_type: NoticeEvent; last: Date }[] =
     await knex('notifications')
       .whereIn('event_type', ['expiryReminder', 'idleWarning'])
       .whereIn('status', ['SENT', 'SHADOW_SKIPPED', 'DISABLED'])
+      .modify(q => {
+        if (!shadowMode)
+          q.whereNot(k =>
+            k.where({ status: 'SHADOW_SKIPPED' }).whereNull('error'),
+          );
+      })
       .groupBy('recipient', 'event_type')
       .select('recipient', 'event_type', knex.raw('max(created_at) as last'));
   const out = new Map<string, Partial<Record<NoticeEvent, Date>>>();
@@ -180,6 +200,48 @@ export function createPurgeJob(opts: {
     return !!a && new Date(a.expires_at).getTime() === expiresAt.getTime();
   }
 
+  /**
+   * Live, the holders only "warned" of an idle removal in shadow mode, each with the first warning attempted live
+   * since. Their removal waits the whole delay of a warning (`unusedDays - idleWarningDays`) from that one.
+   */
+  async function shadowWarned(
+    licenses: { email: string; activity: Date }[],
+  ): Promise<Map<string, Date | undefined>> {
+    const out = new Map<string, Date | undefined>();
+    const idleWarningDays = opts.notices?.idleWarningDays ?? 0;
+    if (opts.removal.shadowMode || licenses.length === 0) return out;
+    if (idleWarningDays <= 0 || idleWarningDays >= opts.unusedDays) return out;
+    const rows: {
+      recipient: string;
+      event_type: string;
+      status: string;
+      error: string | null;
+      created_at: Date;
+    }[] = await opts
+      .knex('notifications')
+      .whereIn('event_type', ['idleWarning', 'removedUnused'])
+      .whereIn(
+        'recipient',
+        licenses.map(l => l.email),
+      )
+      .orderBy('created_at')
+      .select('recipient', 'event_type', 'status', 'error', 'created_at');
+    for (const { email, activity } of licenses) {
+      const mine = rows.filter(
+        r => r.recipient === email && new Date(r.created_at) >= activity,
+      );
+      if (!mine.some(SKIPPED_BY_SHADOW)) continue;
+      const live = mine.find(
+        r => r.event_type === 'idleWarning' && !SKIPPED_BY_SHADOW(r),
+      );
+      out.set(email, live && new Date(live.created_at));
+    }
+    return out;
+  }
+  /** How long before a removal its warning leaves. */
+  const warningDelay = (notices: PurgeNotices) =>
+    (opts.unusedDays - notices.idleWarningDays) * DAY_MS;
+
   async function sendNotices(
     notices: PurgeNotices,
     kept: {
@@ -190,7 +252,8 @@ export function createPurgeJob(opts: {
     }[],
     at: Date,
   ) {
-    const last = await lastNotices(opts.knex);
+    const last = await lastNotices(opts.knex, opts.removal.shadowMode);
+    const inShadow = await shadowWarned(kept);
     let oldestReminder = Infinity;
     const reminded: number[] = [];
     for (const k of kept) {
@@ -242,7 +305,15 @@ export function createPurgeJob(opts: {
         const status = await notices.notifier.notify('idleWarning', {
           email: k.email,
           at,
-          idleRemovalAt: warning.removalAt,
+          // Only "warned" in shadow mode so far: the whole delay, from this warning.
+          idleRemovalAt: inShadow.has(k.email)
+            ? new Date(
+                Math.max(
+                  warning.removalAt.getTime(),
+                  at.getTime() + warningDelay(notices),
+                ),
+              )
+            : warning.removalAt,
         });
         idleWarnings++;
         if (status === 'UNREACHABLE') unreachable++;
@@ -321,8 +392,10 @@ export function createPurgeJob(opts: {
       const unknown = reason === 'UNUSED' && unread.has(a.subscription_id);
       return { license, reason: unknown ? null : reason, unknown };
     };
+    const judged = new Map<number, PurgeLicense>();
     for (const a of active) {
       const { license, reason, unknown } = judge(a);
+      judged.set(Number(a.id), license);
       if (unknown) continue;
       if (!reason) {
         kept.push({
@@ -343,6 +416,30 @@ export function createPurgeJob(opts: {
         });
       }
     }
+    const warned = await shadowWarned(
+      due.UNUSED.map(l => ({
+        email: l.userEmail,
+        activity: lastActivity(
+          judged.get(l.id)!,
+          usage.get(l.userEmail),
+          providerUsage.get(l.userEmail),
+        ),
+      })),
+    );
+    const waits = new Set<string>();
+    for (const [email, since] of warned) {
+      const notices = opts.notices!;
+      const delay = warningDelay(notices);
+      if (since && at.getTime() - since.getTime() >= delay) continue;
+      waits.add(email);
+      if (!since)
+        await notices.notifier.notify('idleWarning', {
+          email,
+          at,
+          idleRemovalAt: new Date(at.getTime() + delay),
+        });
+    }
+    due.UNUSED = due.UNUSED.filter(l => !waits.has(l.userEmail));
     // Defect class 1: mass inactivity is more likely an outage than a fact; above the ceiling nothing is reclaimed.
     const ceiling = Math.max(
       1,
@@ -436,6 +533,8 @@ export function createPurgeJob(opts: {
       ...(unreachable > 0 ? { unreachable } : {}),
       // What the purge would have removed: the number to compare with the tool that still owns the removals.
       ...(opts.removal.shadowMode ? { shadowSkipped } : {}),
+      // Idle, and "warned" in shadow mode only: each waits the delay of a warning really sent.
+      ...(waits.size > 0 ? { heldForWarning: waits.size } : {}),
       ...(reclaimAborted ? { reclaimAborted } : {}),
     };
   };

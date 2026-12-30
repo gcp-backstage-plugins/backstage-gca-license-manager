@@ -154,7 +154,22 @@ function adminAccessLeftOut(v: NotificationVars): [string, string[]] {
   ];
 }
 
+/** One alert for several escalated requests that nobody was told of yet. */
+function escalationsWaiting(holders: string[]): [string, string[]] {
+  const more = holders.length - HOLDERS_NAMED;
+  return [
+    `Gemini Code Assist: ${holders.length} requests to review`,
+    [
+      'These people escalated a Gemini Code Assist license request, and no administrator was told yet:',
+      ...holders.slice(0, HOLDERS_NAMED).map(h => `    ${inline(h)}`),
+      more > 0 ? `and ${more} more.` : '',
+      'Each waits for the decision of an administrator, in Escalated requests.',
+    ],
+  ];
+}
+
 function adminEscalation(v: NotificationVars): [string, string[]] {
+  if (v.holders) return escalationsWaiting(v.holders);
   const who = `${inline(v.requester)}${
     v.external ? ' (external account)' : ''
   }`;
