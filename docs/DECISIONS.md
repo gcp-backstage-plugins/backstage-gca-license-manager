@@ -13,7 +13,7 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
-| 2026-12-30 | `deps.age-gate` | The age gate goes down to 3 days for the less severe and 24 hours for the most severe advisories; and as long as no live version has been delivered to the first adopter, no delay is applied. | Operator, 2026-12-30 (orchestrator relay) | in force |
+| 2026-12-30 | `deps.age-gate` | The age gate goes down to 3 days for the less severe and 24 hours for the most severe advisories; and as long as no live version has been delivered to the first adopter, no delay is applied. How it is applied (the agents' way, not the owner's words): until the first live version, no waiting; a version that is needed is let through at once by its exact number in `npmPreapprovedPackages`, and the gate stays in `.yarnrc.yml` because the security check requires it. | Operator, 2026-12-30 (orchestrator relay) | in force |
 | 2026-12-26 | `serving.recheck-automatic` | Check the directory again for requests accepted automatically too: yes. | Owner, 2026-12-26 ([comment on #26](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/26#issuecomment-8097173450)) | in force |
 | 2026-12-26 | `serving.held-sentence` | The person only reads that the request needs an administrator. | Owner, 2026-12-26 ([comment on #26](https://github.com/gcp-backstage-plugins/backstage-gca-license-manager/issues/26#issuecomment-8097173450)) | in force |
 | 2026-12-26 | `renewal.removed-license` | A license removed by an administrator closes the renewal that waits; the person may make a new request. | Owner, 2026-12-26 (session) | in force |
