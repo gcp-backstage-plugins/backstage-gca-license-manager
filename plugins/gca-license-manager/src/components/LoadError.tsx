@@ -17,7 +17,14 @@ export function LoadError(props: {
 }) {
   const { what, error, takeFocus } = props;
   let text = `${what} could not be loaded (${error.code}): ${error.message}`;
-  if (error.status === 401)
+  // Also a 401: the signed-in person has no usable e-mail in the catalog. The server's message names the field.
+  if (
+    error.status === 401 &&
+    error.code === 'UNAUTHENTICATED' &&
+    error.message.includes('spec.profile.email')
+  )
+    text = `${text}. Signing in again does not change this: whoever maintains the catalog has to correct spec.profile.email on your User entity.`;
+  else if (error.status === 401)
     text = `Your session has expired: sign in again, then retry (${error.code}).`;
   else if (error.status === 403)
     text = `You do not have permission to see ${what.toLowerCase()} (${

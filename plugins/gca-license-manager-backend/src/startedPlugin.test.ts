@@ -1,7 +1,9 @@
 // The HTTP routes of the started plugin, live, with fakes at the Google and directory boundaries only: no test adds
 // anything in front of the router that production does not have (issue #84).
+import { mockCredentials } from '@backstage/backend-test-utils';
 import { createSimulatedCloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
+  BASE,
   CHECK,
   fakeDirectory,
   fakeGoogle,
@@ -16,6 +18,14 @@ import {
   describeWithDatabase,
   TestDatabase,
 } from './__testUtils__/testDatabase';
+
+/** A User entity without `spec.profile.email`, as the guest's in a first installation. */
+const nameless = {
+  apiVersion: 'backstage.io/v1alpha1',
+  kind: 'User',
+  metadata: { name: 'nameless', namespace: 'default' },
+  spec: {},
+};
 
 const ESCALATION = {
   orgUnit: 'Unit A',
@@ -165,5 +175,27 @@ describeWithDatabase('started plugin, live (PostgreSQL 16)', () => {
       .knex('gca_audit_log')
       .whereIn('action', ['gca.credentials.grant', 'gca.license.assign']);
     expect(audit).toHaveLength(2);
+  });
+
+  it('says why a signed-in person without a catalog e-mail is refused, unlike an expired session', async () => {
+    const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
+    const { anonymous } = await startPlugin(
+      { knex: db.knex, entities: [nameless] },
+      { directory: fakeDirectory(), groups },
+    );
+    const status = () => anonymous().get(`${BASE}/me/status`);
+    const res = await status().set(
+      'authorization',
+      mockCredentials.user.header('user:default/nameless'),
+    );
+    expect([res.status, res.body.error.code, res.body.error.message]).toEqual([
+      401,
+      'UNAUTHENTICATED',
+      'The signed-in user has no e-mail in the catalog (spec.profile.email)',
+    ]);
+    const signedOut = await status().set('authorization', 'Bearer expired');
+    expect(signedOut.status).toBe(401);
+    expect(signedOut.body.error.code).toBeUndefined();
+    expect(signedOut.body.error.message).not.toContain('spec.profile.email');
   });
 });

@@ -38,7 +38,7 @@ export const ME = 'jane.doe@example.com';
 export const OTHER = 'john.roe@example.com';
 export const GROUP = 'gca-users@example.com';
 export const ORDER = 'billingAccounts/BA/orders/order-1';
-const BASE = '/api/gca-license-manager/v1';
+export const BASE = '/api/gca-license-manager/v1';
 export const CHECK = { trainingAck: true, duration: '1M', answers: {} };
 /** The columns of a request row that the fake directory checked. */
 export const CHECKED = {
