@@ -78,6 +78,7 @@ describeWithDatabase(
         links: { userGuide: '' },
       });
       const refreshed = jest.fn();
+      const logger = mockServices.logger.mock();
       let detection = {
         offerServices: [] as string[],
         orderMatchPattern: opts.orderMatchPattern ?? 'gemini.*code.*assist',
@@ -96,7 +97,7 @@ describeWithDatabase(
             knex: db.knex,
             table: 'gca_audit_log',
           }),
-          logger: mockServices.logger.mock(),
+          logger,
           detection: () => detection,
           shadowMode,
           maxCredentialChanges: 200,
@@ -154,6 +155,7 @@ describeWithDatabase(
           .orderBy('id')
           .select('target', 'dry_run', 'details_json');
       return {
+        logger,
         procurement,
         first,
         groups,
@@ -472,8 +474,15 @@ describeWithDatabase(
         switched: { to: next },
         migrated: 3,
         requeued: 0,
+        // Who the other tool still has to move: said in the run and in the log.
+        notAssigned: 2,
         reconcile: { dbOnly: 2 },
       });
+      expect(s.logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          '2 licenses were not assigned on the new order',
+        ),
+      );
       for (const u of [
         'a.user@example.com',
         'b.user@example.com',

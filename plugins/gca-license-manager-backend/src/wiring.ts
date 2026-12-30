@@ -213,6 +213,7 @@ export function createGcaServices(opts: {
     roster,
     events: config.notifications.events,
     externalAccounts: externalAccountPolicy(config),
+    shadowMode: config.shadowMode,
     retentionDays: config.retention.notificationsDays,
     logger,
   });

@@ -80,6 +80,7 @@ export function registerGcaJobs(opts: {
     logger,
     shadowMode: config.shadowMode,
     timeoutDays: config.policy.escalationTimeoutDays,
+    alerting: config.notifications.events.adminNewEscalation,
   });
   const retry = createBufferRetryJob({
     knex,

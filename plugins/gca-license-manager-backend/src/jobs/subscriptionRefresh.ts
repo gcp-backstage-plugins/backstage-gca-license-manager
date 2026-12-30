@@ -132,6 +132,9 @@ interface Flagged {
   askedAt: number;
 }
 
+/** What moving the licenses did; `notAssigned`: moved without being assigned (shadow mode). */
+type Switched = { moved: number; requeued: Requeued[]; notAssigned: number };
+
 /** A holder put in the waiting list, and whether their renewal request was closed with it. */
 interface Requeued {
   email: string;
@@ -306,9 +309,9 @@ export function createSubscriptionRefreshJob(
     from: string | null,
     to: string,
     at: Date,
-  ): Promise<{ moved: number; requeued: Requeued[] }> {
+  ): Promise<Switched> {
     return inSwitchTransaction(async (trx, audit, googleWrites) => {
-      let result = { moved: 0, requeued: [] as Requeued[] };
+      let result: Switched = { moved: 0, requeued: [], notAssigned: 0 };
       if (from !== null)
         result = await moveLicenses(trx, googleWrites, to, at, from);
       await trx('subscriptions')
@@ -366,7 +369,7 @@ export function createSubscriptionRefreshJob(
     to: string,
     at: Date,
     from?: string,
-  ): Promise<{ moved: number; requeued: Requeued[] }> {
+  ): Promise<Switched> {
     let moved = 0;
     const requeued: Requeued[] = [];
     const active: Array<ActiveRow & { subscription_id: string }> = await trx(
@@ -437,6 +440,9 @@ export function createSubscriptionRefreshJob(
         details: { users: plan.shadowPending },
         write: async () => undefined,
       });
+      logger.warn(
+        `${plan.shadowPending.length} licenses were not assigned on the new order (shadow mode): their records moved; the tool that still owns the licenses has to move them, and whoever it does not is an open DB_ONLY deviation`,
+      );
     }
     const keep = [...plan.keep];
     for (let i = 0; i < plan.toAssign.length; i += UNASSIGN_CHUNK) {
@@ -519,7 +525,7 @@ export function createSubscriptionRefreshJob(
             : {}),
         },
       });
-    return { moved, requeued };
+    return { moved, requeued, notAssigned: plan.shadowPending.length };
   }
 
   /**
@@ -1171,6 +1177,7 @@ export function createSubscriptionRefreshJob(
       summary.switched = { from, to: decision.switchTo };
       summary.migrated = r.moved;
       summary.requeued = r.requeued.length;
+      if (r.notAssigned > 0) summary.notAssigned = r.notAssigned;
       await afterRequeue(r.requeued, at);
     } else if (decision.noActiveSubscription) {
       logger.error(

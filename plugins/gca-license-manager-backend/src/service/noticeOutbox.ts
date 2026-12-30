@@ -53,7 +53,10 @@ const RECORDED_ACCESS = {
 const RETRIED = ['FAILED', 'UNREACHABLE'];
 
 /** What an alert says; `requester` when it is about someone. */
-export type AlertVars = Omit<NotificationVars, 'email' | 'toAdmin'>;
+export type AlertVars = Omit<NotificationVars, 'email' | 'toAdmin'> & {
+  /** The escalated requests one alert is about, when it is about several. */
+  requestIds?: number[];
+};
 
 export interface NoticeOutboxOptions {
   knex: Knex;
@@ -61,6 +64,7 @@ export interface NoticeOutboxOptions {
   roster: Pick<AdminRoster, 'read' | 'noRecipient'>;
   events: Record<GcaEvent, boolean>;
   externalAccounts: ExternalAccountPolicy;
+  shadowMode: boolean;
   /** Days the journal is kept: nothing older is looked at. */
   retentionDays: number;
   /** How long a pass waits for one delivery (default `SEND_WAIT_MS`). */
@@ -146,6 +150,14 @@ export class NoticeOutbox {
     await trx('notification_outbox')
       .where({ event_type: 'adminNewEscalation', request_id: requestId })
       .delete();
+    // Made in shadow mode: nobody is told, so its delay to decide waits until somebody is (`announceUntold`). One
+    // made live counts from the escalation, whatever becomes of its e-mail.
+    await trx('license_requests')
+      .where({ id: requestId })
+      .update({
+        admins_alert: this.options.shadowMode ? 'SHADOW' : null,
+        admins_told_at: null,
+      });
     const r = await trx('license_requests').where({ id: requestId }).first();
     // What the check found, with the directory's answer; the address alone for a request never checked.
     const byEmail = recogniseExternal(
@@ -175,6 +187,77 @@ export class NoticeOutbox {
         requestId,
       ),
     );
+  }
+
+  /**
+   * Live: one alert for the escalated requests that wait and that nobody was told of: those made in shadow mode, and
+   * those whose alert ran out of retries. Returns how many requests it announces.
+   */
+  async announceUntold(): Promise<number> {
+    if (!this.options.events.adminNewEscalation) return 0;
+    const { knex } = this.options;
+    // What is still being sent is left alone.
+    const sending: Row[] = await knex('notification_outbox')
+      .where({ event_type: 'adminNewEscalation' })
+      .whereNull('done_at')
+      .where('created_at', '>=', this.since());
+    const busy = new Set(
+      sending.flatMap(r => r.vars_json.requestIds ?? [Number(r.request_id)]),
+    );
+    const untold: Array<{ id: string; user_email: string }> = await knex(
+      'license_requests',
+    )
+      .where({ status: 'PENDING_ADMIN' })
+      .whereNull('decision')
+      .whereIn('admins_alert', ['PENDING', 'SHADOW'])
+      .orderBy('id')
+      .select('id', 'user_email');
+    const due = untold.filter(r => !busy.has(Number(r.id)));
+    if (due.length === 0) return 0;
+    const ids = due.map(r => Number(r.id));
+    await knex.transaction(async trx => {
+      // One request: the alert with all it says.
+      if (ids.length === 1) {
+        await this.escalated(trx, ids[0]);
+        return trx('license_requests')
+          .where({ id: ids[0] })
+          .update({ admins_alert: 'PENDING' });
+      }
+      await trx('notification_outbox')
+        .where({ event_type: 'adminNewEscalation' })
+        .whereIn('request_id', ids)
+        .delete();
+      await trx('license_requests')
+        .whereIn('id', ids)
+        .update({ admins_alert: 'PENDING' });
+      return this.insert(
+        trx,
+        this.row(
+          'adminNewEscalation',
+          'ADMINS',
+          { at: now(), holders: due.map(r => r.user_email), requestIds: ids },
+          undefined,
+        ),
+      );
+    });
+    void this.kick();
+    return ids.length;
+  }
+
+  /** What became of an alert about escalated requests: the delay to decide starts when somebody was told. */
+  private async noteAlert(row: Row, status: string, held: boolean) {
+    // Held by the hourly bound: the alert before it said that more wait.
+    const told = status === 'SENT' || held;
+    if (!told && status !== 'SHADOW_SKIPPED') return;
+    await this.options
+      .knex('license_requests')
+      .whereIn('id', row.vars_json.requestIds ?? [Number(row.request_id)])
+      .whereNotNull('admins_alert')
+      .update(
+        told
+          ? { admins_alert: null, admins_told_at: now() }
+          : { admins_alert: this.options.shadowMode ? 'SHADOW' : 'UNSENT' },
+      );
   }
 
   /**
@@ -432,7 +515,7 @@ export class NoticeOutbox {
     if (!statuses) return false;
     return !(await this.options
       .knex('license_requests')
-      .where({ id: row.request_id })
+      .whereIn('id', row.vars_json.requestIds ?? [Number(row.request_id)])
       .whereIn('status', statuses)
       .first('id'));
   }
@@ -579,6 +662,8 @@ export class NoticeOutbox {
         ? `${ALERTS_PER_HOUR} alerts of this kind already sent within an hour`
         : undefined,
     );
+    if (admin && row.event_type === 'adminNewEscalation')
+      await this.noteAlert(row, status, sent >= ALERTS_PER_HOUR);
     if (RETRIED.includes(status)) return false;
     await this.done(row);
     return true;

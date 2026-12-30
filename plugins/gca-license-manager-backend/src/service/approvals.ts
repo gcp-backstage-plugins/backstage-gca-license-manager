@@ -863,11 +863,17 @@ export class ApprovalsService {
         ? { licenseEndedAt: iso(r.license_ended_at)! }
         : {}),
       escalatedAt: iso(r.escalated_at),
+      // No date while the delay waits for an administrator to be told (`jobs/escalations.ts`).
       expiresAt:
-        r.status === 'PENDING_ADMIN' && !r.decision
+        r.status === 'PENDING_ADMIN' &&
+        !r.decision &&
+        !(
+          r.admins_alert &&
+          this.options.config.notifications.events.adminNewEscalation
+        )
           ? iso(
               escalationExpiresAt(
-                new Date(r.escalated_at ?? r.created_at),
+                new Date(r.admins_told_at ?? r.escalated_at ?? r.created_at),
                 this.options.config.policy.escalationTimeoutDays,
                 expiry,
               ),

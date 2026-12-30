@@ -106,6 +106,12 @@ describeWithDatabase('expiry of escalations (PostgreSQL 16)', () => {
     const [state] = await db.knex('escalation_expiry');
     expect(Date.now() - state.active_since.getTime()).toBeLessThan(60_000);
 
+    // Made in shadow mode, so it also counts from when an administrator was told, at the first live run
+    // (leavingShadow.test.ts): as told long ago.
+    await db
+      .knex('license_requests')
+      .where({ id })
+      .update({ admins_told_at: ago(60) });
     await activeSince(ago(14));
     expect(await run(live)).toMatchObject({ expired: 0 });
     await activeSince(ago(16));
